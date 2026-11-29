@@ -4,6 +4,7 @@ title: Move browser tests to a Playwright release that supports Ubuntu 26.04
 status: To Do
 assignee: []
 created_date: '2026-11-28 05:40'
+updated_date: '2026-11-29 04:48'
 labels: []
 dependencies: []
 priority: low
@@ -22,3 +23,9 @@ GitHub's ubuntu-latest image moved to Ubuntu 26.04. The sanitizer's Playwright d
 - [ ] #2 The required browser tests pass on that release
 - [ ] #3 CI's test job runs on ubuntu-latest
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The ubuntu-24.04 stopgap landed in a later commit than this task's filing, so master and PR CI stayed red at "Install browser tests" until then. Only the test job is pinned; the lint job installs no browser and stays on ubuntu-latest. Dropping the pin is AC #3.
+<!-- SECTION:NOTES:END -->
