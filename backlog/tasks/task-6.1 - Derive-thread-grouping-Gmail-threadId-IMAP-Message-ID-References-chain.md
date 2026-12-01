@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-07-24 04:59'
-updated_date: '2026-11-28 06:10'
+updated_date: '2026-12-01 22:16'
 labels: []
 milestone: m-3
 dependencies: []
@@ -75,6 +75,15 @@ Focused check of 686b216 (gpt-6.2-sol). Dismissed: two messages sharing a Messag
 AC evidence: #1 reference-chain and subject-fallback tests in tests/test_threads.py, rules documented in doc-11 and docs/archive.md; #2 thread_members is stored and indexed, and test_lookup_reads_the_index_without_parsing reads it with parsing disabled; #3 every provider indexes through the same parse_file inputs, and test_backfill_from_files_reproduces_indexed_membership regroups from .eml files alone.
 PR review of e037b20 (maintainer, each finding reproduced with synthetic mail). Fixed: identifiers inside header comments were recorded, so "Message-ID: (ticket <tag@x>) <parent@x>" stored <tag@x> and its reply stayed apart; comments and quoted strings are skipped now (761904c). A reply-prefixed copy of an original passed the per-message fallback check and pulled the original into another same-subject thread; eligibility now covers the whole component (2f06bde). Refresh read stored Active inputs from a cache whose marker names another archive; the maintainer reproduced a false join with --archive-root pointing at a second archive, which overturns the earlier dismissal, and ActiveCache.stored_index now makes the opener's directory and marker checks first (8d0cde8). docs/archive.md now gives the upgrade order for Active mail, whose inputs appear only once the cache is next opened (ef8f73c).
 CI on the PR failed for reasons outside this task: postcss 8.5.33 reads URL( and url( followed by whitespace as browsers do, so four sanitizer inputs stopped exercising the divergence check, and ubuntu-latest moved to Ubuntu 26.04, where Playwright 1.58 cannot install Chromium. The full suite run locally also found the same postcss dependence in three required browser tests, which the 3.12 job never reached. The test inputs are fixed for master on fix/ci-runner-postcss (efd9e09, 30d95c2) and merged here. The 3.12 job also needs the test job pinned to ubuntu-24.04, a workflow change for the maintainer to apply; TASK-158 (af5917d) moves to a Playwright release that supports 26.04 and drops the pin. The TASK-154 to TASK-156 commits under this branch belong on master before the squash, so the PR diff holds only this task.
+
+2026-12-01: evaluated the PR's v1 proposal (group by reply links only, drop the subject fallback) against a real archive. The check was read-only: it derived inputs from file headers and ran group_threads with and without the fallback, and wrote nothing to the archive.
+- Subject fallback: nearly all of its joins were plausible (a shared participant, dates within 30 days). They add under 2% to the messages that reply links already place in conversations. About a quarter of the reply-prefixed messages that lack reply headers were joined; the rest stayed alone under either rule. Treating every message as one account regrouped a handful of messages.
+- Missing parents: nearly half of the distinct messages in multi-message conversations join only through an identifier that no archived message carries, mostly issue-tracker notifications. The largest threads are of this kind and each has one subject.
+- Subject changes: about a quarter of multi-message conversations hold more than one subject. Those sampled were order and support-ticket sequences from one sender.
+- Identifiers without an @: requiring local@domain split a few pairs of related order notices that share a reference token without an @. No placeholder token joined unrelated mail.
+- Copies: most multi-member components are copies of one message held in two accounts, with no second message. TASK-6.2 needs a display rule for them. A shared Message-ID does not prove a copy: a few bulk senders reuse one Message-ID across different messages, once across unrelated subjects.
+- An index this branch has already opened keeps the seven-column thread_inputs table, because the schema uses CREATE TABLE IF NOT EXISTS. Dropping columns needs that table recreated.
+Pending decision for the maintainer: adopt the proposal (recommended), or keep the fallback. Either way TASK-6.2 needs a rule for owned copies, and the local@domain rule costs the order-notice pairs above.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
