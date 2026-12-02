@@ -537,8 +537,9 @@ def _backfill_thread_inputs(
     if interrupted:
         print("Backfill Thread Inputs Paused!")
         if force:
-            # A plain resume selects only rows lacking inputs and would skip the rest.
-            print("\n  Run 'ownmail rebuild --threads-only --force' again to finish.")
+            # Nothing records which rows a forced run re-derived, so the next one selects them all again.
+            print("\n  A forced run starts over each time: run 'ownmail rebuild --threads-only --force' again,")
+            print("  or add --pattern to re-derive the archive in parts.")
         else:
             print("\n  Run 'ownmail rebuild --threads-only' again to resume.")
     else:

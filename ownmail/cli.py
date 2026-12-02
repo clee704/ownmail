@@ -1242,7 +1242,8 @@ Examples:
     rebuild_parser.add_argument(
         "--threads-only",
         action="store_true",
-        help="Only backfill thread grouping inputs from email files and regroup",
+        help="Only backfill thread grouping inputs from email files and regroup; honors --file and --pattern. "
+        "An interrupted run resumes when run again, except that --force starts over on every run",
     )
     _add_global_opts(rebuild_parser)
 

@@ -473,8 +473,11 @@ those commands.
 Messages indexed before thread grouping existed have no grouping inputs and
 appear as single messages. For owned mail, `ownmail rebuild --threads-only`
 reads their headers from the `.eml` files and regroups. It stops cleanly on
-Ctrl-C and resumes when run again; `--force` re-derives the inputs of every
-owned message. `--file` and `--pattern` limit either form to one file or to the
+Ctrl-C and resumes when run again, because it selects only messages without
+inputs. `--force` re-derives the inputs of every owned message and starts over
+on each run: an interrupted forced run keeps what it wrote, and the next one
+processes those messages again. To re-derive a large archive in parts, combine
+`--force` with `--pattern`. `--file` and `--pattern` limit either form to one file or to the
 files whose path matches, as they do for the search index. Grouping always uses
 the stored inputs of every message, so a limited run still joins the selected
 messages to the rest of their threads.

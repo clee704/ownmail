@@ -537,7 +537,7 @@ def test_interrupted_backfill_resumes_where_it_stopped(temp_dir, monkeypatch, ca
     assert archive.db.get_thread_member_ids("a") == ["a", "b", "c", "d"]
 
 
-def test_interrupted_force_backfill_names_a_forced_resume(temp_dir, monkeypatch, capsys):
+def test_interrupted_force_backfill_says_the_next_run_starts_over(temp_dir, monkeypatch, capsys):
     import signal
 
     archive = EmailArchive(temp_dir, {})
@@ -551,8 +551,9 @@ def test_interrupted_force_backfill_names_a_forced_resume(temp_dir, monkeypatch,
     monkeypatch.setattr(commands.EmailParser, "parse_file", staticmethod(interrupt))
     commands.cmd_rebuild(archive, force=True, only="threads")
     out = capsys.readouterr().out
-    assert "Run 'ownmail rebuild --threads-only --force' again to finish." in out
-    assert "again to resume" not in out
+    assert "A forced run starts over each time" in out
+    assert "--pattern" in out
+    assert "resume" not in out
 
 
 def test_force_backfill_rederives_every_message_and_skips_missing_files(temp_dir, capsys):
