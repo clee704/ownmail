@@ -611,6 +611,18 @@ def test_backfill_of_one_file_regroups_with_inputs_stored_earlier(temp_dir):
     assert stored(archive.db.db_path, "unselected") is None
 
 
+def test_backfill_of_one_file_finds_a_symlink_under_its_indexed_name(temp_dir):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "alias", message("<alias@x>"))
+    target = archive.archive_dir / "target.eml"
+    (archive.archive_dir / "alias.eml").rename(target)
+    (archive.archive_dir / "alias.eml").symlink_to(target)
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("DELETE FROM thread_inputs")
+    commands.cmd_rebuild(archive, file_path=archive.archive_dir / "alias.eml", only="threads")
+    assert stored(archive.db.db_path, "alias") is not None
+
+
 @pytest.mark.parametrize(
     "name, reason",
     [("absent.eml", "File not found"), ("unindexed.eml", "File is not in the index"), ("../outside.eml", "outside")],

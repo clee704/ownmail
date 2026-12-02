@@ -461,7 +461,8 @@ def _backfill_thread_inputs(
             print(f"\nFile not found: {file_path}")
             return
         try:
-            rel_path = file_path.resolve().relative_to(archive.archive_dir.resolve())
+            # Resolve the directory only: the index stores a symlinked file under its own name.
+            rel_path = (file_path.parent.resolve() / file_path.name).relative_to(archive.archive_dir.resolve())
         except ValueError:
             print(f"\nFile is outside the archive: {file_path}")
             return
