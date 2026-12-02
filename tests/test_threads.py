@@ -561,7 +561,7 @@ def test_interrupted_force_backfill_says_the_next_run_starts_over(temp_dir, monk
     monkeypatch.setattr(commands.EmailParser, "parse_file", staticmethod(interrupt))
     commands.cmd_rebuild(archive, force=True, only="threads")
     out = capsys.readouterr().out
-    assert "A forced run starts over each time" in out
+    assert "A forced run starts over each time: run the same command again" in out
     assert "--pattern" in out
     assert "resume" not in out
 
