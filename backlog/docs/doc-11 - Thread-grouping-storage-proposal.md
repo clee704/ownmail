@@ -106,10 +106,11 @@ recompute components.
 ## Grouping rules
 
 1. Identifiers are `<...>` tokens of printable ASCII in Message-ID, References
-   and In-Reply-To, as RFC 5322 requires, compared exactly with case preserved. Malformed tokens,
-   and tokens inside comments or quoted strings, are ignored, and a message
-   without a valid Message-ID still links through its
-   own reference headers. Messages sharing any identifier, as their own
+   and In-Reply-To, with text on both sides of an `@`, as RFC 5322 requires.
+   They compare exactly with case preserved. Malformed tokens, including
+   placeholders such as `<unknown>`, and tokens inside comments or quoted
+   strings are ignored, and a message without a valid Message-ID still links
+   through its own reference headers. Messages sharing any identifier, as their own
    Message-ID or as a referenced one, join one component. Referenced
    identifiers that no indexed message carries still join their referrers, so
    siblings group before their parent arrives. Links may span accounts and
@@ -125,14 +126,13 @@ recompute components.
 ## Validation
 
 Tests use synthetic messages and cover: reference chains, missing ancestors,
-malformed and cyclic references, cross-account and Active-to-owned links,
-messages that share a subject without reply links, a subject change inside a
-chain, deterministic results under reordered input, interrupted and resumed
-backfill, removal followed by refresh, an index with the earlier input columns,
-and singleton lookup on a database without the new tables. A rebuild from
-files reproduces membership, and a fresh scan of imported files reproduces the
-groups.
-Lookup is checked with parsing disabled. The required pre-push gate passes and
+malformed and cyclic references, placeholder identifiers, cross-account and
+Active-to-owned links, messages that share a subject without reply links, a
+subject change inside a chain, deterministic results under reordered input,
+interrupted and resumed backfill, removal followed by refresh, an index with
+the earlier input columns, and singleton lookup on a database without the new
+tables. A rebuild from files reproduces membership, and a fresh scan of
+imported files reproduces the groups. Lookup is checked with parsing disabled. The required pre-push gate passes and
 the complete diff is reviewed before the PR opens.
 
 [RFC 5322 section 3.6.4](https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4)

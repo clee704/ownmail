@@ -12,9 +12,11 @@ from contextlib import closing
 from email.message import Message
 from pathlib import Path
 
-# Printable ASCII, as RFC 5322 msg-id requires. Raw 8-bit header bytes arrive
-# as surrogates, which SQLite cannot store, so such tokens count as malformed.
-IDENTIFIER_RE = re.compile(r"<[\x21-\x3b\x3d\x3f-\x7e]+>")
+# RFC 5322 msg-id is id-left "@" id-right in printable ASCII. Requiring text on
+# both sides keeps a placeholder such as <unknown>, which unrelated mail shares,
+# from joining conversations. Raw 8-bit header bytes arrive as surrogates, which
+# SQLite cannot store, so such tokens count as malformed.
+IDENTIFIER_RE = re.compile(r"<[\x21-\x3b\x3d\x3f\x41-\x7e]+@[\x21-\x3b\x3d\x3f-\x7e]+>")
 
 
 def _without_comments(value: str) -> str:

@@ -462,8 +462,9 @@ those commands.
 
 - Messages that share any `<...>` identifier in Message-ID, References or
   In-Reply-To join one thread, across accounts and including Active copies.
-  Identifiers compare exactly; malformed tokens and text inside `(...)`
-  comments are ignored. Replies group through a referenced message even
+  An identifier has text on both sides of an `@`, so a placeholder such as
+  `<unknown>` joins nothing. Identifiers compare exactly; malformed tokens and
+  text inside `(...)` comments are ignored. Replies group through a referenced message even
   before that message is archived.
 - Subjects never join messages. Messages with the same subject, or a `Re:`
   subject without References or In-Reply-To, stay separate. A reply whose

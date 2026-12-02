@@ -76,9 +76,12 @@ def test_eight_bit_identifiers_are_ignored_and_indexing_succeeds(tmp_path):
         ('<"x(y)"@x> <a@x>(c)<b@x>', ['<"x(y)"@x>', "<a@x>", "<b@x>"]),
         ("<broken (comment <c@x>) <a@x>", ["<a@x>"]),
         ("<a@x> (unterminated <u@x>", ["<a@x>"]),
+        ("<unknown> <a@x>", ["<a@x>"]),
+        ("<alice@> <a@x>", ["<a@x>"]),
+        ("<@example.test> <a@x>", ["<a@x>"]),
     ],
 )
-def test_identifiers_outside_comments_and_quoted_strings(value, identifiers):
+def test_only_well_formed_identifiers_outside_comments_and_quoted_strings(value, identifiers):
     raw = f"Message-ID: {value}\r\nReferences: {value}\r\nIn-Reply-To: {value}\r\n\r\nx".encode()
     inputs = EmailParser.parse_file(content=raw)["thread_inputs"]
     assert (inputs["message_id"], inputs["references"], inputs["in_reply_to"]) == (
@@ -306,6 +309,14 @@ def test_equal_subjects_and_a_reply_prefix_never_join_messages(temp_dir):
     owned(archive, "first", message("<first@x>", subject="Invoice"))
     owned(archive, "second", message("<second@x>", subject="Invoice"))
     owned(archive, "reply", message("<reply@x>", subject="Re: Invoice"))
+    archive.refresh_threads()
+    assert membership(archive.db.db_path) == []
+
+
+def test_placeholder_reference_shared_by_unrelated_messages_never_joins_them(temp_dir):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "receipt", message("<receipt@x>", ["<unknown>"], subject="Receipt"))
+    owned(archive, "newsletter", message("<newsletter@x>", ["<unknown>"], subject="Newsletter"))
     archive.refresh_threads()
     assert membership(archive.db.db_path) == []
 
