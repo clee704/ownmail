@@ -15,7 +15,6 @@ from pathlib import Path
 # Printable ASCII, as RFC 5322 msg-id requires. Raw 8-bit header bytes arrive
 # as surrogates, which SQLite cannot store, so such tokens count as malformed.
 IDENTIFIER_RE = re.compile(r"<[\x21-\x3b\x3d\x3f-\x7e]+>")
-REPLY_PREFIX_RE = re.compile(r"^(?:\s*(?:re|fwd?):)+", re.IGNORECASE)
 
 
 def _without_comments(value: str) -> str:
@@ -61,22 +60,13 @@ def _identifiers(msg: Message, name: str) -> list[str]:
     return found
 
 
-def derive_thread_inputs(msg: Message, subject: str) -> dict:
-    """Derive a message's grouping inputs.
-
-    Args:
-        msg: Parsed message, for its identifier headers
-        subject: The message's subject, already decoded by the parser
-    """
+def derive_thread_inputs(msg: Message) -> dict:
+    """Derive a message's grouping inputs from its identifier headers."""
     message_ids = _identifiers(msg, "Message-ID")
-    prefix = REPLY_PREFIX_RE.match(subject)
-    stripped = subject[prefix.end() :] if prefix else subject
     return {
         "message_id": message_ids[0] if message_ids else None,
         "references": _identifiers(msg, "References"),
         "in_reply_to": _identifiers(msg, "In-Reply-To"),
-        "subject_key": " ".join(stripped.split()).casefold(),
-        "is_reply": prefix is not None,
     }
 
 
@@ -84,16 +74,13 @@ def set_thread_inputs(conn: sqlite3.Connection, email_id: str, inputs: dict) -> 
     """Replace an indexed message's grouping inputs, keyed to its emails row."""
     conn.execute(
         """
-        INSERT OR REPLACE INTO thread_inputs
-            (email_id, account, message_id, references_json, in_reply_to_json, subject_key, is_reply)
-        SELECT email_id, account, ?, ?, ?, ?, ? FROM emails WHERE email_id = ?
+        INSERT OR REPLACE INTO thread_inputs (email_id, message_id, references_json, in_reply_to_json)
+        SELECT email_id, ?, ?, ? FROM emails WHERE email_id = ?
         """,
         (
             inputs["message_id"],
             json.dumps(inputs["references"]),
             json.dumps(inputs["in_reply_to"]),
-            inputs["subject_key"],
-            int(inputs["is_reply"]),
             email_id,
         ),
     )
@@ -102,9 +89,11 @@ def set_thread_inputs(conn: sqlite3.Connection, email_id: str, inputs: dict) -> 
 def group_threads(records) -> dict[str, str]:
     """Map each message in a multi-message thread to its thread ID.
 
+    Messages sharing any identifier, as their own Message-ID or as a referenced
+    one, form a component, whether or not an indexed message carries it.
+
     Args:
-        records: Iterable of (email_id, account, message_id, references,
-            in_reply_to, subject_key, is_reply) tuples
+        records: Iterable of (email_id, message_id, references, in_reply_to) tuples
 
     Returns:
         {email_id: thread_id} for components of two or more messages, where
@@ -123,53 +112,11 @@ def group_threads(records) -> dict[str, str]:
         parent[find(a)] = find(b)
 
     records = list(records)
-    # Reference components: messages sharing any identifier, seen or not.
-    for email_id, _account, message_id, references, in_reply_to, _key, _is_reply in records:
+    for email_id, message_id, references, in_reply_to in records:
         node = ("email", email_id)
         find(node)
         for identifier in ([message_id] if message_id else []) + list(references) + list(in_reply_to):
             union(node, ("id", identifier))
-
-    roots = {email_id: find(("email", email_id)) for email_id, *_ in records}
-    # Copies sharing a Message-ID (an Active copy and its capture) count once,
-    # so grouping does not change when a server copy appears or goes away.
-    messages: dict = {}
-    for email_id, _account, message_id, *_ in records:
-        messages.setdefault(roots[email_id], set()).add(message_id or ("email", email_id))
-    sizes = {root: len(keys) for root, keys in messages.items()}
-
-    # Matching messages per (account, subject key) and the components that
-    # qualify as fallback candidates for them.
-    candidates: dict = {}
-    for email_id, account, _mid, _refs, _irt, key, is_reply in records:
-        root = roots[email_id]
-        if key and (sizes[root] >= 2 or not is_reply):
-            candidates.setdefault((account, key), set()).add(root)
-
-    # A component falls back only when every member is a reply without reference
-    # identifiers, so a reply-prefixed copy cannot pull its original elsewhere.
-    unlinked: dict = {}
-    for email_id, _account, _mid, references, in_reply_to, key, is_reply in records:
-        root = roots[email_id]
-        unlinked[root] = unlinked.get(root, True) and bool(is_reply and key and not references and not in_reply_to)
-
-    # Decide every fallback against the reference components, then apply. Copies
-    # of one reply in several accounts choose together, so they cannot bridge
-    # two candidates; two found are enough to rule the reply ambiguous.
-    targets: dict = {}
-    for email_id, account, _mid, _refs, _irt, key, _is_reply in records:
-        root = roots[email_id]
-        if not unlinked[root] or sizes[root] != 1:
-            continue
-        found = targets.setdefault(root, set())
-        for other in candidates.get((account, key), ()):
-            if len(found) > 1:
-                break
-            if other != root:
-                found.add(other)
-    for root, found in targets.items():
-        if len(found) == 1:
-            union(root, found.pop())
 
     members: dict = {}
     for email_id, *_ in records:
@@ -185,13 +132,9 @@ def _read_inputs(db_path, *, read_only=False) -> list[tuple]:
     target = Path(db_path).resolve().as_uri() + "?mode=ro" if read_only else db_path
     with closing(sqlite3.connect(target, uri=read_only)) as conn:
         rows = conn.execute(
-            """SELECT email_id, account, message_id, references_json, in_reply_to_json, subject_key, is_reply
-               FROM thread_inputs"""
+            "SELECT email_id, message_id, references_json, in_reply_to_json FROM thread_inputs"
         ).fetchall()
-    return [
-        (email_id, account, message_id, json.loads(refs), json.loads(irt), key, bool(is_reply))
-        for email_id, account, message_id, refs, irt, key, is_reply in rows
-    ]
+    return [(email_id, message_id, json.loads(refs), json.loads(irt)) for email_id, message_id, refs, irt in rows]
 
 
 def refresh_threads(db_path, active_db_path=None) -> None:

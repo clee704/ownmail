@@ -13,6 +13,15 @@ Thread grouping derives from `.eml` headers alone, for every provider. Two
 derived database tables hold per-message header inputs and indexed thread
 membership. Implementation lands through a branch and PR under CONTRIBUTING.md.
 
+On 2026-12-01 the maintainer revised the rule after PR review: messages group
+by reply links only, and the subject fallback approved on 2026-11-26 is
+removed. The fallback's account scope did not survive a rebuild from files: an
+import under one explicit account and a fresh scan of the same files assign
+accounts differently, so the same mail grouped differently. A check against a
+real archive found that the fallback joined few messages beyond what reply
+links join. A mistaken merge hides a separate conversation, while a missed
+reply only leaves an extra row.
+
 Scope is storage and membership lookup for owned and Active messages. TASK-6.2
 owns list presentation, search-result grouping, visibility rules and
 thread-level actions. Grouping supplies no evidence for server cleanup, whose
@@ -24,15 +33,24 @@ Native Gmail thread IDs are not stored. Mail already in the archive has no
 stored native ID and cannot obtain one offline, so headers are the only signal
 available for the archive as captured. Storing native IDs for new captures would
 change both capture paths, the sidecar format and the Active cache, and would
-group old and new mail by different rules. Header grouping can differ from
-Gmail's own threads: Gmail joins same-subject messages without reply headers,
-such as repeated notifications, and splits a thread when its subject changes.
+group old and new mail by different rules.
+
+Header grouping can differ from Gmail's own threads. Gmail starts a new
+conversation when a reply changes the subject line or the conversation passes
+100 messages, while ownmail keeps a reply with the messages it references. For
+automated mail, Gmail groups a message only when it shares recipients, senders
+or a subject with an earlier message, carries a reference header with the same
+identifiers, and arrives within a week of it.
+([Gmail Help](https://support.google.com/mail/answer/5900?hl=en),
+[Google's 2019 threading change](https://workspaceupdates.googleblog.com/2019/03/threading-changes-in-gmail-conversation-view.html))
 
 ## Storage
 
 Both tables are disposable caches under invariant #1. Rebuilding from `.eml`
 files reproduces them without network access. Schema initialization creates
-them empty and scans no message on startup.
+them empty and scans no message on startup. An index that holds the earlier
+input columns has `thread_inputs` dropped and recreated empty when it is
+opened, and `rebuild --threads-only` refills it.
 
 `thread_inputs` exists in every ownmail index database: the archive database
 and the Active cache database. One row per indexed message holds:
@@ -40,12 +58,9 @@ and the Active cache database. One row per indexed message holds:
 | Column | Content |
 |---|---|
 | `email_id` | TEXT PRIMARY KEY; the message's `emails.email_id` |
-| `account` | TEXT; the message's account |
 | `message_id` | TEXT; its valid Message-ID, or NULL |
 | `references_json` | TEXT NOT NULL; valid References identifiers in header order, as a JSON array |
 | `in_reply_to_json` | TEXT NOT NULL; valid In-Reply-To identifiers, as a JSON array |
-| `subject_key` | TEXT NOT NULL; the normalized subject defined under grouping rules |
-| `is_reply` | INTEGER NOT NULL; 1 when normalization removed a reply or forward prefix |
 
 Every path that writes a message's search index row also writes its inputs,
 from the same parse. Deleting the `emails` row deletes its inputs and, in the
@@ -100,21 +115,9 @@ recompute components.
    siblings group before their parent arrives. Links may span accounts and
    stores, so an Active copy and its owned capture join through their shared
    Message-ID. Duplicate identifiers and reference cycles terminate.
-2. Subject fallback runs after reference components exist. The subject key
-   strips repeated leading `Re:`, `Fw:` and `Fwd:` prefixes from the decoded
-   subject, collapses whitespace and case-folds. A reply or forward with a
-   non-empty subject key and no valid References or In-Reply-To identifiers,
-   whose reference component holds no other message and no copy of it that
-   fails these conditions, joins a candidate component
-   other than its own with the same subject key, when exactly one exists in the
-   accounts that hold the reply or a copy of it. A candidate component has two or
-   more distinct messages, or contains a matching message without a reply
-   prefix. Copies that share a Message-ID, such as an Active copy and its
-   capture, count once, so grouping does not change when a server copy appears
-   or disappears. Ambiguous replies stay
-   where reference links put them. Equal subjects never join original messages
-   to one another. Every fallback decision uses the reference components, so
-   the result does not depend on processing order.
+2. Subjects never join messages. Equal subjects, or a `Re:` prefix without
+   reply identifiers, leave messages separate. A reply whose subject changes
+   stays with the messages it references.
 3. A component's `thread_id` is its smallest member `email_id`. It can change
    after a merge, split or rebuild, so callers look up membership through a
    message ID.
@@ -123,13 +126,15 @@ recompute components.
 
 Tests use synthetic messages and cover: reference chains, missing ancestors,
 malformed and cyclic references, cross-account and Active-to-owned links,
-subject fallback with zero, one and several candidates, original messages that
-share a subject, deterministic results under reordered input, interrupted and
-resumed backfill, removal followed by refresh, and singleton lookup on a
-database without the new tables. A rebuild from files reproduces membership.
+messages that share a subject without reply links, a subject change inside a
+chain, deterministic results under reordered input, interrupted and resumed
+backfill, removal followed by refresh, an index with the earlier input columns,
+and singleton lookup on a database without the new tables. A rebuild from
+files reproduces membership, and a fresh scan of imported files reproduces the
+groups.
 Lookup is checked with parsing disabled. The required pre-push gate passes and
 the complete diff is reviewed before the PR opens.
 
 [RFC 5322 section 3.6.4](https://www.rfc-editor.org/rfc/rfc5322#section-3.6.4)
-defines the identification and reply-reference fields. The subject fallback and
-component rules are ownmail policy.
+defines the identification and reply-reference fields. The component rules are
+ownmail policy.

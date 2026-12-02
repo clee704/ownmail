@@ -680,7 +680,7 @@ class EmailParser:
                 "date_str": "",
                 "body": f"[Parse error: {e}]",
                 "attachments": "",
-                "thread_inputs": derive_thread_inputs(Message(), ""),
+                "thread_inputs": derive_thread_inputs(Message()),
             }
 
         # Extract headers safely
@@ -803,7 +803,7 @@ class EmailParser:
             "date_str": date_str,
             "body": "\n".join(body_parts),
             "attachments": ", ".join(attachments),
-            "thread_inputs": derive_thread_inputs(msg, subject),
+            "thread_inputs": derive_thread_inputs(msg),
         }
 
 

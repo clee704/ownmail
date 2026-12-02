@@ -233,15 +233,16 @@ class ArchiveDatabase:
             """)
 
             # Thread grouping inputs and membership (doc-11), derived from headers
+            # An index holding the earlier subject inputs loses the table: it is a
+            # rebuildable cache, and `rebuild --threads-only` refills it.
+            if any(row[1] == "subject_key" for row in conn.execute("PRAGMA table_info(thread_inputs)")):
+                conn.execute("DROP TABLE thread_inputs")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS thread_inputs (
                     email_id TEXT PRIMARY KEY,
-                    account TEXT,
                     message_id TEXT,
                     references_json TEXT NOT NULL,
-                    in_reply_to_json TEXT NOT NULL,
-                    subject_key TEXT NOT NULL,
-                    is_reply INTEGER NOT NULL
+                    in_reply_to_json TEXT NOT NULL
                 )
             """)
             conn.execute("""

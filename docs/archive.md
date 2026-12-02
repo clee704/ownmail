@@ -465,12 +465,9 @@ those commands.
   Identifiers compare exactly; malformed tokens and text inside `(...)`
   comments are ignored. Replies group through a referenced message even
   before that message is archived.
-- A reply or forward without valid References or In-Reply-To joins by subject
-  instead: after leading `Re:`, `Fw:` and `Fwd:` prefixes are stripped and
-  whitespace and case are normalized, it joins the one thread with that subject
-  in the accounts that hold the reply or a copy of it. With no such thread or
-  several, it stays where it is. Original messages are never joined by subject
-  alone.
+- Subjects never join messages. Messages with the same subject, or a `Re:`
+  subject without References or In-Reply-To, stay separate. A reply whose
+  subject changes stays in the thread of the messages it references.
 
 Messages indexed before thread grouping existed have no grouping inputs and
 appear as single messages. For owned mail, `ownmail rebuild --threads-only`

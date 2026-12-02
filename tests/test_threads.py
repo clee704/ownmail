@@ -3,9 +3,9 @@
 import email
 import itertools
 import json
+import shutil
 import sqlite3
 from contextlib import closing
-from email.policy import default as email_policy
 from pathlib import Path
 from unittest.mock import patch
 
@@ -16,7 +16,7 @@ from ownmail.active_cache import ActiveCache
 from ownmail.archive import EmailArchive
 from ownmail.database import ArchiveDatabase
 from ownmail.parser import EmailParser
-from ownmail.threads import derive_thread_inputs, group_threads, refresh_threads, thread_member_ids
+from ownmail.threads import group_threads, refresh_threads, thread_member_ids
 
 ACCOUNT = "reader@example.test"
 RAW = (
@@ -35,24 +35,12 @@ EXPECTED = {
     "message_id": "<Child@Example.test>",
     "references": ["<root@example.test>", "<Parent@Example.test>"],
     "in_reply_to": ["<Parent@Example.test>"],
-    "subject_key": "quarterly plan",
-    "is_reply": True,
 }
 
 
-def rec(email_id, message_id=None, references=(), in_reply_to=(), subject="", account=ACCOUNT):
-    """Build a grouping record from a raw subject, as the parser would."""
-    msg = email.message_from_bytes(b"\r\n", policy=email_policy)
-    inputs = derive_thread_inputs(msg, subject)
-    return (
-        email_id,
-        account,
-        message_id,
-        list(references),
-        list(in_reply_to),
-        inputs["subject_key"],
-        inputs["is_reply"],
-    )
+def rec(email_id, message_id=None, references=(), in_reply_to=()):
+    """Build a grouping record."""
+    return (email_id, message_id, list(references), list(in_reply_to))
 
 
 # -- Input extraction ---------------------------------------------------------
@@ -60,34 +48,6 @@ def rec(email_id, message_id=None, references=(), in_reply_to=(), subject="", ac
 
 def test_parse_file_derives_inputs_from_headers():
     assert EmailParser.parse_file(content=RAW)["thread_inputs"] == EXPECTED
-
-
-def test_subject_key_uses_the_parsers_decoded_subject():
-    raw = b"Subject: =?UTF-8?B?UmU6IOqzhO2ajQ==?=\r\nMessage-ID: <a b>\r\n\r\nx"
-    inputs = EmailParser.parse_file(content=raw)["thread_inputs"]
-    assert inputs == {
-        "message_id": None,
-        "references": [],
-        "in_reply_to": [],
-        "subject_key": "계획",
-        "is_reply": True,
-    }
-
-
-@pytest.mark.parametrize(
-    ("subject", "key", "is_reply"),
-    [
-        ("Plan", "plan", False),
-        ("Fw: Plan", "plan", True),
-        ("Re: Re: Fwd: Plan", "plan", True),
-        ("Plan Re: later", "plan re: later", False),
-        ("Reply: Plan", "reply: plan", False),
-        ("Re:", "", True),
-        ("", "", False),
-    ],
-)
-def test_subject_key_strips_leading_reply_and_forward_prefixes(subject, key, is_reply):
-    assert rec("e", subject=subject)[5:] == (key, is_reply)
 
 
 def test_eight_bit_identifiers_are_ignored_and_indexing_succeeds(tmp_path):
@@ -102,7 +62,7 @@ def test_eight_bit_identifiers_are_ignored_and_indexing_succeeds(tmp_path):
     entry = ActiveCache(root).put(
         source_name="mail", account=ACCOUNT, provider_id="1", identity="epoch:1", roles=[], labels=[], raw=raw
     )
-    assert stored(ActiveCache(root).db.db_path, entry["id"])[2] == json.dumps(["<ok@x>"])
+    assert stored(ActiveCache(root).db.db_path, entry["id"])[1] == json.dumps(["<ok@x>"])
 
 
 @pytest.mark.parametrize(
@@ -131,7 +91,7 @@ def test_identifiers_outside_comments_and_quoted_strings(value, identifiers):
 def test_unparseable_message_still_yields_empty_inputs(monkeypatch):
     monkeypatch.setattr(email, "message_from_bytes", lambda *a, **k: 1 / 0)
     inputs = EmailParser.parse_file(content=b"x")["thread_inputs"]
-    assert inputs == {"message_id": None, "references": [], "in_reply_to": [], "subject_key": "", "is_reply": False}
+    assert inputs == {"message_id": None, "references": [], "in_reply_to": []}
 
 
 # -- Grouping -----------------------------------------------------------------
@@ -168,104 +128,18 @@ def test_duplicate_and_cyclic_references_terminate():
     assert group_threads(records) == {"a": "a", "b": "a"}
 
 
-def test_links_span_accounts_and_stores():
-    records = [rec("owned", "<m@x>", account="a@x"), rec("active", "<m@x>", account="b@x")]
-    assert group_threads(records) == {"active": "active", "owned": "active"}
-
-
-def test_fallback_joins_the_single_candidate():
-    records = [rec("o", "<o@x>", subject="Plan"), rec("r", "<r@x>", subject="Re: plan")]
-    assert group_threads(records) == {"o": "o", "r": "o"}
-
-
-def test_fallback_without_candidates_leaves_singletons():
-    records = [
-        rec("r1", subject="Re: Plan"),
-        rec("r2", subject="Re: Plan"),
-        rec("other", subject="Other"),
-        rec("x", subject="Plan", account="other@x"),
-    ]
-    assert group_threads(records) == {}
-
-
-def test_fallback_with_several_candidates_stays_put():
-    records = [rec("o1", "<o1@x>", subject="Plan"), rec("o2", "<o2@x>", subject="Plan"), rec("r", subject="Re: Plan")]
-    assert group_threads(records) == {}
-
-
-def test_reply_whose_component_holds_another_message_stays_put():
-    records = [
-        rec("o1", "<o1@x>", subject="Topic"),
-        rec("o2", "<o2@x>", subject="Topic"),
-        rec("r", "<r@x>", subject="Re: Topic"),
-        rec("m", "<m@x>", ["<r@x>", "<o1@x>"], subject="Re: Topic"),
-    ]
-    assert group_threads(records) == dict.fromkeys(("o1", "r", "m"), "m")
-
-
-def test_reply_only_component_of_two_is_a_candidate():
-    records = [
-        rec("r1", "<r1@x>", ["<gone@x>"], subject="Re: Plan"),
-        rec("r2", "<r2@x>", ["<gone@x>"], subject="Re: Plan"),
-        rec("r3", subject="Re: Plan"),
-    ]
-    assert group_threads(records) == {"r1": "r1", "r2": "r1", "r3": "r1"}
-
-
-def test_copies_of_one_message_count_once_when_choosing_a_candidate():
-    records = [
-        rec("o", "<o@x>", subject="Plan"),
-        rec("r", "<r@x>", subject="Re: Plan"),
-        rec("active-r", "<r@x>", subject="Re: Plan"),
-        rec("x", "<x@x>", subject="Re: Plan"),
-    ]
-    assert group_threads(records) == dict.fromkeys(("o", "r", "active-r", "x"), "active-r")
-    assert group_threads(records[:2] + records[3:]) == dict.fromkeys(("o", "r", "x"), "o")
-
-
-def test_copies_of_one_reply_in_two_accounts_never_bridge_their_originals():
-    records = [
-        rec("a-orig", "<a@x>", subject="Plan"),
-        rec("b-orig", "<b@x>", subject="Plan", account="other@x"),
-        rec("a-reply", "<r@x>", subject="Re: Plan"),
-        rec("b-reply", "<r@x>", subject="Re: Plan", account="other@x"),
-    ]
-    assert group_threads(records) == {"a-reply": "a-reply", "b-reply": "a-reply"}
-    assert group_threads(records[:1] + records[2:]) == dict.fromkeys(("a-orig", "a-reply", "b-reply"), "a-orig")
-
-
-def test_reply_prefixed_copy_of_an_original_never_falls_back():
-    records = [
-        rec("o1", "<o1@x>", subject="Plan"),
-        rec("o2", "<o2@x>", subject="Plan"),
-        rec("copy", "<o1@x>", subject="Re: Plan"),
-    ]
-    assert group_threads(records) == {"copy": "copy", "o1": "copy"}
-
-
-def test_reply_with_references_never_falls_back():
-    records = [rec("o", "<o@x>", subject="Plan"), rec("r", in_reply_to=["<elsewhere@x>"], subject="Re: Plan")]
-    assert group_threads(records) == {}
-
-
-def test_originals_sharing_a_subject_stay_apart():
-    assert group_threads([rec("a", subject="Plan"), rec("b", subject="Plan")]) == {}
+def test_copies_sharing_a_message_id_join():
+    assert group_threads([rec("owned", "<m@x>"), rec("active", "<m@x>")]) == {"active": "active", "owned": "active"}
 
 
 def test_result_does_not_depend_on_input_order():
-    """Fallback is decided against reference components, never against earlier joins.
-
-    f's own component {f, g} already holds another message, so f does not fall
-    back; h sees both o and {f, g} as candidates and stays a singleton.
-    """
     records = [
-        rec("o", "<o@x>", subject="Plan"),
-        rec("f", "<f@x>", subject="Re: Plan"),
-        rec("g", "<g@x>", ["<f@x>"], subject="Re: Other"),
-        rec("h", subject="Re: Plan"),
+        rec("o", "<o@x>"),
+        rec("f", "<f@x>"),
+        rec("g", "<g@x>", ["<f@x>"]),
+        rec("h"),
         rec("s1", "<s1@x>", ["<gone@x>"]),
-        rec("s2", "<s2@x>", ["<gone@x>"]),
-        rec("q", subject="Re: Lone"),
+        rec("s2", "<s2@x>", in_reply_to=["<gone@x>"]),
     ]
     expected = {"f": "f", "g": "f", "s1": "s1", "s2": "s1"}
     for order in itertools.permutations(records):
@@ -278,20 +152,12 @@ def test_result_does_not_depend_on_input_order():
 def stored(db_path, email_id):
     with closing(sqlite3.connect(db_path)) as conn:
         return conn.execute(
-            "SELECT account, message_id, references_json, in_reply_to_json, subject_key, is_reply "
-            "FROM thread_inputs WHERE email_id = ?",
+            "SELECT message_id, references_json, in_reply_to_json FROM thread_inputs WHERE email_id = ?",
             (email_id,),
         ).fetchone()
 
 
-STORED = (
-    ACCOUNT,
-    EXPECTED["message_id"],
-    json.dumps(EXPECTED["references"]),
-    json.dumps(EXPECTED["in_reply_to"]),
-    EXPECTED["subject_key"],
-    1,
-)
+STORED = (EXPECTED["message_id"], json.dumps(EXPECTED["references"]), json.dumps(EXPECTED["in_reply_to"]))
 
 
 def _rebuild(archive, eid, path):
@@ -372,8 +238,8 @@ def test_deleting_an_emails_row_removes_its_thread_rows(temp_dir):
 # -- Refresh, backfill and lookup ----------------------------------------------
 
 
-def message(mid, refs=(), subject="Topic"):
-    headers = f"From: sender@example.test\r\nSubject: {subject}\r\nMessage-ID: {mid}\r\n"
+def message(mid, refs=(), subject="Topic", sender="sender@example.test"):
+    headers = f"From: {sender}\r\nSubject: {subject}\r\nMessage-ID: {mid}\r\n"
     if refs:
         headers += f"References: {' '.join(refs)}\r\n"
     return (headers + "\r\nBody\r\n").encode()
@@ -431,6 +297,23 @@ def test_refresh_joins_a_reply_to_a_parent_whose_message_id_has_a_comment(temp_d
     archive = EmailArchive(temp_dir, {})
     owned(archive, "parent", message("(ticket <tag@x>) <parent@x>"))
     owned(archive, "reply", message("<reply@x>", ["<parent@x>"]))
+    archive.refresh_threads()
+    assert archive.db.get_thread_member_ids("reply") == ["parent", "reply"]
+
+
+def test_equal_subjects_and_a_reply_prefix_never_join_messages(temp_dir):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "first", message("<first@x>", subject="Invoice"))
+    owned(archive, "second", message("<second@x>", subject="Invoice"))
+    owned(archive, "reply", message("<reply@x>", subject="Re: Invoice"))
+    archive.refresh_threads()
+    assert membership(archive.db.db_path) == []
+
+
+def test_reply_with_a_changed_subject_stays_in_its_parents_thread(temp_dir):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "parent", message("<parent@x>", subject="Plan"))
+    owned(archive, "reply", message("<reply@x>", ["<parent@x>"], subject="Venue for next month"))
     archive.refresh_threads()
     assert archive.db.get_thread_member_ids("reply") == ["parent", "reply"]
 
@@ -540,6 +423,66 @@ def test_backfill_from_files_reproduces_indexed_membership(temp_dir):
     assert membership(archive.db.db_path) == members
 
 
+def message_id_groups(db_path):
+    """Threads as sorted Message-ID lists, which do not depend on an archive's email IDs."""
+    with closing(sqlite3.connect(db_path)) as conn:
+        rows = conn.execute(
+            "SELECT thread_id, message_id FROM thread_members JOIN thread_inputs USING (email_id)"
+        ).fetchall()
+    groups: dict = {}
+    for thread_id, message_id in rows:
+        groups.setdefault(thread_id, []).append(message_id)
+    return sorted(sorted(group) for group in groups.values())
+
+
+def test_fresh_scan_of_imported_files_reproduces_the_grouping(tmp_path):
+    incoming = tmp_path / "incoming"
+    incoming.mkdir()
+    alice, bob = "alice@example.test", "bob@example.test"
+    (incoming / "parent.eml").write_bytes(message("<parent@x>", sender=alice))
+    (incoming / "reply.eml").write_bytes(message("<reply@x>", ["<parent@x>"], subject="Re: Topic", sender=bob))
+    (incoming / "plan.eml").write_bytes(message("<plan@x>", subject="Plan", sender=alice))
+    (incoming / "re-plan.eml").write_bytes(message("<re-plan@x>", subject="Re: Plan", sender=bob))
+    expected = [["<parent@x>", "<reply@x>"]]
+
+    imported = EmailArchive(tmp_path / "imported", {})
+    commands.cmd_import(imported, incoming, account=ACCOUNT)
+    assert message_id_groups(imported.db.db_path) == expected
+
+    scanned = EmailArchive(tmp_path / "scanned", {})
+    for path in imported.archive_dir.rglob("*.eml"):
+        shutil.copy(path, scanned.archive_dir / path.name)
+    commands.cmd_scan(scanned)
+    with closing(sqlite3.connect(scanned.db.db_path)) as conn:
+        accounts = conn.execute("SELECT DISTINCT account FROM emails ORDER BY account").fetchall()
+    assert accounts == [(alice,), (bob,)]
+    assert message_id_groups(scanned.db.db_path) == expected
+
+
+def test_index_with_the_earlier_input_columns_is_recreated_and_refilled(temp_dir):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "parent", message("<parent@x>"))
+    owned(archive, "reply", message("<reply@x>", ["<parent@x>"]))
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("DROP TABLE thread_inputs")
+        conn.execute(
+            "CREATE TABLE thread_inputs (email_id TEXT PRIMARY KEY, account TEXT, message_id TEXT, "
+            "references_json TEXT NOT NULL, in_reply_to_json TEXT NOT NULL, "
+            "subject_key TEXT NOT NULL, is_reply INTEGER NOT NULL)"
+        )
+        conn.execute("INSERT INTO thread_inputs VALUES ('parent', ?, '<parent@x>', '[]', '[]', 'topic', 0)", (ACCOUNT,))
+
+    archive = EmailArchive(temp_dir, {})
+    with closing(sqlite3.connect(archive.db.db_path)) as conn:
+        columns = [row[1] for row in conn.execute("PRAGMA table_info(thread_inputs)")]
+    assert columns == ["email_id", "message_id", "references_json", "in_reply_to_json"]
+    assert all_inputs(archive.db.db_path) == []
+    owned(archive, "later", RAW)
+    assert stored(archive.db.db_path, "later") == STORED
+    commands.cmd_rebuild(archive, only="threads")
+    assert archive.db.get_thread_member_ids("reply") == ["parent", "reply"]
+
+
 def test_interrupted_backfill_resumes_where_it_stopped(temp_dir, monkeypatch, capsys):
     import signal
 
@@ -596,7 +539,7 @@ def test_force_backfill_rederives_every_message_and_skips_missing_files(temp_dir
     commands.cmd_rebuild(archive, force=True, only="threads")
     out = capsys.readouterr().out
     assert "Skipped gone.eml: FileNotFoundError" in out and "Skipped (unreadable or unparseable file): 1" in out
-    assert stored(archive.db.db_path, "b")[2] == json.dumps(["<a@x>"])
+    assert stored(archive.db.db_path, "b")[1] == json.dumps(["<a@x>"])
     assert archive.db.get_thread_member_ids("a") == ["a", "b"]
 
 
@@ -615,7 +558,7 @@ def test_backfill_skips_a_message_the_parser_rejects(temp_dir, monkeypatch, caps
     monkeypatch.setattr(EmailParser, "parse_file", staticmethod(reject_a))
     commands.cmd_rebuild(archive, force=True, only="threads")
     assert "Skipped a.eml: ValueError" in capsys.readouterr().out
-    assert stored(archive.db.db_path, "b")[2] == json.dumps(["<a@x>"])
+    assert stored(archive.db.db_path, "b")[1] == json.dumps(["<a@x>"])
 
 
 def test_lookup_reads_the_index_without_parsing(temp_dir, monkeypatch):
