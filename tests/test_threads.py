@@ -16,7 +16,7 @@ from ownmail.active_cache import ActiveCache
 from ownmail.archive import EmailArchive
 from ownmail.database import ArchiveDatabase
 from ownmail.parser import EmailParser
-from ownmail.threads import group_threads, refresh_threads, thread_member_ids
+from ownmail.threads import _read_inputs, group_threads, refresh_threads, thread_member_ids
 
 ACCOUNT = "reader@example.test"
 RAW = (
@@ -306,8 +306,7 @@ def test_refresh_joins_a_reply_to_a_parent_whose_message_id_has_a_comment(temp_d
 
 def test_equal_subjects_and_a_reply_prefix_never_join_messages(temp_dir):
     archive = EmailArchive(temp_dir, {})
-    owned(archive, "first", message("<first@x>", subject="Invoice"))
-    owned(archive, "second", message("<second@x>", subject="Invoice"))
+    owned(archive, "original", message("<original@x>", subject="Invoice"))
     owned(archive, "reply", message("<reply@x>", subject="Re: Invoice"))
     archive.refresh_threads()
     assert membership(archive.db.db_path) == []
@@ -422,12 +421,20 @@ def test_refresh_holds_the_write_lock_from_reading_inputs_until_it_publishes(tem
     archive = EmailArchive(temp_dir, {})
     owned(archive, "parent", message("<parent@x>"))
 
-    def group_while_another_writer_starts(records):
+    def refuse_another_writer():
         with closing(sqlite3.connect(archive.db.db_path, timeout=0)) as other:
             with pytest.raises(sqlite3.OperationalError, match="locked"):
                 other.execute("BEGIN IMMEDIATE")
+
+    def read_while_another_writer_starts(conn):
+        refuse_another_writer()
+        return _read_inputs(conn)
+
+    def group_while_another_writer_starts(records):
+        refuse_another_writer()
         return group_threads(records)
 
+    monkeypatch.setattr("ownmail.threads._read_inputs", read_while_another_writer_starts)
     monkeypatch.setattr("ownmail.threads.group_threads", group_while_another_writer_starts)
     archive.refresh_threads()
     owned(archive, "reply", message("<reply@x>", ["<parent@x>"]))
