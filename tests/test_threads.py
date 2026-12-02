@@ -418,6 +418,23 @@ def test_failed_refresh_keeps_previous_membership(temp_dir, monkeypatch):
     assert membership(archive.db.db_path) == before
 
 
+def test_refresh_holds_the_write_lock_from_reading_inputs_until_it_publishes(temp_dir, monkeypatch):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "parent", message("<parent@x>"))
+
+    def group_while_another_writer_starts(records):
+        with closing(sqlite3.connect(archive.db.db_path, timeout=0)) as other:
+            with pytest.raises(sqlite3.OperationalError, match="locked"):
+                other.execute("BEGIN IMMEDIATE")
+        return group_threads(records)
+
+    monkeypatch.setattr("ownmail.threads.group_threads", group_while_another_writer_starts)
+    archive.refresh_threads()
+    owned(archive, "reply", message("<reply@x>", ["<parent@x>"]))
+    archive.refresh_threads()
+    assert archive.db.get_thread_member_ids("parent") == ["parent", "reply"]
+
+
 def test_backfill_from_files_reproduces_indexed_membership(temp_dir):
     archive = EmailArchive(temp_dir, {})
     chain(archive)

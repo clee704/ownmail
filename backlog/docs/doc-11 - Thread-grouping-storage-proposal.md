@@ -79,7 +79,10 @@ and is readable, the Active cache database. A command that has not opened the
 Active cache reads the inputs its last index rebuild stored, since opening it
 re-parses every Active message, once the cache's marker shows it belongs to
 this archive. It computes components with the grouping rules and
-replaces `thread_members` in one transaction. Refresh scans every input once,
+replaces `thread_members` in one transaction. That transaction holds the
+archive database's write lock from reading the inputs until membership is
+replaced, so overlapping commands publish in the order they read and an older
+result never replaces a newer one. Refresh scans every input once,
 so callers run it at batch boundaries and never per message. An interrupted
 refresh leaves the previous membership intact.
 
@@ -129,7 +132,8 @@ Tests use synthetic messages and cover: reference chains, missing ancestors,
 malformed and cyclic references, placeholder identifiers, cross-account and
 Active-to-owned links, messages that share a subject without reply links, a
 subject change inside a chain, deterministic results under reordered input,
-interrupted and resumed backfill, removal followed by refresh, an index with
+interrupted and resumed backfill, removal followed by refresh, a write attempted
+while a refresh is between reading and publishing, an index with
 the earlier input columns, and singleton lookup on a database without the new
 tables. A rebuild from files reproduces membership, and a fresh scan of
 imported files reproduces the groups. Lookup is checked with parsing disabled. The required pre-push gate passes and

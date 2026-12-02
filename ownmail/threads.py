@@ -130,12 +130,8 @@ def group_threads(records) -> dict[str, str]:
     return thread_ids
 
 
-def _read_inputs(db_path, *, read_only=False) -> list[tuple]:
-    target = Path(db_path).resolve().as_uri() + "?mode=ro" if read_only else db_path
-    with closing(sqlite3.connect(target, uri=read_only)) as conn:
-        rows = conn.execute(
-            "SELECT email_id, message_id, references_json, in_reply_to_json FROM thread_inputs"
-        ).fetchall()
+def _read_inputs(conn: sqlite3.Connection) -> list[tuple]:
+    rows = conn.execute("SELECT email_id, message_id, references_json, in_reply_to_json FROM thread_inputs").fetchall()
     return [(email_id, message_id, json.loads(refs), json.loads(irt)) for email_id, message_id, refs, irt in rows]
 
 
@@ -143,17 +139,22 @@ def refresh_threads(db_path, active_db_path=None) -> None:
     """Recompute thread membership from every stored input.
 
     Reads inputs from the archive database and, when given and readable, the
-    Active cache database, then replaces the archive's membership in one transaction so an
+    Active cache database, then replaces the archive's membership. One
+    transaction holds the archive's write lock from the read to the
+    replacement: overlapping refreshes publish in the order they read, and an
     interrupted refresh keeps the previous membership.
     """
-    records = _read_inputs(db_path)
-    if active_db_path is not None:
-        try:
-            records += _read_inputs(active_db_path, read_only=True)
-        except (sqlite3.Error, ValueError):
-            pass  # No usable Active index: absent, older than thread inputs, or damaged
-    members = group_threads(records)
     with closing(sqlite3.connect(db_path)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        records = _read_inputs(conn)
+        if active_db_path is not None:
+            try:
+                active_uri = Path(active_db_path).resolve().as_uri() + "?mode=ro"
+                with closing(sqlite3.connect(active_uri, uri=True)) as active:
+                    records += _read_inputs(active)
+            except (sqlite3.Error, ValueError):
+                pass  # No usable Active index: absent, older than thread inputs, or damaged
+        members = group_threads(records)
         conn.execute("DELETE FROM thread_members")
         conn.executemany("INSERT INTO thread_members (email_id, thread_id) VALUES (?, ?)", members.items())
 
