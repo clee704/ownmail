@@ -49,8 +49,9 @@ identifiers, and arrives within a week of it.
 Both tables are disposable caches under invariant #1. Rebuilding from `.eml`
 files reproduces them without network access. Schema initialization creates
 them empty and scans no message on startup. An index that holds the earlier
-input columns has `thread_inputs` dropped and recreated empty when it is
-opened, and `rebuild --threads-only` refills it.
+input columns has `thread_inputs` and `thread_members` dropped and recreated
+empty when it is opened, because the stored membership was computed from those
+columns. `rebuild --threads-only` refills both.
 
 `thread_inputs` exists in every ownmail index database: the archive database
 and the Active cache database. One row per indexed message holds:

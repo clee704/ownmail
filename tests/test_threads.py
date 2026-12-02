@@ -499,8 +499,11 @@ def test_index_with_the_earlier_input_columns_is_recreated_and_refilled(temp_dir
             "subject_key TEXT NOT NULL, is_reply INTEGER NOT NULL)"
         )
         conn.execute("INSERT INTO thread_inputs VALUES ('parent', ?, '<parent@x>', '[]', '[]', 'topic', 0)", (ACCOUNT,))
+        conn.execute("INSERT OR REPLACE INTO thread_members VALUES ('parent', 'stale'), ('reply', 'stale')")
 
     archive = EmailArchive(temp_dir, {})
+    assert archive.db.get_thread_member_ids("parent") == ["parent"]
+    assert archive.db.get_thread_member_ids("reply") == ["reply"]
     with closing(sqlite3.connect(archive.db.db_path)) as conn:
         columns = [row[1] for row in conn.execute("PRAGMA table_info(thread_inputs)")]
     assert columns == ["email_id", "message_id", "references_json", "in_reply_to_json"]
