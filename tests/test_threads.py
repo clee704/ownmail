@@ -605,7 +605,8 @@ def test_backfill_of_one_file_regroups_with_inputs_stored_earlier(temp_dir):
     owned(archive, "unselected", message("<unselected@x>", ["<parent@x>"]))
     with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
         conn.execute("DELETE FROM thread_inputs WHERE email_id != 'reply'")
-    commands.cmd_rebuild(archive, file_path=archive.archive_dir / "parent.eml", only="threads")
+    # As for the search index, --file selects alone and a pattern beside it is ignored.
+    commands.cmd_rebuild(archive, file_path=archive.archive_dir / "parent.eml", pattern="reply", only="threads")
     assert archive.db.get_thread_member_ids("parent") == ["parent", "reply"]
     assert stored(archive.db.db_path, "unselected") is None
 

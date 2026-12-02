@@ -441,7 +441,7 @@ def _backfill_thread_inputs(
 
     Args:
         archive: EmailArchive instance
-        file_path: Consider only this indexed file
+        file_path: Consider only this indexed file; pattern is then ignored
         pattern: Consider only files matching this glob pattern (e.g., "2024/09/*")
         force: If True, re-derive inputs for every email considered
         debug: If True, show per-email details
@@ -467,7 +467,7 @@ def _backfill_thread_inputs(
             return
         conditions.append("filename = ?")
         params.append(str(rel_path))
-    if pattern:
+    elif pattern:
         conditions.append("filename LIKE ?")
         params.append("%" + pattern.replace("*", "%").replace("?", "_") + "%")
     selected = " AND ".join(conditions) or "1"
