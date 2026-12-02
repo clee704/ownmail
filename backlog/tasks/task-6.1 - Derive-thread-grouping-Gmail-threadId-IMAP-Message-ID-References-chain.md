@@ -5,7 +5,7 @@ status: Done
 assignee:
   - codex
 created_date: '2026-07-24 04:59'
-updated_date: '2026-12-01 22:16'
+updated_date: '2026-12-02 18:09'
 labels: []
 milestone: m-3
 dependencies: []
@@ -26,7 +26,7 @@ Storage must respect invariant #1. A Gmail threadId is not in the .eml, so it be
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [x] #1 IMAP-sourced emails are grouped into threads via References/In-Reply-To chain with a documented subject-based fallback
+- [x] #1 Messages are grouped into threads by their Message-ID, References and In-Reply-To identifiers alone, and a matching subject never joins messages
 - [x] #2 Thread membership is queryable without recomputing the full reference graph on each request
 - [x] #3 Gmail and IMAP messages group by the same header rules, and rebuilding from .eml files reproduces membership without contacting a provider
 <!-- AC:END -->
@@ -84,10 +84,40 @@ CI on the PR failed for reasons outside this task: postcss 8.5.33 reads URL( and
 - Copies: most multi-member components are copies of one message held in two accounts, with no second message. TASK-6.2 needs a display rule for them. A shared Message-ID does not prove a copy: a few bulk senders reuse one Message-ID across different messages, once across unrelated subjects.
 - An index this branch has already opened keeps the seven-column thread_inputs table, because the schema uses CREATE TABLE IF NOT EXISTS. Dropping columns needs that table recreated.
 Pending decision for the maintainer: adopt the proposal (recommended), or keep the fallback. Either way TASK-6.2 needs a rule for owned copies, and the local@domain rule costs the order-notice pairs above.
+
+2026-12-02: answered the second PR review. It had six findings, each reproduced with synthetic mail before it was fixed.
+
+Decision by the maintainer on 2026-12-01: messages join through Message-ID, References and In-Reply-To identifiers alone. The subject fallback is removed and AC #1 is rewritten to match. doc-11 records the decision and the evidence.
+
+- bea2957 removes the fallback and the `account`, `subject_key` and `is_reply` inputs. A fresh scan of imported files now reproduces the grouping. doc-11's Gmail sentence is replaced with wording checked against Gmail Help and Google's 2019 threading post.
+- 9c41974 requires text on both sides of the `@` in an identifier, so placeholders such as `<unknown>` no longer join unrelated messages.
+- ebcb048 holds the archive database's write lock from reading the inputs until the membership is replaced, so an earlier refresh cannot overwrite a later one.
+- ac7d7a9 honors `--file` and `--pattern` in `rebuild --threads-only`. The regroup still runs against all stored inputs.
+- 0489192 documents that a forced backfill starts over on each run, the same as `rebuild --force` for the search index.
+
+Independent review of the fix commits (Claude Fable 5.2 and gpt-6.2-astra):
+
+- Fixed in dfc7171: an index holding the earlier input columns kept its old membership after `thread_inputs` was recreated. Both tables are now dropped and recreated on open, and `rebuild --threads-only` refills them.
+- Dismissed: `<a@@>` is accepted as an identifier. The right side may hold a further `@`, which keeps identifiers such as `<a@b@c>`, and the finding asked only for nonempty sides. Both reviewers raised it.
+- Fixed after the gpt-6.2-astra review: 4f03078 drops the membership before the inputs, so an interrupted open finishes on the next one. 86754b2 makes the interrupted-run hint say to run the same command again, which keeps `--file` and `--pattern`. be1d8c1 lets `--file` select alone when a pattern is also given, as `_rebuild_index` does. 94cc3b9 finds a symlinked `--file` under its indexed name. e7b5e35 makes the refresh lock test and the equal-subjects test fail against the defects they guard.
+- Dismissed: lookups and Active inputs read from an index that still holds the earlier tables. Those tables come only from an earlier revision of this branch, any writable open recreates them, and the upgrade order in `docs/archive.md` corrects the grouping.
+- Dismissed: `_` and `%` in `--pattern` act as SQL LIKE wildcards. `_rebuild_index` converts patterns the same way, and re-deriving an extra message stores the same inputs.
+- A second review of those five commits: the Claude reviewer found no defect in them and confirmed that each changed test fails against its defect. 73a6f7f adds its one suggestion, an assertion on the forced hint's new wording.
+- Dismissed from the second gpt-6.2-astra review: two opens of an index with the earlier tables racing each other (one open has to stall between two adjacent statements while the other migrates and backfills, and rerunning the backfill restores the inputs); `--file` naming a symlink that lies outside the archive (the named path is outside the archive and the message says so); the `--pattern` suggestion printed after an interrupted forced run of one file; `--file` precedence over `--pattern` missing from the help (the search-index rebuild behaves the same way). Also dismissed: a fault-injection test for the drop order.
+
+Caveat: a refresh holds the write lock for the whole regroup. A reviewer measured about four seconds at half a million synthetic inputs, which is close to sqlite3's default five-second wait. Past that, a concurrent writer can time out.
+
+Caveat: the Active cache is looked up just before a refresh takes the lock. If the cache is first created in that gap while another run regroups, the waiting refresh publishes without Active inputs, and the next refresh corrects it. Moving the lookup under the lock needs a change to the `refresh_threads` signature.
+
+Left undone from the review summary: parsing only headers in the backfill, and upgrading an Active cache in the same rebuild run.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary
 
 <!-- SECTION:FINAL_SUMMARY:BEGIN -->
-Thread grouping now derives from Message-ID, References and In-Reply-To headers for every provider, ignoring identifiers inside comments, with a subject fallback limited to components of unlinked replies that find exactly one candidate thread. Each index database stores per-message inputs in thread_inputs; the archive database holds thread_members for owned and Active messages, refreshed once per download, import, scan and rebuild. rebuild --threads-only backfills inputs for older archives (Ctrl-C safe, resumable, --force re-derives all). ArchiveDatabase.get_thread_member_ids returns a message's thread from the index alone, and a database without the new tables yields the message alone. Native provider thread IDs are not stored (doc-11). Delivered through a PR because it adds tables.
+Thread grouping derives from the Message-ID, References and In-Reply-To headers for every provider. Messages that share an identifier join one thread, and subjects never join messages. An identifier needs text on both sides of the `@`, and identifiers inside header comments or quoted strings are ignored.
+
+`thread_inputs` holds the per-message identifiers in each index database. `thread_members` in the archive database is refreshed once per download, import, scan and rebuild, under the write lock. `ownmail rebuild --threads-only` backfills existing archives from the `.eml` files: it is Ctrl-C safe, an ordinary run resumes, `--force` starts over, and `--file` and `--pattern` limit it.
+
+`ArchiveDatabase.get_thread_member_ids` answers from the index alone, and a database without the tables yields the message alone. Native provider thread IDs are not stored (doc-11). The work is delivered through a PR because it adds tables.
 <!-- SECTION:FINAL_SUMMARY:END -->
