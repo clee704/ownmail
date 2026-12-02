@@ -538,10 +538,10 @@ def _backfill_thread_inputs(
         print("Backfill Thread Inputs Paused!")
         if force:
             # Nothing records which rows a forced run re-derived, so the next one selects them all again.
-            print("\n  A forced run starts over each time: run 'ownmail rebuild --threads-only --force' again,")
+            print("\n  A forced run starts over each time: run the same command again,")
             print("  or add --pattern to re-derive the archive in parts.")
         else:
-            print("\n  Run 'ownmail rebuild --threads-only' again to resume.")
+            print("\n  Run the same command again to resume.")
     else:
         print("Backfill Thread Inputs Complete!")
     print(f"  Updated: {success_count} emails in {elapsed_total:.1f}s")
