@@ -474,7 +474,10 @@ Messages indexed before thread grouping existed have no grouping inputs and
 appear as single messages. For owned mail, `ownmail rebuild --threads-only`
 reads their headers from the `.eml` files and regroups. It stops cleanly on
 Ctrl-C and resumes when run again; `--force` re-derives the inputs of every
-owned message.
+owned message. `--file` and `--pattern` limit either form to one file or to the
+files whose path matches, as they do for the search index. Grouping always uses
+the stored inputs of every message, so a limited run still joins the selected
+messages to the rest of their threads.
 
 Active copies get their inputs when ownmail next opens the Active cache, which
 rebuilds the cache's index from its own files. `rebuild --threads-only` does not

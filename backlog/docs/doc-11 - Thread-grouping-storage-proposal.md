@@ -91,6 +91,9 @@ and live sync, import, scan and rebuild. `rebuild --threads-only` backfills
 inputs for owned messages that lack them, by parsing their `.eml` files in
 committed batches, then refreshes. It is Ctrl-C safe and resumes where it
 stopped. With `--force` it re-derives inputs for every owned message.
+`--file` and `--pattern` limit which messages have inputs derived, with and
+without `--force`, matching filenames as the index rebuild does. The refresh
+that follows still regroups every stored input.
 
 Membership can lag between refreshes. A message indexed since the last refresh
 is a singleton. A removed message leaves its component joined until the next
@@ -132,7 +135,8 @@ Tests use synthetic messages and cover: reference chains, missing ancestors,
 malformed and cyclic references, placeholder identifiers, cross-account and
 Active-to-owned links, messages that share a subject without reply links, a
 subject change inside a chain, deterministic results under reordered input,
-interrupted and resumed backfill, removal followed by refresh, a write attempted
+interrupted and resumed backfill, a backfill limited by file or by pattern,
+removal followed by refresh, a write attempted
 while a refresh is between reading and publishing, an index with
 the earlier input columns, and singleton lookup on a database without the new
 tables. A rebuild from files reproduces membership, and a fresh scan of

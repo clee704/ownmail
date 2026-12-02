@@ -47,7 +47,8 @@ def cmd_rebuild(
         debug: If True, show timing info for each email
         only: If 'dates', only populate email_date; if 'index', only rebuild index;
             if 'sidecars', reconcile label sidecar files with the DB (sidecar wins);
-            if 'threads', backfill missing thread inputs (all with force)
+            if 'threads', backfill missing thread inputs (all with force) for
+            the emails file_path or pattern selects, then regroup every email
     """
     # Dates-only mode: fast path that skips full reindexing
     if only == "dates":
@@ -61,7 +62,7 @@ def cmd_rebuild(
         return
 
     if only == "threads":
-        _backfill_thread_inputs(archive, force, debug)
+        _backfill_thread_inputs(archive, file_path, pattern, force, debug)
     else:
         _rebuild_index(archive, file_path, pattern, force, debug)
     # Once per run, including after a paused run: membership reflects what was committed.
@@ -426,7 +427,13 @@ def _populate_dates_only(
     print("-" * 50 + "\n")
 
 
-def _backfill_thread_inputs(archive: EmailArchive, force: bool = False, debug: bool = False) -> None:
+def _backfill_thread_inputs(
+    archive: EmailArchive,
+    file_path: Path | None,
+    pattern: str | None,
+    force: bool,
+    debug: bool,
+) -> None:
     """Store thread inputs for owned emails that lack them.
 
     Parses each .eml the way rebuild indexing does, so the inputs match what
@@ -434,7 +441,9 @@ def _backfill_thread_inputs(archive: EmailArchive, force: bool = False, debug: b
 
     Args:
         archive: EmailArchive instance
-        force: If True, re-derive inputs for every email
+        file_path: Consider only this indexed file
+        pattern: Consider only files matching this glob pattern (e.g., "2024/09/*")
+        force: If True, re-derive inputs for every email considered
         debug: If True, show per-email details
     """
     print("\n" + "=" * 50)
@@ -445,17 +454,34 @@ def _backfill_thread_inputs(archive: EmailArchive, force: bool = False, debug: b
 
     t0 = time.time()
     print("Finding emails...", end="", flush=True)
+    conditions = []
+    params = []
+    if file_path:
+        if not file_path.exists():
+            print(f"\nFile not found: {file_path}")
+            return
+        try:
+            rel_path = file_path.resolve().relative_to(archive.archive_dir.resolve())
+        except ValueError:
+            print(f"\nFile is outside the archive: {file_path}")
+            return
+        conditions.append("filename = ?")
+        params.append(str(rel_path))
+    if pattern:
+        conditions.append("filename LIKE ?")
+        params.append("%" + pattern.replace("*", "%").replace("?", "_") + "%")
+    selected = " AND ".join(conditions) or "1"
     with closing(sqlite3.connect(db_path)) as conn, conn:
-        if force:
-            emails = conn.execute("SELECT email_id, filename FROM emails").fetchall()
-        else:
-            emails = conn.execute(
-                "SELECT email_id, filename FROM emails WHERE email_id NOT IN (SELECT email_id FROM thread_inputs)"
-            ).fetchall()
+        if file_path and not conn.execute(f"SELECT 1 FROM emails WHERE {selected}", params).fetchone():
+            print(f"\nFile is not in the index: {file_path}")
+            return
+        if not force:
+            selected += " AND email_id NOT IN (SELECT email_id FROM thread_inputs)"
+        emails = conn.execute(f"SELECT email_id, filename FROM emails WHERE {selected}", params).fetchall()
         print(f" {len(emails)} emails ({time.time() - t0:.1f}s)")
 
     if not emails:
-        print("\nAll emails already have thread inputs." + (" Use --force to re-derive." if not force else ""))
+        print("\nNo emails to update." + (" Use --force to re-derive stored inputs." if not force else ""))
         return
 
     print(f"\nDeriving thread inputs for {len(emails)} emails...")

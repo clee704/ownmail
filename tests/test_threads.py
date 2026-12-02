@@ -571,6 +571,50 @@ def test_force_backfill_rederives_every_message_and_skips_missing_files(temp_dir
     assert archive.db.get_thread_member_ids("a") == ["a", "b"]
 
 
+@pytest.mark.parametrize(
+    "selection",
+    [lambda archive: {"file_path": archive.archive_dir / "named.eml"}, lambda archive: {"pattern": "name?.e*"}],
+    ids=["file", "pattern"],
+)
+def test_force_backfill_rederives_only_the_selected_messages(temp_dir, selection):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "named", message("<named@x>"))
+    owned(archive, "other", message("<other@x>"))
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE thread_inputs SET message_id = '<overwritten@x>'")
+    commands.cmd_rebuild(archive, force=True, only="threads", **selection(archive))
+    assert stored(archive.db.db_path, "named")[0] == "<named@x>"
+    assert stored(archive.db.db_path, "other")[0] == "<overwritten@x>"
+
+
+def test_backfill_of_one_file_regroups_with_inputs_stored_earlier(temp_dir):
+    archive = EmailArchive(temp_dir, {})
+    owned(archive, "parent", message("<parent@x>"))
+    owned(archive, "reply", message("<reply@x>", ["<parent@x>"]))
+    owned(archive, "unselected", message("<unselected@x>", ["<parent@x>"]))
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("DELETE FROM thread_inputs WHERE email_id != 'reply'")
+    commands.cmd_rebuild(archive, file_path=archive.archive_dir / "parent.eml", only="threads")
+    assert archive.db.get_thread_member_ids("parent") == ["parent", "reply"]
+    assert stored(archive.db.db_path, "unselected") is None
+
+
+@pytest.mark.parametrize(
+    "name, reason",
+    [("absent.eml", "File not found"), ("unindexed.eml", "File is not in the index"), ("../outside.eml", "outside")],
+)
+def test_backfill_of_a_file_it_cannot_select_derives_nothing(temp_dir, capsys, name, reason):
+    archive = EmailArchive(temp_dir / "archive", {})
+    owned(archive, "a", message("<a@x>"))
+    (archive.archive_dir / "unindexed.eml").write_bytes(message("<unindexed@x>"))
+    (temp_dir / "outside.eml").write_bytes(message("<outside@x>"))
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("DELETE FROM thread_inputs")
+    commands.cmd_rebuild(archive, file_path=archive.archive_dir / name, only="threads")
+    assert reason in capsys.readouterr().out
+    assert all_inputs(archive.db.db_path) == []
+
+
 def test_backfill_skips_a_message_the_parser_rejects(temp_dir, monkeypatch, capsys):
     archive = EmailArchive(temp_dir, {})
     owned(archive, "a", message("<a@x>"))
