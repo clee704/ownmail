@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ownmail import cli
+from ownmail import cli, json_reads
 from ownmail.archive import EmailArchive
 from ownmail.parser import EmailParser
 from tests import test_active_search
@@ -40,7 +40,7 @@ def store_message(tmp_path, raw):
 
 
 def run_read(monkeypatch, capsys, archive, identifier, *options, config=None):
-    monkeypatch.setattr(cli, "load_config", lambda *_: config or {})
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: config or {})
     monkeypatch.setattr(sys, "argv", ["ownmail", "--archive-root", str(archive), "read", identifier, *options])
     try:
         cli.main()

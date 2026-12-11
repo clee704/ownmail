@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ownmail import cli
+from ownmail import cli, json_reads
 from ownmail.active_cache import ActiveCache
 from ownmail.archive import EmailArchive
 from ownmail.database import ArchiveDatabase
@@ -52,7 +52,7 @@ def substantive_files(root):
 
 
 def run_json(monkeypatch, capsys, archive, query="", *options, config=None, config_path=None):
-    monkeypatch.setattr(cli, "load_config", lambda *_: config if config is not None else {})
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: config if config is not None else {})
     monkeypatch.setattr(
         sys,
         "argv",
