@@ -4,7 +4,7 @@ title: Read-only MCP server for search and reading over HTTPS
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:40'
-updated_date: '2026-12-11 05:46'
+updated_date: '2026-12-11 06:02'
 labels:
   - feature
 dependencies: []
@@ -41,4 +41,6 @@ OAuth with passkey consent, modeled on beanmanager's sign-in (docs/web-sign-in-d
 Pending decision: auth plan. Options: A) phased, tools plus static bearer now, OAuth with passkey later (recommended); B) OAuth with passkey before shipping; C) static bearer only.
 
 Auth plan decided 2026-12-10: OAuth with passkey consent before any public exposure; no interim static token. Design and subtasks in doc-12.
+
+2026-12-10: TASK-159.1 is in PR #4 (feat/mcp-server), awaiting maintainer review because it adds a dependency. Next: TASK-159.2 on a branch from feat/mcp-server or from master after #4 merges. TASK-159.4 waits for PR #3 (TASK-6.1).
 <!-- SECTION:NOTES:END -->
