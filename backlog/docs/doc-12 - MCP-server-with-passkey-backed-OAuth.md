@@ -1,0 +1,108 @@
+---
+id: doc-12
+title: MCP server with passkey-backed OAuth
+type: specification
+created_date: '2026-12-10'
+---
+
+## Decision
+
+Approved by the maintainer on 2026-12-10 for
+[TASK-159](<../tasks/task-159 - Read-only-MCP-server-for-search-and-reading-over-HTTPS.md>):
+
+- `ownmail mcp serve` exposes read-only MCP tools so Claude can use the archive
+  as a custom connector.
+- The official MCP Python SDK is an optional extra, `ownmail[mcp]`. Base
+  installs do not change.
+- The server is reachable from the internet only behind OAuth 2.1, and the
+  authorization step requires a passkey enrolled on the host. No static token
+  is shipped as an interim measure.
+
+Every subtask that adds a dependency, auth state or a public listener goes
+through a PR (CONTRIBUTING.md, How changes land).
+
+## Why the endpoint must be public
+
+Claude connects to a custom connector from Anthropic's cloud, so the server must
+be reachable from the public internet over HTTPS
+(claude.com/docs/connectors/custom/remote-mcp). MCP tunnels avoid a public
+listener but are an Enterprise-only preview that needs an organization Owner,
+and the tunnel does not authenticate requests
+(claude.com/docs/connectors/mcp-tunnels). The archive is personal mail, so
+authentication is required whichever path carries the traffic.
+
+## Process and transport
+
+- A separate ASGI process from the Flask web UI, because the SDK's Streamable
+  HTTP transport and auth routes are Starlette apps. Uvicorn comes with the SDK.
+- One MCP endpoint at `/mcp`, stateless, JSON responses.
+- HTTPS terminates at whatever reaches the host: a reverse proxy with a
+  certificate, Cloudflare Tunnel or Tailscale Funnel. Tailscale Serve is not
+  enough because it is reachable only inside the tailnet.
+- `--public-url` names the HTTPS origin Claude uses. It sets the OAuth issuer,
+  the protected-resource identifier, the WebAuthn relying party ID and the
+  allowed Host. Without it the server binds loopback only and refuses to start
+  on another address.
+
+## Tools
+
+All tools open the existing read-only index view (`open_search_archive`) per
+call and reuse the bounded JSON from TASK-111 and TASK-112, so the archive,
+index and sidecars are never written.
+
+| Tool | Behavior |
+|---|---|
+| `search_messages` | Query syntax, limit and offset as `ownmail search --json` |
+| `read_message` | One ID with a body limit, as `ownmail read --json` |
+| `list_recent` | Newest first (`date_desc`), optional query, same page bounds |
+| `read_thread` | Every message in the ID's thread; waits for TASK-6.1 (PR #3) |
+
+Message content is untrusted input to the model. A read-only tool set limits the
+damage a hostile message can do through this connector, but the setup docs must
+still warn that mail text can steer Claude's use of other connectors.
+
+## Authorization
+
+The SDK's `OAuthAuthorizationServerProvider` handles metadata, dynamic client
+registration, PKCE (S256), token and revocation endpoints. ownmail implements
+storage and the consent step.
+
+1. Claude registers a client through DCR and opens `/authorize` in the user's
+   browser.
+2. `authorize()` stores the pending request and returns the URL of ownmail's
+   consent page.
+3. The consent page runs a WebAuthn sign-in with a passkey enrolled on the host.
+   On success it issues a single-use authorization code (at least 160 random
+   bits) and redirects to the client's registered `redirect_uri`.
+4. Tokens are opaque random values. The store keeps only SHA-256 hashes.
+   Access tokens live one hour; refresh tokens rotate on every use and end
+   after 30 days.
+5. Every `/mcp` request without a valid access token gets 401 with
+   `WWW-Authenticate: Bearer resource_metadata=...`.
+
+Passkeys follow beanmanager's sign-in design: enrollment and removal only
+through host commands (`ownmail mcp passkey enroll|list|remove|reset`),
+discoverable credentials, user verification required, signature counter
+checks, single-use enrollment links carried in the URL fragment. There are no
+accounts, passwords or web-based recovery. `ownmail mcp revoke` ends every
+token and registered client.
+
+Auth state lives in its own SQLite file next to the index, never in
+`ownmail.db`. It is not derived from `.eml` files, so it does not belong in the
+rebuildable index, and losing it only means enrolling and connecting again.
+When the store cannot be read, every private request is refused.
+
+## Dependencies
+
+`ownmail[mcp]` = `mcp>=2.3,<3` (requires Python 3.10+, matching ownmail) and
+`webauthn>=3.0.1,<4`. Commands under `ownmail mcp` print an install hint when the
+extra is missing.
+
+## Subtasks
+
+| Task | Scope | PR |
+|---|---|---|
+| TASK-159.1 | Extra, tool set without `read_thread`, loopback-only `serve` | 1 |
+| TASK-159.2 | Auth store, passkey commands and WebAuthn ceremonies | 2 |
+| TASK-159.3 | OAuth provider, consent page, bearer gate, `--public-url`, setup docs | 2 |
+| TASK-159.4 | `read_thread`, after TASK-6.1 merges | 3 |
