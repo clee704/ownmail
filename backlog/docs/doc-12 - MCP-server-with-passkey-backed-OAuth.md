@@ -10,8 +10,8 @@ created_date: '2026-12-10'
 Approved by the maintainer on 2026-12-10 for
 [TASK-159](<../tasks/task-159 - Read-only-MCP-server-for-search-and-reading-over-HTTPS.md>):
 
-- `ownmail mcp serve` exposes read-only MCP tools so Claude can use the archive
-  as a custom connector.
+- `ownmail mcp serve` exposes read-only MCP tools so any MCP client, including a Claude
+  custom connector, can use the archive.
 - The official MCP Python SDK is an optional extra, `ownmail[mcp]`. Base
   installs do not change.
 - The server is reachable from the internet only behind OAuth 2.1, and the

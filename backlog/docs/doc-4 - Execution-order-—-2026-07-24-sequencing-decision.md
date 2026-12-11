@@ -260,6 +260,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 21 | TASK-93 | medium | Padding detection misses class-styled and nested backgrounds |
 | 22 | TASK-111 | medium | JSON search output for scripts and assistants |
 | 23 | TASK-112 | medium | Read a message by ID as JSON; depends on TASK-111 |
+| 23a | TASK-161 | medium | Search must find mail Gmail or Apple Mail would find; synthetic recall corpus |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

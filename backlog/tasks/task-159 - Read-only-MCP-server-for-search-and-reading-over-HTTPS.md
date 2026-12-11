@@ -15,7 +15,7 @@ ordinal: 128000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Let Claude search and read the archive as a custom connector. Expose read-only MCP tools over Streamable HTTP: search messages, read a message, read a thread, list recent mail. Reuse the bounded JSON search and read paths from TASK-111 and TASK-112 and the read-only index view. Claude reaches custom connectors from Anthropic's cloud, so the endpoint must be publicly reachable over HTTPS or go through an MCP tunnel.
+Let MCP clients search and read the archive, including Claude as a custom connector. Expose read-only MCP tools over Streamable HTTP: search messages, read a message, read a thread, list recent mail. Reuse the bounded JSON search and read paths from TASK-111 and TASK-112 and the read-only index view. Claude reaches custom connectors from Anthropic's cloud, so the endpoint must be publicly reachable over HTTPS or go through an MCP tunnel.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
