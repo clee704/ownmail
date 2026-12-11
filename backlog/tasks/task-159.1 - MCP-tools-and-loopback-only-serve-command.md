@@ -4,7 +4,7 @@ title: MCP tools and loopback-only serve command
 status: Done
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-11 05:59'
+updated_date: '2026-12-11 21:56'
 labels: []
 dependencies: []
 parent_task_id: TASK-159
@@ -35,4 +35,6 @@ Add the ownmail[mcp] extra and ownmail mcp serve with search_messages, read_mess
 - The SDK is imported only in ownmail/mcp_server.py, which cli.py imports inside the mcp branch. A subprocess test asserts importing ownmail.cli loads no mcp modules. The missing-extra test must blank every mcp.* entry in sys.modules, because a cached submodule satisfies an import even when the top-level package is blanked.
 - CI and the CONTRIBUTING dev setup now install .[dev,mcp] so the tool tests run.
 - Tool parameters are typed ints; non-integer input is rejected by the SDK's argument validation before reaching the shared function, so that case is an SDK tool error rather than the ownmail envelope.
+
+PR #4 review fixes (2026-12-11): serve passes explicit TransportSecuritySettings, because the SDK enables Host/Origin checks only for 127.0.0.1, localhost and ::1; a test drives the served Streamable HTTP app and expects 421 for a foreign Host on every loopback spelling. localhost is accepted only when every resolved address is loopback. serve validates configuration before binding, warns when the archive directory is missing, runs with stdout bound to stderr so threaded tool calls cannot leave sys.stdout misrouted, brackets IPv6 in the URL, and exits 0 on Ctrl-C like ownmail serve. parse_secret_ref no longer echoes the value. list_recent keeps search's Active-first grouping (TASK-108) and now says so; a test with an Active cache and capture sidecars covers it and AC #4's sidecar claim. Deferred: deep-offset Active search cost (new task) and absolute paths in MCP output (TASK-159.3 notes).
 <!-- SECTION:NOTES:END -->

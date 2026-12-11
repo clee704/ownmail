@@ -4,6 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: To Do
 assignee: []
 created_date: '2026-12-11 05:46'
+updated_date: '2026-12-11 21:56'
 labels: []
 dependencies:
   - TASK-159.2
@@ -25,3 +26,9 @@ Implement the SDK OAuth provider with passkey consent, hashed rotating tokens, t
 - [ ] #4 Setup docs cover HTTPS exposure, the connector, and the untrusted-content warning
 - [ ] #5 Maintainer connected a real Claude custom connector end to end
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Before public serving: read_message returns original.uri as the server's absolute file URI, and unavailable errors copy OSError text with absolute paths, so a remote client sees the host's login name and archive layout and gets a URI it cannot open. TASK-159.1 AC #2 requires the CLI JSON byte for byte, so dropping or relativizing these for MCP needs that criterion amended. Found in the PR #4 review.
+<!-- SECTION:NOTES:END -->

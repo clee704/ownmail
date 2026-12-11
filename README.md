@@ -286,14 +286,17 @@ ownmail mcp serve --port 8081
 
 The server answers Streamable HTTP at `http://127.0.0.1:8081/mcp`, stateless
 with JSON responses. It has three read-only tools: `search_messages` (query,
-`limit`, `offset`), `list_recent` (newest first, optional query, same bounds)
+`limit`, `offset`), `list_recent` (newest first, optional query, same bounds;
+like `search`, mail still in a server mailbox comes before archive-only mail)
 and `read_message` (`message_id`, `body_limit`). Each returns exactly the
 document `ownmail search --json` or `ownmail read` prints, and error envelopes
 are flagged as tool errors. Every call opens its own read-only snapshot under
 the contract above, so the archive, index and caches are never written.
 
 The server is loopback-only until the OAuth work in TASK-159.3 lands: `--host`
-accepts only a loopback address and refuses anything else. Without the extra,
+accepts only a loopback address and refuses anything else, and requests whose
+`Host` or `Origin` header names another site are rejected. A configuration
+error stops the server at startup; Ctrl-C stops it. Without the extra,
 every `ownmail mcp` command prints the install command and exits nonzero.
 Message text is untrusted input to the model and can try to steer it.
 

@@ -11,7 +11,7 @@ from ownmail.search_json import search_error_json, search_results_json, validate
 from ownmail.search_readonly import SearchUnavailable, open_search_archive
 
 
-def _read_config(config_path: Path | None, archive_root: Path | None) -> tuple[Path, dict]:
+def read_config(config_path: Path | None, archive_root: Path | None) -> tuple[Path, dict]:
     """Validate configuration for JSON readers without initializing local data."""
     from ownmail.cli import DEFAULT_ARCHIVE_DIR, SCRIPT_DIR
 
@@ -42,7 +42,7 @@ def read_document(config_path, archive_root, message_id, body_limit) -> tuple[in
         return 1, search_error_json("invalid_id", "Message ID must not be empty")
     try:
         with redirect_stdout(sys.stderr):
-            root, config = _read_config(config_path, archive_root)
+            root, config = read_config(config_path, archive_root)
             with open_search_archive(root, config) as archive:
                 return 0, read_message_json(archive, message_id, body_limit=body_limit)
     except LookupError as error:
@@ -69,7 +69,7 @@ def search_document(config_path, archive_root, query, limit, offset, sort="relev
         return 1, search_error_json("invalid_query", parsed.error)
     try:
         with redirect_stdout(sys.stderr):
-            root, config = _read_config(config_path, archive_root)
+            root, config = read_config(config_path, archive_root)
             with open_search_archive(root, config) as archive:
                 rows = archive.search(query, limit=limit + 1, offset=offset, sort=sort)
                 return 0, search_results_json(rows, archive.active_infos(), limit=limit, offset=offset)

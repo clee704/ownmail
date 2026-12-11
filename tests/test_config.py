@@ -170,14 +170,16 @@ class TestParseSecretRef:
         assert result == {"type": "keychain", "key": "oauth-token/alice@gmail.com"}
 
     def test_raises_on_invalid_format(self):
-        """Test that invalid format raises ValueError."""
-        with pytest.raises(ValueError, match="Invalid secret_ref format"):
-            parse_secret_ref("no-colon-here")
+        """Test that invalid format raises ValueError without echoing a pasted secret."""
+        with pytest.raises(ValueError, match="Invalid secret_ref format") as error:
+            parse_secret_ref("pasted-token-value")
+        assert "pasted-token-value" not in str(error.value)
 
     def test_raises_on_unsupported_type(self):
-        """Test that unsupported type raises ValueError."""
-        with pytest.raises(ValueError, match="Unsupported secret_ref type"):
-            parse_secret_ref("vault:some/secret")
+        """Test that unsupported type raises ValueError without echoing the value."""
+        with pytest.raises(ValueError, match="Unsupported secret_ref type") as error:
+            parse_secret_ref("user:password")
+        assert "user" not in str(error.value) and "password" not in str(error.value)
 
 
 class TestValidateConfig:

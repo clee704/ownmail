@@ -3,6 +3,8 @@
 import asyncio
 import hashlib
 import json
+import socket
+import sqlite3
 import subprocess
 import sys
 
@@ -12,6 +14,7 @@ from mcp import Client
 from ownmail import cli, json_reads, mcp_server
 from ownmail.archive import EmailArchive
 from ownmail.parser import EmailParser
+from tests.test_active_search import mixed  # noqa: F401  (fixture)
 from tests.test_read_json import run_read, store_message
 from tests.test_search_readonly import run_json, substantive_files
 
@@ -122,6 +125,23 @@ def test_error_envelopes_match_the_cli_and_are_tool_errors(
     assert substantive_files(tmp_path) == before
 
 
+def test_list_recent_puts_active_mail_first_without_writing_sidecars(mixed, tmp_path, monkeypatch):  # noqa: F811
+    archive, ids = mixed
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    # Make the archive-only message the newest, so date order alone would list it first.
+    with sqlite3.connect(archive.db.db_path) as conn:
+        conn.execute("UPDATE emails SET email_date = '2025-01-01T00:00:00+00:00' WHERE email_id = ?", (ids["owned"],))
+        conn.execute("UPDATE email_labels SET email_date = (SELECT email_date FROM emails WHERE rowid = email_rowid)")
+    expected = [row[0] for row in archive.search("", sort="date_desc", limit=-1)]
+    assert set(expected[:2]) == {ids["dual"], ids["live"]} and expected[2] == ids["owned"]
+    before = substantive_files(tmp_path)
+    assert any("/capture-" in name for name in before) and any("/entries/active-" in name for name in before)
+    is_error, text = call(archive.archive_dir, "list_recent", {})
+    assert is_error is False, text
+    assert [result["id"] for result in json.loads(text)["results"]] == expected
+    assert substantive_files(tmp_path) == before
+
+
 def test_unavailable_archive_is_a_tool_error_and_creates_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
     missing = tmp_path / "missing"
@@ -130,8 +150,9 @@ def test_unavailable_archive_is_a_tool_error_and_creates_nothing(tmp_path, monke
     assert not missing.exists()
 
 
-def run_mcp(monkeypatch, capsys, *options):
-    monkeypatch.setattr(sys, "argv", ["ownmail", "mcp", *options])
+def run_mcp(monkeypatch, capsys, *options, global_options=()):
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    monkeypatch.setattr(sys, "argv", ["ownmail", *global_options, "mcp", *options])
     try:
         cli.main()
         status = 0
@@ -141,23 +162,86 @@ def run_mcp(monkeypatch, capsys, *options):
     return status, captured.err + captured.out
 
 
-@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "::", "example.test"])
+def lan_localhost(host, *_args, **_kwargs):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.10", 0))]
+
+
+@pytest.mark.parametrize("host", ["0.0.0.0", "192.168.1.10", "::", "example.test", "lan-localhost"])
 def test_serve_refuses_a_non_loopback_bind(monkeypatch, capsys, host):
     monkeypatch.setattr(mcp_server.MCPServer, "run", lambda *_a, **_k: pytest.fail("must not serve"))
+    if host == "lan-localhost":
+        monkeypatch.setattr(socket, "getaddrinfo", lan_localhost)
+        host = "localhost"
     status, err = run_mcp(monkeypatch, capsys, "serve", "--host", host)
     assert status == 1
     assert "loopback-only" in err and "TASK-159.3" in err
 
 
-@pytest.mark.parametrize("host", ["127.0.0.1", "::1", "localhost"])
-def test_serve_runs_stateless_json_streamable_http_on_loopback(monkeypatch, capsys, host):
+def serve_kwargs(monkeypatch, capsys, host, *options):
     calls = []
     monkeypatch.setattr(mcp_server.MCPServer, "run", lambda _self, *args, **kwargs: calls.append((args, kwargs)))
-    status, err = run_mcp(monkeypatch, capsys, "serve", "--host", host, "--port", "9123")
-    assert status == 0 and f"{host}:9123/mcp" in err
-    assert calls == [
-        (("streamable-http",), {"host": host, "port": 9123, "stateless_http": True, "json_response": True})
+    status, err = run_mcp(monkeypatch, capsys, "serve", "--host", host, "--port", "9123", *options)
+    assert status == 0 and len(calls) == 1 and calls[0][0] == ("streamable-http",)
+    return err, calls[0][1]
+
+
+@pytest.mark.parametrize("host,url", [("127.0.0.1", "127.0.0.1"), ("::1", "[::1]"), ("localhost", "localhost")])
+def test_serve_runs_stateless_json_streamable_http_on_loopback(monkeypatch, capsys, host, url):
+    err, kwargs = serve_kwargs(monkeypatch, capsys, host)
+    assert f"http://{url}:9123/mcp" in err
+    assert kwargs.pop("transport_security").enable_dns_rebinding_protection is True
+    assert kwargs == {"host": host, "port": 9123, "stateless_http": True, "json_response": True}
+
+
+def post_tools_list(app_kwargs, host_header):
+    server = mcp_server.build_server(None, None)
+    app = server.streamable_http_app(**app_kwargs)
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).encode()
+    headers = [
+        (b"host", host_header.encode()),
+        (b"content-type", b"application/json"),
+        (b"accept", b"application/json, text/event-stream"),
     ]
+    scope = {"type": "http", "method": "POST", "path": "/mcp", "raw_path": b"/mcp", "query_string": b""}
+    scope.update(root_path="", scheme="http", http_version="1.1", headers=headers, asgi={"version": "3.0"})
+    sent = []
+
+    async def receive():
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message):
+        sent.append(message)
+
+    async def request():
+        async with server.session_manager.run():
+            await app(scope, receive, send)
+
+    asyncio.run(request())
+    return next(message["status"] for message in sent if message["type"] == "http.response.start")
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1", "127.0.0.2", "::1", "0:0:0:0:0:0:0:1", "localhost"])
+def test_served_app_rejects_a_foreign_host_header_for_every_loopback_spelling(monkeypatch, capsys, host):
+    _, kwargs = serve_kwargs(monkeypatch, capsys, host)
+    kwargs.pop("port")
+    assert post_tools_list(kwargs, "evil.example:9123") == 421
+    assert post_tools_list(kwargs, f"{mcp_server.url_host(host)}:9123") == 200
+
+
+def test_serve_reports_a_bad_config_before_serving(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(mcp_server.MCPServer, "run", lambda *_a, **_k: pytest.fail("must not serve"))
+    status, err = run_mcp(monkeypatch, capsys, "serve", global_options=("--config", str(tmp_path / "missing.yaml")))
+    assert status == 1 and "Requested configuration file is unavailable" in err
+
+
+def test_serve_warns_about_a_missing_archive_and_stops_quietly_on_ctrl_c(tmp_path, monkeypatch, capsys):
+    def interrupted(*_args, **_kwargs):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(mcp_server.MCPServer, "run", interrupted)
+    status, err = run_mcp(monkeypatch, capsys, "serve", global_options=("--archive-root", str(tmp_path / "absent")))
+    assert status == 0
+    assert "absent is unavailable" in err and "Traceback" not in err
 
 
 @pytest.mark.parametrize("options", [("serve",), ("serve", "--host", "0.0.0.0"), ()])

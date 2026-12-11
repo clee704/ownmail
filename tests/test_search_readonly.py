@@ -369,7 +369,7 @@ def test_config_errors_are_json_before_initialization(tmp_path, monkeypatch, cap
     config = {"active_cache_dir": 5} if kind == "invalid-config" else None
     if kind == "unreadable-config":
         monkeypatch.setattr(
-            cli, "validate_config", lambda _: (_ for _ in ()).throw(ValueError("Synthetic invalid structure"))
+            json_reads, "validate_config", lambda _: (_ for _ in ()).throw(ValueError("Synthetic invalid structure"))
         )
     status, payload, _ = run_json(monkeypatch, capsys, tmp_path / "absent", config=config, config_path=config_path)
     assert status == 1
