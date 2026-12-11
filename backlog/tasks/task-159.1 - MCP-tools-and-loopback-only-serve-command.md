@@ -1,10 +1,10 @@
 ---
 id: TASK-159.1
 title: MCP tools and loopback-only serve command
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-11 05:57'
+updated_date: '2026-12-11 05:59'
 labels: []
 dependencies: []
 parent_task_id: TASK-159
