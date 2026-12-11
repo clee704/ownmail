@@ -1280,6 +1280,15 @@ Examples:
     serve_parser.add_argument("--no-browser", action="store_true", help="Don't open a browser window automatically")
     _add_global_opts(serve_parser)
 
+    mcp_parser = subparsers.add_parser(
+        "mcp", help="Read-only MCP server for AI clients (needs ownmail[mcp])", description="Serve read-only MCP tools."
+    )
+    mcp_sub = mcp_parser.add_subparsers(dest="mcp_command")
+    mcp_serve_parser = mcp_sub.add_parser("serve", help="Serve /mcp over Streamable HTTP on loopback")
+    mcp_serve_parser.add_argument("--host", default="127.0.0.1", help="Loopback host to bind to (default: 127.0.0.1)")
+    mcp_serve_parser.add_argument("--port", type=int, default=8081, help="Port to listen on (default: 8081)")
+    _add_global_opts(mcp_serve_parser)
+
     # sources command
     sources_parser = subparsers.add_parser(
         "sources",
@@ -1333,6 +1342,22 @@ Examples:
 
     if args.command == "read":
         status = cmd_read_json(args)
+        if status:
+            sys.exit(status)
+        return
+
+    if args.command == "mcp":
+        try:
+            from ownmail import mcp_server
+        except ModuleNotFoundError as error:
+            if (error.name or "").partition(".")[0] != "mcp":
+                raise
+            print("The MCP server needs an optional extra: pip install 'ownmail[mcp]'", file=sys.stderr)
+            sys.exit(1)
+        if args.mcp_command != "serve":
+            mcp_parser.print_help()
+            sys.exit(1)
+        status = mcp_server.serve(args.host, args.port, args.config, args.archive_root)
         if status:
             sys.exit(status)
         return
