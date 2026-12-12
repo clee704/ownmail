@@ -814,103 +814,22 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
         print()
 
 
-def _json_read_config(args) -> tuple[Path, dict]:
-    """Validate configuration for JSON readers without initializing local data."""
-    from ownmail.search_readonly import SearchUnavailable
-
-    try:
-        if args.config is not None and not args.config.is_file():
-            raise SearchUnavailable("Requested configuration file is unavailable")
-        config = load_config(args.config, SCRIPT_DIR)
-        errors = validate_config(config)
-        if errors:
-            raise SearchUnavailable("Invalid configuration: " + "; ".join(errors))
-    except SearchUnavailable:
-        raise
-    except Exception as error:
-        raise SearchUnavailable("Configuration could not be read") from error
-    return args.archive_root or get_archive_root(config, DEFAULT_ARCHIVE_DIR), config
-
-
 def cmd_read_json(args) -> int:
     """Read one selected local message as JSON, with no initializer or provider."""
-    import sqlite3
-    from contextlib import redirect_stdout
+    from ownmail.json_reads import read_document
 
-    from ownmail.read_json import MessageParseError, read_message_json, validate_body_limit
-    from ownmail.search_json import search_error_json
-    from ownmail.search_readonly import SearchUnavailable, open_search_archive
-
-    try:
-        body_limit = int(args.body_limit)
-        validate_body_limit(body_limit)
-    except (TypeError, ValueError) as error:
-        print(search_error_json("invalid_limit", str(error)))
-        return 1
-    if not args.message_id:
-        print(search_error_json("invalid_id", "Message ID must not be empty"))
-        return 1
-    try:
-        with redirect_stdout(sys.stderr):
-            archive_root, config = _json_read_config(args)
-            with open_search_archive(archive_root, config) as archive:
-                result = read_message_json(archive, args.message_id, body_limit=body_limit)
-    except LookupError as error:
-        result = search_error_json("not_found", str(error))
-    except MessageParseError as error:
-        result = search_error_json("parse_failed", str(error))
-    except (SearchUnavailable, OSError, ValueError, sqlite3.Error) as error:
-        result = search_error_json("unavailable", str(error))
-    except KeyboardInterrupt:
-        print(search_error_json("read_failed", "Read interrupted"))
-        return 130
-    except Exception as error:
-        result = search_error_json("read_failed", str(error))
-    else:
-        print(result)
-        return 0
-    print(result)
-    return 1
+    status, document = read_document(args.config, args.archive_root, args.message_id, args.body_limit)
+    print(document)
+    return status
 
 
 def cmd_search_json(args) -> int:
     """Return one bounded JSON result/error document without opening writable data."""
-    import sqlite3
-    from contextlib import redirect_stdout
+    from ownmail.json_reads import search_document
 
-    from ownmail.search_json import search_error_json, search_results_json, validate_search_pagination
-    from ownmail.search_readonly import SearchUnavailable, open_search_archive
-
-    try:
-        limit, offset = int(args.limit), int(args.offset)
-        validate_search_pagination(limit, offset)
-    except (TypeError, ValueError) as error:
-        print(search_error_json("invalid_pagination", str(error)))
-        return 1
-    parsed = parse_query(args.query)
-    if parsed.has_error():
-        print(search_error_json("invalid_query", parsed.error))
-        return 1
-    try:
-        with redirect_stdout(sys.stderr):
-            archive_root, config = _json_read_config(args)
-            with open_search_archive(archive_root, config) as archive:
-                rows = archive.search(args.query, limit=limit + 1, offset=offset)
-                result = search_results_json(rows, archive.active_infos(), limit=limit, offset=offset)
-    except ValueError as error:
-        result = search_error_json("invalid_query", str(error))
-    except (SearchUnavailable, OSError, sqlite3.Error) as error:
-        result = search_error_json("unavailable", str(error))
-    except KeyboardInterrupt:
-        print(search_error_json("search_failed", "Search interrupted"))
-        return 130
-    except Exception as error:
-        result = search_error_json("search_failed", str(error))
-    else:
-        print(result)
-        return 0
-    print(result)
-    return 1
+    status, document = search_document(args.config, args.archive_root, args.query, args.limit, args.offset)
+    print(document)
+    return status
 
 
 def cmd_stats(archive: EmailArchive, config: dict, source_name: str | None = None) -> None:
@@ -1361,6 +1280,15 @@ Examples:
     serve_parser.add_argument("--no-browser", action="store_true", help="Don't open a browser window automatically")
     _add_global_opts(serve_parser)
 
+    mcp_parser = subparsers.add_parser(
+        "mcp", help="Read-only MCP server for AI clients (needs ownmail[mcp])", description="Serve read-only MCP tools."
+    )
+    mcp_sub = mcp_parser.add_subparsers(dest="mcp_command")
+    mcp_serve_parser = mcp_sub.add_parser("serve", help="Serve /mcp over Streamable HTTP on loopback")
+    mcp_serve_parser.add_argument("--host", default="127.0.0.1", help="Loopback host to bind to (default: 127.0.0.1)")
+    mcp_serve_parser.add_argument("--port", type=int, default=8081, help="Port to listen on (default: 8081)")
+    _add_global_opts(mcp_serve_parser)
+
     # sources command
     sources_parser = subparsers.add_parser(
         "sources",
@@ -1414,6 +1342,22 @@ Examples:
 
     if args.command == "read":
         status = cmd_read_json(args)
+        if status:
+            sys.exit(status)
+        return
+
+    if args.command == "mcp":
+        try:
+            from ownmail import mcp_server
+        except ModuleNotFoundError as error:
+            if (error.name or "").partition(".")[0] != "mcp":
+                raise
+            print("The MCP server needs an optional extra: pip install 'ownmail[mcp]'", file=sys.stderr)
+            sys.exit(1)
+        if args.mcp_command != "serve":
+            mcp_parser.print_help()
+            sys.exit(1)
+        status = mcp_server.serve(args.host, args.port, args.config, args.archive_root)
         if status:
             sys.exit(status)
         return

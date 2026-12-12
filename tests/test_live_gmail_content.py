@@ -285,7 +285,12 @@ def test_failed_content_catalog_never_uses_old_label_names(include_labels, failu
     assert provider.read_live_messages(["m0"])["m0"].raw
     if failure:
         error = failure("private catalog details")
-        monkeypatch.setattr(transport, "request", MagicMock(side_effect=error))
+
+        def fail(*args, **kwargs):
+            raise error
+
+        # A plain function: googleapiclient reads request.credentials, which a MagicMock would invent.
+        monkeypatch.setattr(transport, "request", fail)
     else:
         transport.catalog = {"labels": [{"id": "Label_1"}]}
     result = provider.read_live_messages(["m0"])

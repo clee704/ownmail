@@ -274,6 +274,32 @@ prerequisites, `parse_failed` when MIME parsing fails, and `read_failed` for an
 unexpected failure. Ctrl-C returns `read_failed` and exit 130. Diagnostics go to
 stderr; CLI syntax/help retains normal argparse behavior.
 
+### Serve search and read over MCP
+
+`ownmail mcp serve` exposes the same JSON search and read to AI clients that
+speak the Model Context Protocol. It needs the optional extra:
+
+```bash
+pip install 'ownmail[mcp]'
+ownmail mcp serve --port 8081
+```
+
+The server answers Streamable HTTP at `http://127.0.0.1:8081/mcp`, stateless
+with JSON responses. It has three read-only tools: `search_messages` (query,
+`limit`, `offset`), `list_recent` (newest first, optional query, same bounds;
+like `search`, mail still in a server mailbox comes before archive-only mail)
+and `read_message` (`message_id`, `body_limit`). Each returns exactly the
+document `ownmail search --json` or `ownmail read` prints, and error envelopes
+are flagged as tool errors. Every call opens its own read-only snapshot under
+the contract above, so the archive, index and caches are never written.
+
+The server is loopback-only until the OAuth work in TASK-159.3 lands: `--host`
+accepts only a loopback address and refuses anything else, and requests whose
+`Host` or `Origin` header names another site are rejected. A configuration
+error stops the server at startup; Ctrl-C stops it. Without the extra,
+every `ownmail mcp` command prints the install command and exits nonzero.
+Message text is untrusted input to the model and can try to steer it.
+
 ## Export
 
 Export owned archive messages to a new mbox file that other mail clients can import:
@@ -399,6 +425,7 @@ ownmail keeps the Chromium sandbox enabled.
 | `authorize-cleanup --source NAME` | Grant separate Gmail cleanup access through explicit browser consent |
 | `serve` | Open the web interface |
 | `search "query"` | Search from the terminal |
+| `mcp serve` | Serve read-only search and read tools over MCP on loopback (`ownmail[mcp]`) |
 | `export --output PATH` | Export matching archived messages as mbox or PDF |
 | `import <path>` | Import external `.eml` files |
 | `scan` | Index `.eml` files already in the archive |

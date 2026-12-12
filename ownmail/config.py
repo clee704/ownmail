@@ -179,14 +179,14 @@ def parse_secret_ref(secret_ref: str) -> dict[str, str]:
         Dictionary with type and key
     """
     if ":" not in secret_ref:
-        raise ValueError(f"Invalid secret_ref format: {secret_ref}")
+        raise ValueError("Invalid secret_ref format: expected <type>:<key>")
 
     ref_type, ref_key = secret_ref.split(":", 1)
 
     if ref_type == "keychain":
         return {"type": "keychain", "key": ref_key}
     else:
-        raise ValueError(f"Unsupported secret_ref type: {ref_type}")
+        raise ValueError("Unsupported secret_ref type: expected keychain:<key>")
 
 
 def active_scope_signature(source_type: str, exclusions: Collection[str] | None) -> str:

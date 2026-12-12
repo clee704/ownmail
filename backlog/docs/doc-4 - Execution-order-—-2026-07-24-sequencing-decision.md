@@ -260,6 +260,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 21 | TASK-93 | medium | Padding detection misses class-styled and nested backgrounds |
 | 22 | TASK-111 | medium | JSON search output for scripts and assistants |
 | 23 | TASK-112 | medium | Read a message by ID as JSON; depends on TASK-111 |
+| 23a | TASK-161 | medium | Search must find mail Gmail or Apple Mail would find; synthetic recall corpus |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
@@ -272,6 +273,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 26f | TASK-147 | low | Found in TASK-142: Ctrl-C and interrupt tests fail under heavy load and pass alone, so a gate run can fail spuriously |
 | 26g | TASK-150 | low | Found in TASK-147: Ctrl-C after renderer launch but before its protected wait can leave the detached renderer running |
 | 26h | TASK-144 | low | Four label-editor browser tests fail under WebKit; repair the tests before starting conversation grouping |
+| 26i | TASK-160 | low | Found in the PR #4 review: deep-offset search with an Active cache reads offset rows from each index |
 | 27 | TASK-8 | low | Only a download-header test remains |
 | 28 | TASK-50 | low | iPhone Home Screen polish |
 | 29 | TASK-19 | low | Decision on excluding recurring labels at capture |
