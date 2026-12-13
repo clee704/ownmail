@@ -1,0 +1,252 @@
+"""Host-managed passkeys and enrollment links for the MCP server."""
+
+import hashlib
+import os
+import re
+import secrets
+import sqlite3
+import stat
+import sys
+import time
+from contextlib import closing, contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+
+from ownmail.config import get_db_dir
+from ownmail.json_reads import read_config
+from ownmail.search_readonly import SearchUnavailable
+from ownmail.web_hosts import normalize_host
+
+SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE passkeys (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    host TEXT NOT NULL,
+    label TEXT NOT NULL,
+    credential_id BLOB NOT NULL UNIQUE,
+    public_key BLOB NOT NULL,
+    user_handle BLOB NOT NULL UNIQUE,
+    sign_count INTEGER NOT NULL,
+    created INTEGER NOT NULL,
+    last_used INTEGER
+);
+CREATE TABLE enrollments (
+    digest BLOB PRIMARY KEY NOT NULL,
+    host TEXT NOT NULL,
+    label TEXT NOT NULL,
+    expires INTEGER NOT NULL
+);
+PRAGMA user_version = 1;
+COMMIT;
+"""
+
+
+class StoreUnavailable(Exception):
+    """The passkey store could not be opened or read."""
+
+
+class Refused(Exception):
+    """An enrollment or sign-in failed."""
+
+
+def passkey_host(value: str) -> str:
+    """Return the HTTPS authority and reject IP literals and loopback names."""
+    host = normalize_host(value)
+    if host:
+        host = host.removesuffix(":443")
+        name = host.partition(":")[0]
+        labels = name.split(".")
+        if (
+            1 < len(labels)
+            and len(name) <= 253
+            and labels[-1] != "localhost"
+            and re.fullmatch("[a-z][a-z0-9-]*", labels[-1])
+            and all(re.fullmatch("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in labels)
+        ):
+            return host
+    raise ValueError("Use a DNS name with an optional HTTPS port, such as mail.example.")
+
+
+def token_digest(token: str) -> bytes:
+    if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", token):
+        raise Refused
+    return hashlib.sha256(token.encode("ascii")).digest()
+
+
+class PasskeyStore:
+    """Only the host's enroll command can initialize the store."""
+
+    def __init__(self, root: Path, config: dict):
+        self.path = (get_db_dir(config) or root) / "ownmail-mcp-auth.db"
+
+    @contextmanager
+    def connect(self, *, create=False):
+        try:
+            new = False
+            if create:
+                self.path.parent.mkdir(parents=True, exist_ok=True)
+                try:
+                    os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+                    new = True
+                except FileExistsError:
+                    pass
+            info = self.path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise StoreUnavailable
+            uri = self.path.absolute().as_uri() + "?mode=rw"
+            with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db, db:
+                db.row_factory = sqlite3.Row
+                if new:
+                    db.executescript(SCHEMA)
+                if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                    raise StoreUnavailable
+                yield db
+        except (OSError, sqlite3.Error) as error:
+            raise StoreUnavailable from error
+
+    def check(self) -> None:
+        """Probe both tables before allowing a private request."""
+        with self.connect() as db:
+            db.execute(
+                "SELECT id, host, label, credential_id, public_key, user_handle, sign_count, created, last_used FROM passkeys LIMIT 1"
+            )
+            db.execute("SELECT digest, host, label, expires FROM enrollments LIMIT 1")
+
+    def known_host(self, host: str) -> bool:
+        with self.connect() as db:
+            return (
+                db.execute(
+                    """SELECT 1 FROM passkeys WHERE host = ?
+                   UNION ALL SELECT 1 FROM enrollments WHERE host = ? AND expires > ? LIMIT 1""",
+                    (host, host, int(time.time())),
+                ).fetchone()
+                is not None
+            )
+
+    def issue(self, host: str, label: str) -> str:
+        host = passkey_host(host)
+        label = label.strip()
+        if not label.isprintable() or not 1 <= len(label) <= 64:
+            raise ValueError("Use a passkey label of 1 to 64 printable characters.")
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self.connect(create=True) as db:
+            db.execute("DELETE FROM enrollments WHERE expires <= ?", (now,))
+            db.execute("INSERT INTO enrollments VALUES (?, ?, ?, ?)", (token_digest(token), host, label, now + 600))
+        return f"https://{host}/passkey#enroll={token}"
+
+    def enrollment(self, host: str, digest: bytes) -> str:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT label FROM enrollments WHERE digest = ? AND host = ? AND expires > ?",
+                (digest, host, int(time.time())),
+            ).fetchone()
+            if not row:
+                raise Refused
+            return row["label"]
+
+    def register(self, host: str, digest: bytes, user_handle: bytes, verified) -> None:
+        with self.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            now = int(time.time())
+            row = db.execute(
+                "SELECT label FROM enrollments WHERE digest = ? AND host = ? AND expires > ?",
+                (digest, host, now),
+            ).fetchone()
+            if not row:
+                raise Refused
+            try:
+                db.execute(
+                    """INSERT INTO passkeys (host, label, credential_id, public_key, user_handle, sign_count, created)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        host,
+                        row["label"],
+                        verified.credential_id,
+                        verified.credential_public_key,
+                        user_handle,
+                        verified.sign_count,
+                        now,
+                    ),
+                )
+            except sqlite3.IntegrityError as error:
+                raise Refused from error
+            db.execute("DELETE FROM enrollments WHERE digest = ?", (digest,))
+
+    def credential(self, host: str, credential_id: bytes, user_handle: bytes | None) -> sqlite3.Row:
+        with self.connect() as db:
+            row = db.execute(
+                "SELECT id, public_key, sign_count FROM passkeys WHERE host = ? AND credential_id = ? AND user_handle = ?",
+                (host, credential_id, user_handle),
+            ).fetchone()
+            if not row:
+                raise Refused
+            return row
+
+    def record_use(self, key: sqlite3.Row, new_count: int) -> None:
+        # A removal or a concurrent update can happen during signature verification.
+        with self.connect() as db:
+            result = db.execute(
+                """UPDATE passkeys SET sign_count = ?, last_used = ?
+                   WHERE id = ? AND public_key = ? AND sign_count = ?""",
+                (new_count, int(time.time()), key["id"], key["public_key"], key["sign_count"]),
+            )
+            if not result.rowcount:
+                raise Refused
+
+    def list_keys(self) -> list[sqlite3.Row]:
+        with self.connect() as db:
+            return db.execute("SELECT id, label, host, created, last_used FROM passkeys ORDER BY id").fetchall()
+
+    def remove(self, key_id: int) -> None:
+        with self.connect() as db:
+            if not db.execute("DELETE FROM passkeys WHERE id = ?", (key_id,)).rowcount:
+                raise ValueError("No passkey with that ID.")
+
+    def reset(self) -> None:
+        with self.connect() as db:
+            db.execute("DELETE FROM passkeys")
+            db.execute("DELETE FROM enrollments")
+
+
+def _timestamp(value: int | None) -> str:
+    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else "never"
+
+
+def run_passkey(args) -> int:
+    """Manage passkeys locally without opening the mail index."""
+    try:
+        store = PasskeyStore(*read_config(args.config, args.archive_root))
+        if args.passkey_command == "enroll":
+            if not sys.stdout.isatty():
+                raise ValueError("Run enroll in a terminal so the link stays out of logs.")
+            print("Open this private link within 10 minutes. It works once.", file=sys.stderr)
+            print(store.issue(args.host, args.label))
+        elif args.passkey_command == "list":
+            print("ID\tHost\tLabel\tCreated\tLast used")
+            for key in store.list_keys():
+                print(
+                    key["id"],
+                    key["host"],
+                    key["label"],
+                    _timestamp(key["created"]),
+                    _timestamp(key["last_used"]),
+                    sep="\t",
+                )
+        elif args.passkey_command == "remove":
+            if not 0 < args.id < 2**63:
+                raise ValueError("No passkey with that ID.")
+            store.remove(args.id)
+            print("Passkey removed.")
+        elif args.yes:
+            store.reset()
+            print("Removed all passkeys and pending enrollment links.")
+        else:
+            print("Run reset --yes to remove all passkeys and pending enrollment links.")
+    except StoreUnavailable:
+        print("Cannot open the MCP passkey store. Run enroll to create it if missing.", file=sys.stderr)
+        return 1
+    except (ValueError, SearchUnavailable) as error:
+        print(error, file=sys.stderr)
+        return 1
+    return 0

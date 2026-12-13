@@ -4,7 +4,7 @@ title: Passkey enrollment and WebAuthn ceremonies for the MCP server
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-13 17:35'
+updated_date: '2026-12-13 17:41'
 labels: []
 dependencies:
   - TASK-159.1
@@ -20,10 +20,10 @@ Auth store file, ownmail mcp passkey enroll/list/remove/reset, and WebAuthn regi
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Auth state lives in its own SQLite file, never ownmail.db
-- [ ] #2 Passkeys are added only by host commands through single-use enrollment links
-- [ ] #3 Sign-in verifies origin, RP ID, user verification and the signature counter
-- [ ] #4 Unreadable store refuses every private request
+- [x] #1 Auth state lives in its own SQLite file, never ownmail.db
+- [x] #2 Passkeys are added only by host commands through single-use enrollment links
+- [x] #3 Sign-in verifies origin, RP ID, user verification and the signature counter
+- [x] #4 Unreadable store refuses every private request
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -36,4 +36,6 @@ Review from eb44d96. Use a separate SQLite store next to the index and host comm
 
 <!-- SECTION:NOTES:BEGIN -->
 The maintainer approved webauthn>=3.0.1,<4 in ownmail[mcp], a separate auth database and host-managed passkeys with one-time links shown only to the operator. Submit the changes for review in a PR.
+
+Verified with disposable ES256 keys, Chromium’s virtual authenticator and synthetic indexes. Enrollment and sign-in reject replay, wrong origins and RP IDs, missing user verification and stale counters. An unreadable store returns 503 on /mcp and ceremony requests. The tests failed when each of the four protections was disabled. Local MCP access remains loopback-only. Sign-in verifies a key without issuing an OAuth grant.
 <!-- SECTION:NOTES:END -->

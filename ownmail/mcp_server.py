@@ -12,6 +12,8 @@ from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from ownmail import __version__
 from ownmail.json_reads import read_config, read_document, search_document
+from ownmail.mcp_passkeys import PasskeyStore
+from ownmail.mcp_webauthn import PasskeyRoutes
 from ownmail.search_readonly import SearchUnavailable
 
 QUERY_HELP = (
@@ -27,9 +29,22 @@ def _result(status: int, document: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=document)], is_error=status != 0)
 
 
+class MailServer(MCPServer):
+    def __init__(self, config_path: Path | None, archive_root: Path | None):
+        super().__init__("ownmail", version=__version__)
+        self.config_path = config_path
+        self.archive_root = archive_root
+
+    def streamable_http_app(self, **kwargs):
+        app = super().streamable_http_app(**kwargs)
+        store = PasskeyStore(*read_config(self.config_path, self.archive_root))
+        PasskeyRoutes(store).mount(app)
+        return app
+
+
 def build_server(config_path: Path | None, archive_root: Path | None) -> MCPServer:
     """Build the server; every tool call opens its own read-only archive view."""
-    server = MCPServer("ownmail", version=__version__)
+    server = MailServer(config_path, archive_root)
 
     @server.tool(
         description="Search archived and cached Active mail. Returns one bounded JSON page of results "
