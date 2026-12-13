@@ -4,7 +4,7 @@ title: Read-only MCP server for search and reading over HTTPS
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:40'
-updated_date: '2026-12-13 17:33'
+updated_date: '2026-12-13 17:49'
 labels:
   - feature
 dependencies: []
@@ -35,4 +35,6 @@ The maintainer chose OAuth with passkey consent before public exposure. The MCP 
 [PR #4](https://github.com/clee704/ownmail/pull/4) merged the loopback server and three read-only tools (TASK-159.1, d112ff8). [PR #3](https://github.com/clee704/ownmail/pull/3) merged thread grouping (TASK-6.1, eb44d96).
 
 TASK-159.2 covers passkeys. TASK-159.3 depends on it for OAuth and public serving. Both dependencies of TASK-159.4 are complete, so read_thread can proceed independently.
+
+TASK-159.2 is implemented on feat/mcp-passkeys. Start TASK-159.3 from master after the passkey PR merges. The existing loopback endpoint grants no remote access.
 <!-- SECTION:NOTES:END -->

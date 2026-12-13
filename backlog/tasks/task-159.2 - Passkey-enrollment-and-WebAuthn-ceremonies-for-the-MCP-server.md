@@ -1,10 +1,10 @@
 ---
 id: TASK-159.2
 title: Passkey enrollment and WebAuthn ceremonies for the MCP server
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-13 17:41'
+updated_date: '2026-12-13 17:49'
 labels: []
 dependencies:
   - TASK-159.1
@@ -35,7 +35,9 @@ Review from eb44d96. Use a separate SQLite store next to the index and host comm
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The maintainer approved webauthn>=3.0.1,<4 in ownmail[mcp], a separate auth database and host-managed passkeys with one-time links shown only to the operator. Submit the changes for review in a PR.
+The maintainer approved webauthn>=3.0.1,<4 in ownmail[mcp], a separate auth database and host-managed passkeys with one-time links shown only to the operator. Starlette was already required by the MCP SDK and is now declared directly for the HTTP routes.
 
-Verified with disposable ES256 keys, Chromium’s virtual authenticator and synthetic indexes. Enrollment and sign-in reject replay, wrong origins and RP IDs, missing user verification and stale counters. An unreadable store returns 503 on /mcp and ceremony requests. The tests failed when each of the four protections was disabled. Local MCP access remains loopback-only. Sign-in verifies a key without issuing an OAuth grant.
+The server reads configuration once so the archive and auth store stay together until restart. A loopback installation without a store still works. Once a store is present, losing it or either table returns 503. The passkey page verifies a credential without issuing a grant. OAuth and public access remain in TASK-159.3.
+
+Verified with synthetic ES256 keys, Chromium’s virtual authenticator, and the full pre-push suite (5,289 tests, 96.62% coverage). Regression tests failed with user verification, link consumption, store checks or db_dir selection disabled. Review fixes cover configuration changes, store loss before the first request, missing tables and invalid db_dir. Maintainer review and merge remain pending.
 <!-- SECTION:NOTES:END -->
