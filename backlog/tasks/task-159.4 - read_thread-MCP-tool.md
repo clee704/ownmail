@@ -4,6 +4,7 @@ title: read_thread MCP tool
 status: To Do
 assignee: []
 created_date: '2026-12-11 05:46'
+updated_date: '2026-12-13 17:33'
 labels: []
 dependencies:
   - TASK-159.1
@@ -15,7 +16,7 @@ ordinal: 132000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Add read_thread using the thread membership from TASK-6.1 once PR #3 merges. See doc-12.
+Add read_thread using the thread membership from TASK-6.1. See doc-12.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

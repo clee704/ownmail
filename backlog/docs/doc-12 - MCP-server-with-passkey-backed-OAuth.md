@@ -55,7 +55,7 @@ index and sidecars are never written.
 | `search_messages` | Query syntax, limit and offset as `ownmail search --json` |
 | `read_message` | One ID with a body limit, as `ownmail read --json` |
 | `list_recent` | Newest first (`date_desc`), optional query, same page bounds |
-| `read_thread` | Every message in the ID's thread; waits for TASK-6.1 (PR #3) |
+| `read_thread` | Every message in the ID's thread using TASK-6.1 |
 
 Message content is untrusted input to the model. A read-only tool set limits the
 damage a hostile message can do through this connector, but the setup docs must
@@ -100,9 +100,9 @@ extra is missing.
 
 ## Subtasks
 
-| Task | Scope | PR |
+| Task | Scope | Depends on |
 |---|---|---|
-| TASK-159.1 | Extra, tool set without `read_thread`, loopback-only `serve` | 1 |
-| TASK-159.2 | Auth store, passkey commands and WebAuthn ceremonies | 2 |
-| TASK-159.3 | OAuth provider, consent page, bearer gate, `--public-url`, setup docs | 2 |
-| TASK-159.4 | `read_thread`, after TASK-6.1 merges | 3 |
+| TASK-159.1 | Extra, tool set without `read_thread`, loopback-only `serve` | None |
+| TASK-159.2 | Auth store, passkey commands and WebAuthn ceremonies | TASK-159.1 |
+| TASK-159.3 | OAuth provider, consent page, bearer gate, `--public-url`, setup docs | TASK-159.2 |
+| TASK-159.4 | `read_thread` | TASK-159.1 and TASK-6.1 |
