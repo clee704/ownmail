@@ -77,7 +77,19 @@ class PasskeyStore:
     """Only the host's enroll command can initialize the store."""
 
     def __init__(self, root: Path, config: dict):
+        if config.get("db_dir") is not None and not isinstance(config["db_dir"], str):
+            raise SearchUnavailable("db_dir must be a directory path")
         self.path = (get_db_dir(config) or root) / "ownmail-mcp-auth.db"
+
+    def present(self) -> bool:
+        try:
+            self.path.lstat()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            # A permissions error must never select the uninitialized loopback mode.
+            return True
+        return True
 
     @contextmanager
     def connect(self, *, create=False):
@@ -100,17 +112,13 @@ class PasskeyStore:
                     db.executescript(SCHEMA)
                 if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                     raise StoreUnavailable
+                db.execute(
+                    "SELECT id, host, label, credential_id, public_key, user_handle, sign_count, created, last_used FROM passkeys LIMIT 1"
+                )
+                db.execute("SELECT digest, host, label, expires FROM enrollments LIMIT 1")
                 yield db
         except (OSError, sqlite3.Error) as error:
             raise StoreUnavailable from error
-
-    def check(self) -> None:
-        """Probe both tables before allowing a private request."""
-        with self.connect() as db:
-            db.execute(
-                "SELECT id, host, label, credential_id, public_key, user_handle, sign_count, created, last_used FROM passkeys LIMIT 1"
-            )
-            db.execute("SELECT digest, host, label, expires FROM enrollments LIMIT 1")
 
     def known_host(self, host: str) -> bool:
         with self.connect() as db:
@@ -220,8 +228,9 @@ def run_passkey(args) -> int:
         if args.passkey_command == "enroll":
             if not sys.stdout.isatty():
                 raise ValueError("Run enroll in a terminal so the link stays out of logs.")
+            link = store.issue(args.host, args.label)
             print("Open this private link within 10 minutes. It works once.", file=sys.stderr)
-            print(store.issue(args.host, args.label))
+            print(link)
         elif args.passkey_command == "list":
             print("ID\tHost\tLabel\tCreated\tLast used")
             for key in store.list_keys():

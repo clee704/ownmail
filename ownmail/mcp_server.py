@@ -30,21 +30,25 @@ def _result(status: int, document: str) -> CallToolResult:
 
 
 class MailServer(MCPServer):
-    def __init__(self, config_path: Path | None, archive_root: Path | None):
+    def __init__(self, root: Path, config: dict):
         super().__init__("ownmail", version=__version__)
-        self.config_path = config_path
-        self.archive_root = archive_root
+        self.archive_root = root
+        self.store = PasskeyStore(root, config)
 
     def streamable_http_app(self, **kwargs):
         app = super().streamable_http_app(**kwargs)
-        store = PasskeyStore(*read_config(self.config_path, self.archive_root))
-        PasskeyRoutes(store).mount(app)
+        PasskeyRoutes(self.store).mount(app)
         return app
 
 
-def build_server(config_path: Path | None, archive_root: Path | None) -> MCPServer:
+def build_server(config_path: Path | None, archive_root: Path | None) -> MailServer:
     """Build the server; every tool call opens its own read-only archive view."""
-    server = MailServer(config_path, archive_root)
+    # Keep every tool on the archive whose passkey store the HTTP app checks.
+    settings = read_config(config_path, archive_root)
+    server = MailServer(*settings)
+
+    def get_config():
+        return settings
 
     @server.tool(
         description="Search archived and cached Active mail. Returns one bounded JSON page of results "
@@ -52,7 +56,7 @@ def build_server(config_path: Path | None, archive_root: Path | None) -> MCPServ
         annotations=READ_ONLY,
     )
     def search_messages(query: str, limit: int = 50, offset: int = 0) -> CallToolResult:
-        return _result(*search_document(config_path, archive_root, query, limit, offset))
+        return _result(*search_document(get_config, query, limit, offset))
 
     @server.tool(
         description="Read one message by the exact id from search_messages or list_recent. Returns decoded "
@@ -61,7 +65,7 @@ def build_server(config_path: Path | None, archive_root: Path | None) -> MCPServ
         annotations=READ_ONLY,
     )
     def read_message(message_id: str, body_limit: int = 20000) -> CallToolResult:
-        return _result(*read_document(config_path, archive_root, message_id, body_limit))
+        return _result(*read_document(get_config, message_id, body_limit))
 
     @server.tool(
         description="List messages newest first, optionally filtered by a query. Messages still in a server "
@@ -70,7 +74,7 @@ def build_server(config_path: Path | None, archive_root: Path | None) -> MCPServ
         annotations=READ_ONLY,
     )
     def list_recent(query: str = "", limit: int = 50, offset: int = 0) -> CallToolResult:
-        return _result(*search_document(config_path, archive_root, query, limit, offset, sort="date_desc"))
+        return _result(*search_document(get_config, query, limit, offset, sort="date_desc"))
 
     return server
 
@@ -117,7 +121,8 @@ def serve(host: str, port: int, config_path: Path | None, archive_root: Path | N
     # interleaved swaps can only restore stderr.
     with redirect_stdout(sys.stderr):
         try:
-            root, _ = read_config(config_path, archive_root)
+            server = build_server(config_path, archive_root)
+            root = server.archive_root
         except SearchUnavailable as error:
             print(f"Cannot serve: {error}", file=sys.stderr)
             return 1
@@ -125,7 +130,7 @@ def serve(host: str, port: int, config_path: Path | None, archive_root: Path | N
             print(f"Archive directory {root} is unavailable; tool calls fail until it exists.", file=sys.stderr)
         print(f"Serving read-only MCP at http://{url_host(host)}:{port}/mcp", file=sys.stderr)
         try:
-            build_server(config_path, archive_root).run(
+            server.run(
                 "streamable-http",
                 host=host,
                 port=port,

@@ -348,7 +348,7 @@ def test_mcp_refuses_requests_if_store_becomes_unreadable(tmp_path, passkey_clie
     assert not store.path.exists()
 
 
-@pytest.mark.parametrize("damage", ["version", "schema", "link"])
+@pytest.mark.parametrize("damage", ["version", "enrollments", "passkeys", "link"])
 def test_broken_store_is_never_reinitialized(tmp_path, passkey_client, issue_link, damage, monkeypatch, capsys):
     issue_link()
     store = PasskeyStore(tmp_path, {})
@@ -358,7 +358,7 @@ def test_broken_store_is_never_reinitialized(tmp_path, passkey_client, issue_lin
         store.path.symlink_to(index)
     else:
         with store.connect() as db:
-            db.execute("PRAGMA user_version = 42" if damage == "version" else "DROP TABLE enrollments")
+            db.execute("PRAGMA user_version = 42" if damage == "version" else f"DROP TABLE {damage}")
     before = store.path.read_bytes()
     assert passkey_client.post("/passkey/sign-in/options", json={}).status_code == 503
     status, output = passkey_cli(tmp_path, monkeypatch, capsys, "enroll", "--host", HOST, "--label", "New")
@@ -396,3 +396,22 @@ def test_ceremony_posts_require_same_origin_bounded_json(passkey_client, issue_l
         "/passkey/sign-in/options", headers={"Content-Type": "application/json", **headers}, content=body
     )
     assert response.status_code == status and response.headers["Cache-Control"] == "no-store"
+
+
+def test_store_disappears_before_first_request(tmp_path, issue_link):
+    issue_link()
+    app = mcp_server.build_server(None, tmp_path).streamable_http_app(stateless_http=True, json_response=True)
+    PasskeyStore(tmp_path, {}).path.unlink()
+    with TestClient(app, base_url="http://localhost:8081") as client:
+        assert client.post("/mcp", json={}).status_code == 503
+
+
+def test_invalid_index_directory_does_not_initialize_auth(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {"db_dir": 1})
+    monkeypatch.setattr(mcp_server.MailServer, "run", lambda *_a, **_k: pytest.fail("must not serve"))
+    for command in [["serve"], ["passkey", "list"]]:
+        monkeypatch.setattr(sys, "argv", ["ownmail", "--archive-root", str(tmp_path), "mcp", *command])
+        with pytest.raises(SystemExit) as exit_info:
+            cli.main()
+        assert exit_info.value.code == 1 and "db_dir" in capsys.readouterr().err
+    assert not list(tmp_path.iterdir())

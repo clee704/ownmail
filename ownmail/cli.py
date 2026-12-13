@@ -819,18 +819,22 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
 
 def cmd_read_json(args) -> int:
     """Read one selected local message as JSON, with no initializer or provider."""
-    from ownmail.json_reads import read_document
+    from ownmail.json_reads import read_config, read_document
 
-    status, document = read_document(args.config, args.archive_root, args.message_id, args.body_limit)
+    status, document = read_document(
+        lambda: read_config(args.config, args.archive_root), args.message_id, args.body_limit
+    )
     print(document)
     return status
 
 
 def cmd_search_json(args) -> int:
     """Return one bounded JSON result/error document without opening writable data."""
-    from ownmail.json_reads import search_document
+    from ownmail.json_reads import read_config, search_document
 
-    status, document = search_document(args.config, args.archive_root, args.query, args.limit, args.offset)
+    status, document = search_document(
+        lambda: read_config(args.config, args.archive_root), args.query, args.limit, args.offset
+    )
     print(document)
     return status
 

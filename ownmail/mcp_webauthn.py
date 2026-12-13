@@ -33,24 +33,19 @@ def _error(status: int) -> JSONResponse:
 class StoreGuard:
     """Allow existing loopback-only installations to run without initializing auth state."""
 
-    def __init__(self, app, store: PasskeyStore):
+    def __init__(self, app, store: PasskeyStore, required: bool):
         self.app = app
         self.store = store
-        self.required = False
+        self.required = required
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
+            self.required = self.required or self.store.present()
             try:
-                if not self.required:
-                    try:
-                        self.store.path.lstat()
-                    except FileNotFoundError:
-                        pass
-                    else:
-                        self.required = True
                 if self.required or scope["path"].startswith("/passkey"):
-                    self.store.check()
-            except (StoreUnavailable, OSError):
+                    with self.store.connect():
+                        pass
+            except StoreUnavailable:
                 await _error(503)(scope, receive, send)
                 return
         await self.app(scope, receive, send)
@@ -71,7 +66,7 @@ class PasskeyRoutes:
         self.pending: dict[str, Ceremony] = {}
 
     def mount(self, app) -> None:
-        app.add_middleware(StoreGuard, store=self.store)
+        app.add_middleware(StoreGuard, store=self.store, required=self.store.present())
         app.add_route("/passkey", self.handle, methods=["GET"])
         for path in ("enroll", "sign-in"):
             app.add_route(f"/passkey/{path}/options", self.handle, methods=["POST"])

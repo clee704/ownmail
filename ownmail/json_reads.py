@@ -22,14 +22,14 @@ def read_config(config_path: Path | None, archive_root: Path | None) -> tuple[Pa
         errors = validate_config(config)
         if errors:
             raise SearchUnavailable("Invalid configuration: " + "; ".join(errors))
+        return archive_root or get_archive_root(config, DEFAULT_ARCHIVE_DIR), config
     except SearchUnavailable:
         raise
     except Exception as error:
         raise SearchUnavailable("Configuration could not be read") from error
-    return archive_root or get_archive_root(config, DEFAULT_ARCHIVE_DIR), config
 
 
-def read_document(config_path, archive_root, message_id, body_limit) -> tuple[int, str]:
+def read_document(get_config, message_id, body_limit) -> tuple[int, str]:
     """Read one selected local message; return an exit status and one JSON document."""
     from ownmail.read_json import MessageParseError, read_message_json, validate_body_limit
 
@@ -42,7 +42,7 @@ def read_document(config_path, archive_root, message_id, body_limit) -> tuple[in
         return 1, search_error_json("invalid_id", "Message ID must not be empty")
     try:
         with redirect_stdout(sys.stderr):
-            root, config = read_config(config_path, archive_root)
+            root, config = get_config()
             with open_search_archive(root, config) as archive:
                 return 0, read_message_json(archive, message_id, body_limit=body_limit)
     except LookupError as error:
@@ -57,7 +57,7 @@ def read_document(config_path, archive_root, message_id, body_limit) -> tuple[in
         return 1, search_error_json("read_failed", str(error))
 
 
-def search_document(config_path, archive_root, query, limit, offset, sort="relevance") -> tuple[int, str]:
+def search_document(get_config, query, limit, offset, sort="relevance") -> tuple[int, str]:
     """Search existing read-only indexes; return an exit status and one JSON document."""
     try:
         limit, offset = int(limit), int(offset)
@@ -69,7 +69,7 @@ def search_document(config_path, archive_root, query, limit, offset, sort="relev
         return 1, search_error_json("invalid_query", parsed.error)
     try:
         with redirect_stdout(sys.stderr):
-            root, config = read_config(config_path, archive_root)
+            root, config = get_config()
             with open_search_archive(root, config) as archive:
                 rows = archive.search(query, limit=limit + 1, offset=offset, sort=sort)
                 return 0, search_results_json(rows, archive.active_infos(), limit=limit, offset=offset)
