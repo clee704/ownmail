@@ -1,5 +1,7 @@
 # Archive directory (if using default location)
 /archive/
+ownmail-mcp-auth.db
+ownmail-mcp-auth.db-*
 
 # Backlog.md runtime lock files
 backlog/.locks/

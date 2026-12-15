@@ -310,6 +310,34 @@ error stops the server at startup; Ctrl-C stops it. Without the extra,
 every `ownmail mcp` command prints the install command and exits nonzero.
 Message text is untrusted input to the model and can try to steer it.
 
+### MCP passkeys
+
+Passkey verification does not grant access to mail yet. Keep `/mcp` on
+loopback. **Do not forward it through a proxy.** OAuth and public serving
+are tracked in TASK-159.3.
+
+To test passkeys, run `ownmail mcp serve` and use a private HTTPS proxy
+that forwards only `/passkey` and `/passkey/*` to the loopback server.
+Preserve the browser's `Host` and `Origin` headers. Replace `mail.example`
+with the DNS name in the certificate, including the port if it differs
+from 443. Run these commands on the host with the same configuration as
+the server.
+
+```bash
+ownmail mcp passkey enroll --host mail.example --label Phone
+ownmail mcp passkey list
+```
+
+Open the private link from the terminal on the device you want to enroll.
+It expires in ten minutes and works once. Visit `https://mail.example/passkey`
+to verify the passkey. To remove a device, use its numeric ID from `list`
+with `ownmail mcp passkey remove ID`. To cancel all pending links and
+remove every passkey, run `ownmail mcp passkey reset --yes`.
+
+Enrollment creates `ownmail-mcp-auth.db` beside `ownmail.db`. Protect this
+file separately from the rebuildable index. Restart the server after
+changing its configuration so the archive and passkey store switch together.
+
 ## Export
 
 Export owned archive messages to a new mbox file that other mail clients can import:
@@ -436,6 +464,7 @@ ownmail keeps the Chromium sandbox enabled.
 | `serve` | Open the web interface |
 | `search "query"` | Search from the terminal |
 | `mcp serve` | Serve read-only search and read tools over MCP on loopback (`ownmail[mcp]`) |
+| `mcp passkey` | Enroll, list, remove or reset passkeys on the host |
 | `export --output PATH` | Export matching archived messages as mbox or PDF |
 | `import <path>` | Import external `.eml` files |
 | `scan` | Index `.eml` files already in the archive |

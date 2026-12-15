@@ -819,18 +819,22 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
 
 def cmd_read_json(args) -> int:
     """Read one selected local message as JSON, with no initializer or provider."""
-    from ownmail.json_reads import read_document
+    from ownmail.json_reads import read_config, read_document
 
-    status, document = read_document(args.config, args.archive_root, args.message_id, args.body_limit)
+    status, document = read_document(
+        lambda: read_config(args.config, args.archive_root), args.message_id, args.body_limit
+    )
     print(document)
     return status
 
 
 def cmd_search_json(args) -> int:
     """Return one bounded JSON result/error document without opening writable data."""
-    from ownmail.json_reads import search_document
+    from ownmail.json_reads import read_config, search_document
 
-    status, document = search_document(args.config, args.archive_root, args.query, args.limit, args.offset)
+    status, document = search_document(
+        lambda: read_config(args.config, args.archive_root), args.query, args.limit, args.offset
+    )
     print(document)
     return status
 
@@ -1297,6 +1301,16 @@ Examples:
     mcp_serve_parser.add_argument("--host", default="127.0.0.1", help="Loopback host to bind to (default: 127.0.0.1)")
     mcp_serve_parser.add_argument("--port", type=int, default=8081, help="Port to listen on (default: 8081)")
     _add_global_opts(mcp_serve_parser)
+    passkey_parser = mcp_sub.add_parser("passkey", help="Manage MCP passkeys on this host")
+    passkeys = passkey_parser.add_subparsers(dest="passkey_command", required=True)
+    enroll = passkeys.add_parser("enroll", help="Show a single-use link in the terminal")
+    enroll.add_argument("--host", required=True, help="HTTPS hostname and optional port, such as mail.example")
+    enroll.add_argument("--label", required=True, help="Name for the passkey")
+    passkeys.add_parser("list", help="List enrolled passkeys")
+    remove = passkeys.add_parser("remove", help="Remove a passkey by ID")
+    remove.add_argument("id", type=int)
+    reset = passkeys.add_parser("reset", help="Remove all passkeys and enrollment links")
+    reset.add_argument("--yes", action="store_true", help="Confirm removal")
 
     # sources command
     sources_parser = subparsers.add_parser(
@@ -1359,14 +1373,19 @@ Examples:
         try:
             from ownmail import mcp_server
         except ModuleNotFoundError as error:
-            if (error.name or "").partition(".")[0] != "mcp":
+            if (error.name or "").partition(".")[0] not in {"mcp", "webauthn"}:
                 raise
             print("The MCP server needs an optional extra: pip install 'ownmail[mcp]'", file=sys.stderr)
             sys.exit(1)
-        if args.mcp_command != "serve":
+        if args.mcp_command == "passkey":
+            from ownmail.mcp_passkeys import run_passkey
+
+            status = run_passkey(args)
+        elif args.mcp_command == "serve":
+            status = mcp_server.serve(args.host, args.port, args.config, args.archive_root)
+        else:
             mcp_parser.print_help()
             sys.exit(1)
-        status = mcp_server.serve(args.host, args.port, args.config, args.archive_root)
         if status:
             sys.exit(status)
         return

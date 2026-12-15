@@ -406,5 +406,27 @@ def test_mcp_without_subcommand_prints_help(monkeypatch, capsys):
 
 
 def test_base_cli_does_not_import_the_sdk():
-    code = "import sys, ownmail.cli; print(any(name.split('.')[0] in ('mcp', 'mcp_types') for name in sys.modules))"
+    code = "import sys, ownmail.cli; print(any(name.split('.')[0] in ('mcp', 'mcp_types', 'webauthn') for name in sys.modules))"
     assert subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout == "False\n"
+
+
+def test_running_server_keeps_archive_and_passkey_store_on_the_same_config(tmp_path, monkeypatch):
+    archive, identifier, _ = store_message(tmp_path, b"Subject: Original\n\nReadable\n")
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {"archive_root": str(archive.archive_dir)})
+    server = mcp_server.build_server(None, None)
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {"db_dir": str(tmp_path / "other")})
+
+    async def session():
+        async with Client(server) as client:
+            recent = await client.call_tool("list_recent", {})
+            assert json.loads(recent.content[0].text)["results"][0]["id"] == identifier
+            read = await client.call_tool("read_message", {"message_id": identifier})
+            assert json.loads(read.content[0].text)["body"] == "Readable\n"
+
+    asyncio.run(session())
+
+
+def test_missing_webauthn_prints_install_hint():
+    code = "import sys; sys.modules['webauthn'] = None; from ownmail.cli import main; main()"
+    result = subprocess.run([sys.executable, "-c", code, "mcp", "passkey", "list"], capture_output=True, text=True)
+    assert result.returncode == 1 and "pip install 'ownmail[mcp]'" in result.stderr

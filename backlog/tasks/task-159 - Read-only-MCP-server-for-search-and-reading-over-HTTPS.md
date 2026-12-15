@@ -37,6 +37,4 @@ The maintainer chose OAuth with passkey consent before public exposure. The MCP 
 TASK-159.2 covers passkeys. TASK-159.3 depends on it for OAuth and public serving.
 
 TASK-159.2 is implemented on feat/mcp-passkeys. Start TASK-159.3 from master after the passkey PR merges. The existing loopback endpoint grants no remote access.
-
-PR #5 predates read_thread and conflicts with master. Merging it means carrying its get_config parameter into json_reads' _read_selected and thread_document and into the auto-merged read_thread tool's call.
 <!-- SECTION:NOTES:END -->

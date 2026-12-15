@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Passkey · ownmail</title>
+  <style nonce="{{ nonce }}">
+    :root { color-scheme: light dark; font: 17px/1.5 system-ui, sans-serif; }
+    body { margin: 0; display: grid; min-height: 100svh; place-items: center; }
+    main { max-width: 24rem; padding: 1.5rem; overflow-wrap: anywhere; }
+    h1 { font-size: 1.55rem; letter-spacing: -.035em; }
+    button { background: #1553ad; color: white; font: inherit; font-weight: 600;
+             border: 0; border-radius: .6rem; padding: .75rem 1.25rem; cursor: pointer; }
+    button:disabled { opacity: .65; cursor: wait; }
+    #status { min-height: 3em; }
+  </style>
+</head>
+<body>
+  <main>
+    <strong>ownmail</strong>
+    <h1>Passkey</h1>
+    <p id="site"></p>
+    <button type="button" hidden></button>
+    <p id="status" role="status">Enable JavaScript to use a passkey.</p>
+  </main>
+  <script nonce="{{ nonce }}">
+    const token = new URLSearchParams(location.hash.slice(1)).get("enroll");
+    history.replaceState(null, "", location.pathname);
+    const action = token ? "enroll" : "sign-in";
+    const button = document.querySelector("button");
+    const status = document.querySelector("#status");
+    const title = token ? "Create a passkey" : "Verify your passkey";
+    document.querySelector("h1").textContent = title;
+    document.querySelector("#site").textContent = location.host;
+    button.textContent = token ? "Create passkey" : "Verify passkey";
+    status.textContent = "";
+    if (window.PublicKeyCredential?.parseCreationOptionsFromJSON &&
+        PublicKeyCredential.parseRequestOptionsFromJSON && PublicKeyCredential.prototype.toJSON) {
+      button.hidden = false;
+    } else {
+      status.textContent = "Open this link over HTTPS in a browser that supports passkeys.";
+    }
+
+    async function post(suffix, data) {
+      const response = await fetch("/passkey/" + action + suffix, {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify(data), redirect: "error"
+      });
+      if (!response.ok) throw response.status;
+      return response.json();
+    }
+
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      status.textContent = "Waiting for your passkey…";
+      try {
+        const options = await post("/options", token ? {token} : {});
+        const credential = token
+          ? await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options)})
+          : await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options)});
+        await post("", {token, credential});
+        button.hidden = true;
+        status.textContent = token ? "Passkey created. You can close this page." : "Passkey verified. You can close this page.";
+      } catch (error) {
+        if (error === 403 && token) {
+          button.hidden = true;
+          status.textContent = "This link is no longer valid. Run ownmail mcp passkey enroll on the host for a new link.";
+        } else {
+          status.textContent = error === 503 ? "The passkey store is unavailable." : "Could not use the passkey. Try again.";
+          button.disabled = false;
+        }
+      }
+    });
+  </script>
+</body>
+</html>

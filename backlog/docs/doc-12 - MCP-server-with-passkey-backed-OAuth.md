@@ -100,9 +100,9 @@ extra is missing.
 
 ## Subtasks
 
-| Task | Scope | PR |
+| Task | Scope | Depends on |
 |---|---|---|
-| TASK-159.1 | Extra, tool set without `read_thread`, loopback-only `serve` | 1 |
-| TASK-159.2 | Auth store, passkey commands and WebAuthn ceremonies | 2 |
-| TASK-159.3 | OAuth provider, consent page, bearer gate, `--public-url`, setup docs | 2 |
-| TASK-159.4 | `read_thread`, after TASK-6.1 merges | 3 |
+| TASK-159.1 | Extra, tool set without `read_thread`, loopback-only `serve` | None |
+| TASK-159.2 | Auth store, passkey commands and WebAuthn ceremonies | TASK-159.1 |
+| TASK-159.3 | OAuth provider, consent page, bearer gate, `--public-url`, setup docs | TASK-159.2 |
+| TASK-159.4 | `read_thread` | TASK-159.1 and TASK-6.1 |
