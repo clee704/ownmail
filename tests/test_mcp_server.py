@@ -11,7 +11,8 @@ import sys
 import pytest
 from mcp import Client
 
-from ownmail import cli, json_reads, mcp_server
+from ownmail import cli, json_reads, mcp_server, read_json
+from ownmail.active_cache import ActiveCache
 from ownmail.archive import EmailArchive
 from ownmail.parser import EmailParser
 from tests.test_active_search import mixed  # noqa: F401  (fixture)
@@ -29,8 +30,8 @@ def call(archive_dir, tool, arguments):
     return result.is_error, result.content[0].text
 
 
-def store_dated(archive, identifier, date, iso_date, body):
-    raw = f"Subject: Report {identifier}\nDate: {date}\n\n{body}\n".encode()
+def store_dated(archive, identifier, date, iso_date, body, headers=""):
+    raw = f"Subject: Report {identifier}\nDate: {date}\n{headers}\n{body}\n".encode()
     path = archive.archive_dir / f"{identifier}.eml"
     path.write_bytes(raw)
     parsed = EmailParser.parse_file(content=raw)
@@ -43,6 +44,7 @@ def store_dated(archive, identifier, date, iso_date, body):
         parsed["date_str"],
         parsed["body"],
         parsed["attachments"],
+        thread_inputs=parsed["thread_inputs"],
     )
 
 
@@ -140,6 +142,148 @@ def test_list_recent_puts_active_mail_first_without_writing_sidecars(mixed, tmp_
     assert is_error is False, text
     assert [result["id"] for result in json.loads(text)["results"]] == expected
     assert substantive_files(tmp_path) == before
+
+
+def read_thread(archive_dir, **arguments):
+    is_error, text = call(archive_dir, "read_thread", arguments)
+    assert is_error is False, text
+    page = json.loads(text)
+    return [entry["id"] for entry in page["messages"]], page
+
+
+def test_read_thread_pages_the_thread_oldest_first_as_read_message_entries(tmp_path, monkeypatch):
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    archive = EmailArchive(tmp_path / "archive")
+    # IDs sort against date order, and the undated reply sorts last despite its ID.
+    store_dated(
+        archive,
+        "a-second",
+        "Wed, 3 Jan 2024 10:00:00 +0000",
+        "2024-01-03T10:00:00+00:00",
+        "Second reply",
+        "Message-ID: <second@example.test>\nReferences: <root@example.test> <first@example.test>\n",
+    )
+    store_dated(
+        archive,
+        "b-first",
+        "Tue, 2 Jan 2024 10:00:00 +0000",
+        "2024-01-02T10:00:00+00:00",
+        "First reply",
+        "Message-ID: <first@example.test>\nIn-Reply-To: <root@example.test>\n",
+    )
+    store_dated(
+        archive,
+        "c-root",
+        "Mon, 1 Jan 2024 10:00:00 +0000",
+        "2024-01-01T10:00:00+00:00",
+        "Opening message",
+        "Message-ID: <root@example.test>\n",
+    )
+    store_dated(archive, "d-undated", "", None, "Undated reply", "In-Reply-To: <second@example.test>\n")
+    store_dated(
+        archive,
+        "e-alone",
+        "Thu, 4 Jan 2024 10:00:00 +0000",
+        "2024-01-04T10:00:00+00:00",
+        "Unrelated",
+        "Message-ID: <alone@example.test>\n",
+    )
+    archive.refresh_threads()
+    before = substantive_files(tmp_path)
+
+    thread = ["c-root", "b-first", "a-second", "d-undated"]
+    ids, page = read_thread(archive.archive_dir, message_id="b-first")
+    assert ids == thread
+    for entry in page["messages"]:
+        _, text = call(archive.archive_dir, "read_message", {"message_id": entry["id"], "body_limit": 5000})
+        assert entry == json.loads(text)
+    assert page["id"] == "b-first"
+    assert page["pagination"] == {"limit": 20, "offset": 0, "has_more": False, "next_offset": None}
+
+    ids, page = read_thread(archive.archive_dir, message_id="d-undated", limit=3, body_limit=4)
+    assert ids == thread[:3] and page["pagination"]["next_offset"] == 3
+    assert page["messages"][0]["body"] == "Open" and page["messages"][0]["truncated"] is True
+    ids, page = read_thread(archive.archive_dir, message_id="d-undated", limit=3, offset=3)
+    assert ids == thread[3:] and page["pagination"]["has_more"] is False
+
+    ids, page = read_thread(archive.archive_dir, message_id="e-alone")
+    assert ids == ["e-alone"] and page["pagination"]["has_more"] is False
+    assert substantive_files(tmp_path) == before
+
+    # One unreadable member reports an error in place; the rest of the page still reads.
+    real_parse = read_json.EmailParser.parse_file
+
+    def parse(*args, **kwargs):
+        if b"Second reply" in kwargs["content"]:
+            raise RuntimeError("synthetic parse failure")
+        return real_parse(*args, **kwargs)
+
+    monkeypatch.setattr(read_json.EmailParser, "parse_file", parse)
+    (archive.archive_dir / "c-root.eml").unlink()
+    ids, page = read_thread(archive.archive_dir, message_id="b-first")
+    assert ids == thread
+    errors = [entry.get("error", {}).get("code") for entry in page["messages"]]
+    assert errors == ["unavailable", None, "parse_failed", None]
+    assert page["messages"][1]["body"] == "First reply\n"
+
+
+def test_read_thread_merges_cached_copies_and_leaves_out_trash(mixed, tmp_path, monkeypatch):  # noqa: F811
+    archive, ids = mixed
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    cache = archive.active_cache()
+    cached_dual = next(entry["id"] for entry in cache.list_entries() if entry["provider_id"] == "dual")
+    archive.refresh_threads()
+    # The cached and archived copies of "dual" share a Message-ID; join the others to their thread.
+    with sqlite3.connect(archive.db.db_path) as conn:
+        rows = conn.execute("SELECT email_id, thread_id FROM thread_members").fetchall()
+        assert {email_id for email_id, _ in rows} == {ids["dual"], cached_dual}
+        thread_id = rows[0][1]
+        conn.executemany(
+            "INSERT INTO thread_members VALUES (?, ?)", [(ids["owned"], thread_id), (ids["live"], thread_id)]
+        )
+        conn.execute("UPDATE emails SET trashed_at = '2024-02-01T00:00:00' WHERE email_id = ?", (ids["owned"],))
+    # Date order runs against ID order across the archive and Active indexes.
+    older, newer = sorted([ids["dual"], ids["live"]], reverse=True)
+    for email_id, date in ((older, "2023-12-01T00:00:00+00:00"), (newer, "2023-12-02T00:00:00+00:00")):
+        db_path = cache.db.db_path if email_id.startswith("active-") else archive.db.db_path
+        with sqlite3.connect(db_path) as conn:
+            conn.execute("UPDATE emails SET email_date = ? WHERE email_id = ?", (date, email_id))
+    before = substantive_files(tmp_path)
+
+    for selected in (ids["live"], ids["dual"], cached_dual):
+        found, page = read_thread(archive.archive_dir, message_id=selected)
+        assert found == [older, newer]
+    dual_entry = next(entry for entry in page["messages"] if entry["id"] == ids["dual"])
+    assert dual_entry["archived"] is True and dual_entry["active"] is not None
+
+    found, _ = read_thread(archive.archive_dir, message_id=ids["owned"])
+    assert sorted(found) == sorted([ids["owned"], older, newer])
+    assert substantive_files(tmp_path) == before
+
+    def changed(*_args):
+        raise ValueError("Active cache file changed while reading")
+
+    monkeypatch.setattr(ActiveCache, "read", changed)
+    _, page = read_thread(archive.archive_dir, message_id=ids["dual"])
+    errors = {entry["id"]: entry.get("error", {}).get("code") for entry in page["messages"]}
+    assert errors == {ids["dual"]: None, ids["live"]: "unavailable"}
+
+
+@pytest.mark.parametrize(
+    "arguments,code",
+    [
+        ({"message_id": "unknown-id"}, "not_found"),
+        ({"message_id": ""}, "invalid_id"),
+        ({"message_id": "x", "limit": 0}, "invalid_pagination"),
+        ({"message_id": "x", "offset": -1}, "invalid_pagination"),
+        ({"message_id": "x", "body_limit": 0}, "invalid_limit"),
+    ],
+)
+def test_read_thread_errors_are_tool_errors(tmp_path, monkeypatch, arguments, code):
+    archive, _, _ = store_message(tmp_path, b"Subject: Body\n\nReadable\n")
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    is_error, text = call(archive.archive_dir, "read_thread", arguments)
+    assert is_error is True and json.loads(text)["error"]["code"] == code
 
 
 def test_unavailable_archive_is_a_tool_error_and_creates_nothing(tmp_path, monkeypatch):

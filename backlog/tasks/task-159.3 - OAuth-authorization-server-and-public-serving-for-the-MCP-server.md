@@ -4,7 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: To Do
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-11 21:56'
+updated_date: '2026-12-15 05:46'
 labels: []
 dependencies:
   - TASK-159.2
@@ -31,4 +31,6 @@ Implement the SDK OAuth provider with passkey consent, hashed rotating tokens, t
 
 <!-- SECTION:NOTES:BEGIN -->
 Before public serving: read_message returns original.uri as the server's absolute file URI, and unavailable errors copy OSError text with absolute paths, so a remote client sees the host's login name and archive layout and gets a URI it cannot open. TASK-159.1 AC #2 requires the CLI JSON byte for byte, so dropping or relativizing these for MCP needs that criterion amended. Found in the PR #4 review.
+
+read_thread entries come from the same decoder as read_message (TASK-159.4), so they carry the same original.uri and OSError text, and one fix covers both.
 <!-- SECTION:NOTES:END -->
