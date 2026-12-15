@@ -106,8 +106,10 @@ class PasskeyStore:
             uri = self.path.absolute().as_uri() + "?mode=rw"
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db, db:
                 db.row_factory = sqlite3.Row
-                # A first enroll stopped before its schema commit leaves a file with no tables and no data.
+                # A failed first enroll, or opening the path in a SQLite shell, leaves a file with no tables
+                # and no data, possibly readable by others.
                 if create and not db.execute("SELECT 1 FROM sqlite_master").fetchone():
+                    os.chmod(self.path, 0o600)
                     db.executescript(SCHEMA)
                 if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                     raise StoreUnavailable

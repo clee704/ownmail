@@ -3,6 +3,7 @@
 import json
 import re
 import secrets
+import stat
 import sys
 from base64 import urlsafe_b64encode
 from hashlib import sha256
@@ -367,15 +368,22 @@ def test_broken_store_is_never_reinitialized(tmp_path, passkey_client, issue_lin
     assert before == store.path.read_bytes()
 
 
-def test_enroll_finishes_a_store_whose_first_schema_write_failed(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("left_by", ["failed enroll", "inspection"])
+def test_enroll_finishes_an_empty_store_as_private(tmp_path, monkeypatch, capsys, left_by):
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     enroll = ("enroll", "--host", HOST, "--label", "Phone")
-    with monkeypatch.context() as failing:
-        failing.setattr(mcp_passkeys, "SCHEMA", "BEGIN IMMEDIATE; CREATE TABLE passkeys (; COMMIT;")
-        assert passkey_cli(tmp_path, monkeypatch, capsys, *enroll)[0] == 1
-    assert PasskeyStore(tmp_path, {}).path.exists()
+    store = PasskeyStore(tmp_path, {})
+    if left_by == "failed enroll":
+        with monkeypatch.context() as failing:
+            failing.setattr(mcp_passkeys, "SCHEMA", "BEGIN IMMEDIATE; CREATE TABLE passkeys (; COMMIT;")
+            assert passkey_cli(tmp_path, monkeypatch, capsys, *enroll)[0] == 1
+    else:
+        store.path.touch()
+        store.path.chmod(0o644)
+    assert store.path.exists()
     status, output = passkey_cli(tmp_path, monkeypatch, capsys, *enroll)
     assert status == 0 and "#enroll=" in output
+    assert stat.S_IMODE(store.path.stat().st_mode) == 0o600
 
 
 def test_ceremony_page_requires_a_host_chosen_on_the_command_line(passkey_client, issue_link):
