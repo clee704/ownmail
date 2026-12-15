@@ -55,7 +55,7 @@ index and sidecars are never written.
 | `search_messages` | Query syntax, limit and offset as `ownmail search --json` |
 | `read_message` | One ID with a body limit, as `ownmail read --json` |
 | `list_recent` | Newest first (`date_desc`), optional query, same page bounds |
-| `read_thread` | Every message in the ID's thread using TASK-6.1 |
+| `read_thread` | Pages of the ID's stored thread, oldest first, each entry shaped like `read_message` |
 
 Message content is untrusted input to the model. A read-only tool set limits the
 damage a hostile message can do through this connector, but the setup docs must

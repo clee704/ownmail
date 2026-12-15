@@ -75,19 +75,15 @@ def search_results_json(
                 **message_status(message_id, info),
             }
         )
-    has_more = len(rows) > limit
     return json.dumps(
-        {
-            "results": results,
-            "pagination": {
-                "limit": limit,
-                "offset": offset,
-                "has_more": has_more,
-                "next_offset": offset + limit if has_more else None,
-            },
-        },
+        {"results": results, "pagination": pagination(limit, offset, len(rows) > limit)},
         ensure_ascii=False,
     )
+
+
+def pagination(limit: int, offset: int, has_more: bool) -> dict:
+    """Describe one page; next_offset is null on the last page."""
+    return {"limit": limit, "offset": offset, "has_more": has_more, "next_offset": offset + limit if has_more else None}
 
 
 def search_error_json(code: str, message: str) -> str:

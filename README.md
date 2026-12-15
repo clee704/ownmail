@@ -285,13 +285,23 @@ ownmail mcp serve --port 8081
 ```
 
 The server answers Streamable HTTP at `http://127.0.0.1:8081/mcp`, stateless
-with JSON responses. It has three read-only tools: `search_messages` (query,
-`limit`, `offset`), `list_recent` (newest first, optional query, same bounds;
-like `search`, mail still in a server mailbox comes before archive-only mail)
-and `read_message` (`message_id`, `body_limit`). Each returns exactly the
-document `ownmail search --json` or `ownmail read` prints, and error envelopes
-are flagged as tool errors. Every call opens its own read-only snapshot under
-the contract above, so the archive, index and caches are never written.
+with JSON responses. It has four read-only tools:
+
+- `search_messages` (query, `limit`, `offset`) returns the document
+  `ownmail search --json` prints.
+- `list_recent` (optional query, same bounds) lists newest first; like
+  `search`, mail still in a server mailbox comes before archive-only mail.
+- `read_message` (`message_id`, `body_limit`) returns the document
+  `ownmail read` prints.
+- `read_thread` (`message_id`, `limit`, `offset`, `body_limit`) pages the
+  message's thread oldest first, 20 messages with 5,000-character bodies by
+  default. Each entry has the fields `ownmail read` prints, or an error when
+  that one message cannot be read. A cached server copy of an archived message
+  appears once, and messages in ownmail's Trash are left out unless selected.
+
+Error envelopes are flagged as tool errors. Every call opens its own read-only
+snapshot under the contract above, so the archive, index and caches are never
+written.
 
 The server is loopback-only until the OAuth work in TASK-159.3 lands: `--host`
 accepts only a loopback address and refuses anything else, and requests whose

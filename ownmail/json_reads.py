@@ -29,9 +29,9 @@ def read_config(config_path: Path | None, archive_root: Path | None) -> tuple[Pa
         raise SearchUnavailable("Configuration could not be read") from error
 
 
-def read_document(get_config, message_id, body_limit) -> tuple[int, str]:
-    """Read one selected local message; return an exit status and one JSON document."""
-    from ownmail.read_json import MessageParseError, read_message_json, validate_body_limit
+def _read_selected(get_config, message_id, body_limit, read) -> tuple[int, str]:
+    """Validate a selected ID and body limit, then run read(archive, body_limit) on the read-only view."""
+    from ownmail.read_json import MessageParseError, validate_body_limit
 
     try:
         body_limit = int(body_limit)
@@ -44,7 +44,7 @@ def read_document(get_config, message_id, body_limit) -> tuple[int, str]:
         with redirect_stdout(sys.stderr):
             root, config = get_config()
             with open_search_archive(root, config) as archive:
-                return 0, read_message_json(archive, message_id, body_limit=body_limit)
+                return 0, read(archive, body_limit)
     except LookupError as error:
         return 1, search_error_json("not_found", str(error))
     except MessageParseError as error:
@@ -55,6 +55,32 @@ def read_document(get_config, message_id, body_limit) -> tuple[int, str]:
         return 130, search_error_json("read_failed", "Read interrupted")
     except Exception as error:
         return 1, search_error_json("read_failed", str(error))
+
+
+def read_document(get_config, message_id, body_limit) -> tuple[int, str]:
+    """Read one selected local message; return an exit status and one JSON document."""
+    from ownmail.read_json import read_message_json
+
+    def read(archive, body_limit):
+        return read_message_json(archive, message_id, body_limit=body_limit)
+
+    return _read_selected(get_config, message_id, body_limit, read)
+
+
+def thread_document(get_config, message_id, limit, offset, body_limit) -> tuple[int, str]:
+    """Read one page of a selected message's thread; return an exit status and one JSON document."""
+    from ownmail.read_json import read_thread_json
+
+    try:
+        limit, offset = int(limit), int(offset)
+        validate_search_pagination(limit, offset)
+    except (TypeError, ValueError) as error:
+        return 1, search_error_json("invalid_pagination", str(error))
+
+    def read(archive, body_limit):
+        return read_thread_json(archive, message_id, limit=limit, offset=offset, body_limit=body_limit)
+
+    return _read_selected(get_config, message_id, body_limit, read)
 
 
 def search_document(get_config, query, limit, offset, sort="relevance") -> tuple[int, str]:
