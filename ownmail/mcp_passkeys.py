@@ -94,12 +94,10 @@ class PasskeyStore:
     @contextmanager
     def connect(self, *, create=False):
         try:
-            new = False
             if create:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 try:
                     os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
-                    new = True
                 except FileExistsError:
                     pass
             info = self.path.lstat()
@@ -108,7 +106,8 @@ class PasskeyStore:
             uri = self.path.absolute().as_uri() + "?mode=rw"
             with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db, db:
                 db.row_factory = sqlite3.Row
-                if new:
+                # A first enroll stopped before its schema commit leaves a file with no tables and no data.
+                if create and not db.execute("SELECT 1 FROM sqlite_master").fetchone():
                     db.executescript(SCHEMA)
                 if db.execute("PRAGMA user_version").fetchone()[0] != 1:
                     raise StoreUnavailable
@@ -251,7 +250,8 @@ def run_passkey(args) -> int:
             store.reset()
             print("Removed all passkeys and pending enrollment links.")
         else:
-            print("Run reset --yes to remove all passkeys and pending enrollment links.")
+            print("Run reset --yes to remove all passkeys and pending enrollment links.", file=sys.stderr)
+            return 1
     except StoreUnavailable:
         print("Cannot open the MCP passkey store. Run enroll to create it if missing.", file=sys.stderr)
         return 1

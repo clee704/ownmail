@@ -14,7 +14,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from starlette.testclient import TestClient
 
-from ownmail import cli, json_reads, mcp_server
+from ownmail import cli, json_reads, mcp_passkeys, mcp_server
 from ownmail.mcp_passkeys import PasskeyStore, Refused
 from tests.test_mcp_server import run_mcp
 
@@ -292,7 +292,8 @@ def test_cli_reset_needs_confirmation_and_cancels_links(
     tmp_path, monkeypatch, capsys, passkey_client, enrolled, issue_link
 ):
     token = issue_link("Tablet")
-    assert "--yes" in passkey_cli(tmp_path, monkeypatch, capsys, "reset")[1]
+    status, output = passkey_cli(tmp_path, monkeypatch, capsys, "reset")
+    assert status == 1 and "--yes" in output
     assert finish(passkey_client, enrolled.authenticate(begin(passkey_client))).status_code == 200
     pending = Authenticator().register(begin(passkey_client, token))
     assert passkey_cli(tmp_path, monkeypatch, capsys, "reset", "--yes")[0] == 0
@@ -364,6 +365,17 @@ def test_broken_store_is_never_reinitialized(tmp_path, passkey_client, issue_lin
     status, output = passkey_cli(tmp_path, monkeypatch, capsys, "enroll", "--host", HOST, "--label", "New")
     assert status == 1 and "#enroll=" not in output
     assert before == store.path.read_bytes()
+
+
+def test_enroll_finishes_a_store_whose_first_schema_write_failed(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    enroll = ("enroll", "--host", HOST, "--label", "Phone")
+    with monkeypatch.context() as failing:
+        failing.setattr(mcp_passkeys, "SCHEMA", "BEGIN IMMEDIATE; CREATE TABLE passkeys (; COMMIT;")
+        assert passkey_cli(tmp_path, monkeypatch, capsys, *enroll)[0] == 1
+    assert PasskeyStore(tmp_path, {}).path.exists()
+    status, output = passkey_cli(tmp_path, monkeypatch, capsys, *enroll)
+    assert status == 0 and "#enroll=" in output
 
 
 def test_ceremony_page_requires_a_host_chosen_on_the_command_line(passkey_client, issue_link):
