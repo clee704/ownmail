@@ -10,8 +10,10 @@ This module contains commands for archive maintenance:
 """
 
 import hashlib
+import os
 import signal
 import sqlite3
+import stat
 import sys
 import time
 from contextlib import closing
@@ -826,6 +828,9 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
         except OSError as e:
             kept.append(f"{filename} ({e.strerror})")
             continue
+        except ValueError:  # The name holds a null character
+            kept.append(f"{filename!r} (not a file name)")
+            continue
         sharing.setdefault(recorded, {})[contents] = None
         if survivors.setdefault(contents, (rowid, filename))[0] != rowid:
             extra.setdefault((filename, contents), []).append(rowid)
@@ -835,34 +840,46 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
 
     removed_entries = removed_files = 0
     for (filename, contents), rowids in extra.items():
-        # An entry that stays can name the same file, perhaps in another case.
-        others = conn.execute("SELECT rowid FROM emails WHERE filename = ? COLLATE NOCASE", (filename,))
-        if {rowid for (rowid,) in others} <= set(rowids):
+        with conn:
+            # Lock first, so that the entries cannot change before their file is gone
             try:
-                if not _delete_copy(archive_dir, filename, survivors[contents][1], contents):
-                    kept.append(f"{filename} (changed during this check)")
-                    continue
-            except OSError as e:
-                kept.append(f"{filename} ({e.strerror})")
+                conn.execute("BEGIN IMMEDIATE")
+            except sqlite3.OperationalError as e:
+                kept.append(f"{filename} and any later copies ({e})")
+                break
+            # An entry that stays can name the same file, perhaps in another case.
+            naming = dict(
+                conn.execute("SELECT rowid, filename FROM emails WHERE filename = ? COLLATE NOCASE", (filename,))
+            )
+            rowids = [rowid for rowid in rowids if naming.get(rowid) == filename]
+            if not rowids:
+                kept.append(f"{filename} (changed during this check)")
                 continue
-            removed_files += 1
-        if not removed_entries:
-            # Rebuild FTS since we can't delete from contentless FTS5
-            conn.execute("DROP TABLE IF EXISTS emails_fts")
-            conn.execute("""
-                CREATE VIRTUAL TABLE emails_fts USING fts5(
-                    subject, sender, recipients, body, attachments,
-                    content='', tokenize='porter unicode61'
-                )
-            """)
-            # Clear indexed_hash so 'rebuild' will re-parse .eml files
-            # and restore full body text in FTS
-            conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
-        for rowid in rowids:
-            conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
-            conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
-            conn.execute("DELETE FROM emails WHERE rowid = ? AND filename = ?", (rowid, filename))
-        conn.commit()
+            if naming.keys() <= set(rowids):
+                try:
+                    if not _delete_copy(archive_dir, filename, survivors[contents][1], contents):
+                        kept.append(f"{filename} (changed during this check)")
+                        continue
+                except OSError as e:
+                    kept.append(f"{filename} ({e.strerror})")
+                    continue
+                removed_files += 1
+            if not removed_entries:
+                # Rebuild FTS since we can't delete from contentless FTS5
+                conn.execute("DROP TABLE IF EXISTS emails_fts")
+                conn.execute("""
+                    CREATE VIRTUAL TABLE emails_fts USING fts5(
+                        subject, sender, recipients, body, attachments,
+                        content='', tokenize='porter unicode61'
+                    )
+                """)
+                # Clear indexed_hash so 'rebuild' will re-parse .eml files
+                # and restore full body text in FTS
+                conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
+            for rowid in rowids:
+                conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
+                conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
+                conn.execute("DELETE FROM emails WHERE rowid = ?", (rowid,))
         removed_entries += len(rowids)
     return removed_entries, removed_files, kept
 
@@ -870,9 +887,18 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
 def _file_digest(archive_dir: Path, filename: str) -> bytes:
     """Hash an archived file, but not a link, which can lead elsewhere or to the only copy."""
     path = archive_dir / filename
-    if path.is_symlink() or not path.resolve().is_relative_to(archive_dir):
+    if not stat.S_ISREG(path.lstat().st_mode) or not path.resolve(strict=True).is_relative_to(archive_dir):
         raise OSError(None, "is a link, or outside the archive")
     return hashlib.sha256(path.read_bytes()).digest()
+
+
+def _name_is_free(path: Path) -> bool:
+    """Tell whether nothing has this name. Path.exists would also say so when it cannot look."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
 
 
 def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: bytes) -> bool:
@@ -884,29 +910,36 @@ def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: byte
     """
     path = archive_dir / filename
     aside = path.with_name(path.name + _ASIDE)
-    if aside.exists():
+    if not _name_is_free(aside):
         raise OSError(None, f"{aside.name} is in the way")
     path.rename(aside)
+    deleted = False
     try:
         if _file_digest(archive_dir, filename + _ASIDE) != contents or _file_digest(archive_dir, survivor) != contents:
             return False
         aside.unlink()
+        deleted = True
         return True
     finally:
-        if aside.exists():
+        if not deleted:
             _restore_name(aside)
 
 
 def _restore_name(aside: Path) -> bool:
-    """Give a file that was set aside its name back, unless a newer file has it."""
+    """Give a file that was set aside its name back, unless something newer has it."""
     path = aside.with_name(aside.name.removesuffix(_ASIDE))
+    file = aside.lstat()
+    if not stat.S_ISREG(file.st_mode):
+        return False
     try:
         path.hardlink_to(aside)  # Unlike a rename, never replaces a file
     except FileExistsError:
-        if not path.samefile(aside):
-            return False  # Else a run was killed between the next two steps
+        # The same file has both names if a run was killed before the last step.
+        # A link to it is not the same file, and must not outlive it.
+        if not os.path.samestat(path.lstat(), file):
+            return False
     except OSError:  # The disk has no hard links
-        if path.exists():
+        if not _name_is_free(path):
             return False
         aside.rename(path)
         return True
@@ -917,7 +950,7 @@ def _restore_name(aside: Path) -> bool:
 def _verify_single_file(args: tuple) -> tuple:
     """Verify a single file's hash. Returns (status, filename).
 
-    Status: 'ok', 'missing', 'corrupted', 'unreadable', 'no_hash'
+    Status: 'ok', 'missing', 'set_aside', 'corrupted', 'unreadable', 'no_hash'
     """
     archive_dir, filename, stored_hash = args
 
@@ -926,8 +959,9 @@ def _verify_single_file(args: tuple) -> tuple:
     try:
         current_hash = hashlib.sha256(filepath.read_bytes()).hexdigest()
     except (FileNotFoundError, NotADirectoryError):
-        return ("missing", filename)
-    except OSError:
+        # A folder that cannot be listed can hide the file that a killed run set aside
+        return ("set_aside" if os.path.lexists(f"{filepath}{_ASIDE}") else "missing", filename)
+    except (OSError, ValueError):  # ValueError for a null character in the name
         return ("unreadable", filename)
 
     if not stored_hash:
@@ -1014,9 +1048,20 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     # ── Phase 1: File integrity ──────────────────────────────────────────
 
     # Files that a killed run set aside
-    leftovers = sorted(archive.archive_dir.rglob(f"*.eml{_ASIDE}"))
+    leftovers = sorted(
+        path for path in archive.archive_dir.rglob(f"*{_ASIDE}") if path.name.lower().endswith(f".eml{_ASIDE}")
+    )
     if fix:
-        leftovers = [path for path in leftovers if not _restore_name(path)]
+        still_aside = []
+        for path in leftovers:
+            try:
+                restored = _restore_name(path)
+            except OSError:
+                restored = False
+            if not restored:
+                still_aside.append(path)
+        leftovers = still_aside
+    set_aside = {str(path.relative_to(archive.archive_dir)).removesuffix(_ASIDE) for path in leftovers}
 
     with closing(sqlite3.connect(db_path)) as conn, conn:
         emails = conn.execute("SELECT email_id, filename, content_hash FROM emails").fetchall()
@@ -1058,6 +1103,9 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 status, filename = future.result()
                 if status == "ok":
                     ok_count += 1
+                elif status == "set_aside":  # Keeps its entry
+                    if filename not in set_aside:
+                        unreadable_files.append(filename)
                 elif status == "missing":
                     missing_count += 1
                     missing_files.append(filename)
@@ -1292,7 +1340,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 suggestions = []
                 if leftovers:
                     suggestions.append(
-                        f"  • Compare each {_ASIDE} file with the file that has its name, and delete one"
+                        f"  • Compare each {_ASIDE} file with the file that has its name, and delete one. "
+                        "If one is a link to the other, delete the link. If no file has the name, rename it back"
                     )
                 if missing_metadata > 0 or hash_mismatches > 0:
                     suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")

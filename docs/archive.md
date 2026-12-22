@@ -533,6 +533,10 @@ Plain `ownmail verify` changes nothing. With `--fix`:
 Everything else is only reported: files whose content changed, files that are not
 in the index, and mail that carries a trash or spam label.
 
+`ownmail verify --fix` and `ownmail download` do not run at the same time on one
+archive. The one that starts second stops with exit code 75, and can be run again
+later.
+
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.
 

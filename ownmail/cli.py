@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from ownmail import __version__, roles
@@ -1516,7 +1517,9 @@ Examples:
             elif args.command == "verify":
                 from ownmail.commands import cmd_verify
 
-                cmd_verify(archive, args.fix, args.verbose)
+                # A download can replace the copy that --fix is about to keep
+                with DownloadLock(archive_root) if args.fix else nullcontext():
+                    cmd_verify(archive, args.fix, args.verbose)
             elif args.command == "sync-check":
                 from ownmail.commands import cmd_sync_check
 

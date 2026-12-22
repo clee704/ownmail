@@ -22,6 +22,12 @@ Found by the reviews of TASK-183. None deletes a mail file.
 4. On a case-insensitive disk, an entry that differs from its file only in case makes the file look unregistered.
 5. An archive with files but an empty index reports that all checks passed.
 6. On a case-insensitive disk, two entries whose names differ only in the case of an accented letter count as two files. If one of them is an extra copy, the other entry can lose its file. The message stays in the surviving copy.
+7. An entry whose path is written another way, such as ./old.eml, or whose file is a link to an extra copy, is left without a file when that copy is deleted. The message stays in the surviving copy, and the next verify --fix removes the entry.
+8. The label file (.json) of a deleted copy stays. Different mail that later gets the same path would take its labels.
+9. After duplicates are removed, a rebuild of one message leaves the others out of the search index, and verify then reports nothing.
+10. A named pipe that is registered as mail makes verify wait forever.
+11. When the kept copy cannot be read during the last comparison, the output names the other copy.
+12. When a run is killed while it handles an extra copy whose name does not end in .eml, later runs list the file as unreadable and do not restore its name.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

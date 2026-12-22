@@ -6,6 +6,7 @@ import shlex
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -2133,6 +2134,175 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
         with patch.object(Path, "hardlink_to", side_effect=OSError(45, "Operation not supported")):
             cmd_verify(archive, fix=True)
         assert self._state(archive) == (["old"], ["old"])
+
+    def test_verify_fix_keeps_a_set_aside_file_whose_name_links_to_it(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n")
+        (temp_dir / "old.eml").rename(temp_dir / "old.eml.duplicate")
+        (temp_dir / "old.eml").symlink_to("old.eml.duplicate")
+        cmd_verify(archive, fix=True)
+        assert not (temp_dir / "old.eml.duplicate").is_symlink()
+        assert (temp_dir / "old.eml").read_bytes() == b"Subject: a\n\n"
+        assert "Set aside by an interrupted --fix: 1\n      old.eml.duplicate" in capsys.readouterr().out
+
+    def test_verify_fix_continues_when_a_name_cannot_be_restored(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", first=b"Subject: b\n\n", second=b"Subject: b\n\n")
+        (temp_dir / "old.eml").rename(temp_dir / "old.eml.duplicate")
+        hardlink_to = Path.hardlink_to
+        rename = Path.rename
+
+        def refuse(original, source, path, other):
+            if source.name == "old.eml.duplicate":
+                raise PermissionError(1, "Operation not permitted")
+            return original(path, other)
+
+        with (
+            patch.object(Path, "hardlink_to", lambda path, target: refuse(hardlink_to, target, path, target)),
+            patch.object(Path, "rename", lambda path, target: refuse(rename, path, path, target)),
+        ):
+            cmd_verify(archive, fix=True)
+        assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: a\n\n"
+        assert self._state(archive) == (["old", "second"], ["second"])
+        assert "Set aside by an interrupted --fix: 1\n      old.eml.duplicate" in capsys.readouterr().out
+
+    def test_verify_fix_never_replaces_a_file_without_hard_links(self, same_hash, temp_dir):
+        archive = same_hash(old=b"Subject: a\n\n")
+        (temp_dir / "old.eml.duplicate").write_bytes(b"Subject: earlier\n\n")
+        with patch.object(Path, "hardlink_to", side_effect=OSError(45, "Operation not supported")):
+            cmd_verify(archive, fix=True)
+        assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: earlier\n\n"
+        assert self._state(archive) == (["old"], ["old"])
+
+    def test_verify_fix_empties_the_search_index_only_with_the_index_marks(self, same_hash):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        archive.db.index_email(_eid("new"), "new", "", "", "", "", "")
+        with sqlite3.connect(archive.db.db_path) as conn:
+            conn.execute("UPDATE emails SET indexed_hash = 'recorded'")
+            conn.execute(
+                "CREATE TRIGGER fail BEFORE UPDATE OF indexed_hash ON emails BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            )
+        index = "SELECT (SELECT COUNT(*) FROM emails_fts), (SELECT COUNT(indexed_hash) FROM emails)"
+        with pytest.raises(sqlite3.Error, match="refused"):
+            cmd_verify(archive, fix=True)
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute(index).fetchone() == (1, 2)
+            conn.execute("DROP TRIGGER fail")
+        (archive.archive_dir / "old.eml").write_bytes(b"Subject: a\n\n")
+        cmd_verify(archive, fix=True)
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute(index).fetchone() == (0, 0)
+
+    @pytest.mark.parametrize("hidden", ["old.eml", "old.eml.duplicate"])
+    def test_verify_fix_overwrites_nothing_when_it_cannot_look(self, same_hash, temp_dir, hidden):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        (temp_dir / "old.eml.duplicate").write_bytes(b"Subject: earlier\n\n")
+        lstat, exists = Path.lstat, Path.exists
+
+        def fail(path):
+            if path.name == hidden:
+                raise OSError(5, "Input/output error")
+            return lstat(path)
+
+        with (
+            patch.object(Path, "hardlink_to", side_effect=OSError(45, "Operation not supported")),
+            patch.object(Path, "exists", lambda path: path.name != hidden and exists(path)),
+            patch.object(Path, "lstat", fail),
+        ):
+            cmd_verify(archive, fix=True)
+        assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: earlier\n\n"
+        assert self._state(archive) == (["new", "old"], ["new", "old"])
+
+    def test_verify_fix_recovers_any_name_but_leaves_folders(self, same_hash, temp_dir):
+        archive = same_hash()
+        (temp_dir / "OLD.EML.duplicate").write_bytes(b"Subject: a\n\n")
+        (temp_dir / "folder.eml.duplicate").mkdir()
+        for name in ("notes.txt.duplicate", ".duplicate"):
+            (temp_dir / name).write_text("not mail")
+        cmd_verify(archive, fix=True)
+        assert (temp_dir / "OLD.EML").read_bytes() == b"Subject: a\n\n"
+        assert (temp_dir / "folder.eml.duplicate").is_dir()
+        assert (temp_dir / "notes.txt.duplicate").exists() and (temp_dir / ".duplicate").exists()
+
+    def test_verify_fix_keeps_the_entry_of_a_set_aside_file_in_a_folder_it_cannot_list(self, temp_dir, capsys):
+        archive = EmailArchive(temp_dir, {})
+        folder = temp_dir / "emails"
+        folder.mkdir()
+        (folder / "old.eml.duplicate").write_bytes(b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("old"), "old", "emails/old.eml", content_hash="recorded")
+        folder.chmod(0o300)
+        try:
+            cmd_verify(archive, fix=True)
+        finally:
+            folder.chmod(0o700)
+        assert "Cannot be read: 1\n      emails/old.eml" in capsys.readouterr().out
+        cmd_verify(archive, fix=True)
+        assert (folder / "old.eml").read_bytes() == b"Subject: a\n\n"
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute("SELECT filename FROM emails").fetchall() == [("emails/old.eml",)]
+
+    @pytest.mark.parametrize("newest", ["inside", "outside"])
+    def test_verify_fix_keeps_both_files_when_it_cannot_follow_a_folder(self, same_hash, temp_dir, newest):
+        archive = same_hash(inside=b"Subject: a\n\n", outside=b"Subject: a\n\n")
+        if newest == "inside":
+            with sqlite3.connect(archive.db.db_path) as conn:
+                conn.execute("UPDATE emails SET rowid = 99 WHERE provider_id = 'inside'")
+        resolve = Path.resolve
+
+        def cannot_follow(path, strict=False):
+            if strict and path.name.startswith("outside.eml"):
+                raise PermissionError(13, "Permission denied")
+            return resolve(path, strict)
+
+        with patch.object(Path, "resolve", cannot_follow):
+            cmd_verify(archive, fix=True)
+        assert self._state(archive) == (["inside", "outside"], ["inside", "outside"])
+
+    def test_verify_fix_reports_a_name_that_no_file_can_have(self, same_hash, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("bad"), "bad", "bad\0.eml", content_hash="recorded")
+        cmd_verify(archive, fix=True)
+        output = capsys.readouterr().out
+        assert "'bad\\x00.eml' (not a file name)" in output
+        assert "Removed 1 duplicate DB entries and 1 files" in output
+
+    def test_verify_fix_deletes_nothing_while_the_database_is_locked(self, same_hash):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        with (
+            closing(sqlite3.connect(archive.db.db_path)) as other,
+            closing(sqlite3.connect(archive.db.db_path, timeout=0)) as conn,
+        ):
+            other.execute("BEGIN IMMEDIATE")
+            result = commands._remove_duplicates(conn, archive.archive_dir)
+        assert result == (0, 0, ["old.eml and any later copies (database is locked)"])
+        assert self._state(archive) == (["new", "old"], ["new", "old"])
+
+    def test_verify_fix_records_each_removed_copy(self, same_hash):
+        archive = same_hash(first=b"Subject: a\n\n", second=b"Subject: a\n\n", third=b"Subject: a\n\n")
+        with sqlite3.connect(archive.db.db_path) as conn:
+            conn.execute(
+                "CREATE TRIGGER fail BEFORE DELETE ON emails WHEN old.provider_id = 'first' "
+                "BEGIN SELECT RAISE(ABORT, 'refused'); END"
+            )
+        with pytest.raises(sqlite3.Error, match="refused"):
+            cmd_verify(archive, fix=True)
+        assert self._state(archive)[0] == ["first", "third"]
+
+    def test_verify_fix_leaves_an_entry_that_moves_meanwhile(self, same_hash, temp_dir):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("again"), "again", "old.eml", content_hash="recorded")
+        archive.db.set_labels_for_email(_eid("old"), ["Work"])
+        digest = commands._file_digest
+        moves = ["UPDATE emails SET filename = 'moved.eml' WHERE provider_id = 'old'"]
+
+        def move_after(folder, filename):
+            result = digest(folder, filename)
+            if moves:
+                with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+                    conn.execute(moves.pop())
+            return result
+
+        with sqlite3.connect(archive.db.db_path) as conn, patch.object(commands, "_file_digest", move_after):
+            commands._remove_duplicates(conn, archive.archive_dir)
+        assert archive.db.get_labels_for_email(_eid("old")) == ["Work"]
 
     def test_verify_lists_a_leftover_whose_name_is_taken(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")

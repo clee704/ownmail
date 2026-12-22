@@ -80,6 +80,22 @@ def test_main_holds_lock_through_download_and_releases_on_exit(tmp_path, monkeyp
         assert lock_path.stat().st_ino == inode
 
 
+def test_verify_fix_does_not_run_during_a_download(tmp_path, monkeypatch, capsys):
+    with patch("ownmail.cli.load_config", return_value={}), patch("ownmail.commands.cmd_verify") as verify:
+        with DownloadLock(tmp_path):
+            monkeypatch.setattr(sys, "argv", ["ownmail", "--archive-root", str(tmp_path), "verify"])
+            main()
+            assert verify.call_count == 1
+            monkeypatch.setattr(sys, "argv", [*sys.argv, "--fix"])
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+            assert exc_info.value.code == 75
+            assert "A download or 'verify --fix' is already running" in capsys.readouterr().out
+        assert verify.call_count == 1
+        main()
+        assert verify.call_count == 2
+
+
 def test_failed_archive_initialization_releases_download_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["ownmail", "--archive-root", str(tmp_path), "download"])
     with patch("ownmail.cli.load_config", return_value={}):

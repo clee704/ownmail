@@ -41,7 +41,10 @@ The duplicate step was rewritten instead of patched, because it deleted files on
 - A file or folder that cannot be read is reported. Before, verify stopped, or on newer Python versions took the file for missing and removed its entry.
 - The advice for corrupted files no longer says to delete them unseen.
 
-- Not protected: a program that writes into a mail file in place during the comparison. ownmail writes a temporary file and renames it. Copies whose recorded hashes differ are not found, as before.
+- Each extra copy is handled in one database transaction that takes the write lock first, so its file, entry and the emptied search index change together and no entry moves meanwhile.
+- verify --fix takes the download lock, because a download renames a new file over an old name and could replace the survivor between its comparison and the deletion. The one that starts second exits with 75.
+- A name that cannot be restored, or that is a link, leaves the file set aside and listed, and its entry stays.
+- Not protected: another program that writes into or replaces the surviving file in the instant between the comparison and the deletion. Copies whose recorded hashes differ are not found, as before.
 
 Reviewed by gpt-6.3-astra and Claude Fable. Older problems that they found in other parts of verify are in TASK-184.
 <!-- SECTION:NOTES:END -->
