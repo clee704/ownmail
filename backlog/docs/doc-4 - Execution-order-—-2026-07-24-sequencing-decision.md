@@ -279,6 +279,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23q | TASK-172 | medium | Found by TASK-158: npm audit lists new advisories for the sanitizer's runtime packages; the parse5 one may be reachable from message HTML |
 | 23r | TASK-173 | medium | Found by TASK-170: two adjacent accents in undeclared Latin-1 text, common in Portuguese, become one Hanja character |
 | 23s | TASK-174 | low | Found by TASK-170: a few undeclared Korean words are also valid UTF-8 and read as Latin letters; any rule is a guess |
+| 23t | TASK-175 | low | Found by TASK-172: a message whose text holds an unpaired surrogate makes the message page fail |
+| 23u | TASK-176 | low | Found by TASK-172: jsdom 31 orders malformed table text as browsers do and is faster, but needs newer Node.js releases |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

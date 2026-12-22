@@ -207,6 +207,12 @@ class TestHtmlSanitizerIntegration(unittest.TestCase):
         assert "example.com" in result
         assert "Text" in result
 
+    def test_keeps_text_around_two_low_surrogates(self):
+        """Test a message charset such as UTF-7 cannot blank the message with invalid characters."""
+        result, _, _ = self.sanitizer.sanitize("<p>before \udc00\udc00 after</p>")
+        assert "<p>before" in result
+        assert "after</p>" in result
+
     def test_ignores_css_source_map_comments(self):
         """A sourceMappingURL comment can neither read a local file nor drop the stylesheet."""
         with tempfile.TemporaryDirectory() as tmp:
