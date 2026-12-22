@@ -267,7 +267,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23e | TASK-165 | high | Found by TASK-161: words inside Chinese, Japanese, Korean and Thai text are not found; needs approval because it changes index contents |
 | 23f | TASK-166 | medium | Found by TASK-161: some accents and Unicode forms do not match; same index change and approval as TASK-165 |
 | 23g | TASK-168 | medium | Found by TASK-161: groups beside other terms and leading exclusions return nothing |
-| 23h | TASK-167 | medium | Found by TASK-161: prefixes that end inside a stemmed suffix miss; depends on TASK-168 |
+| 23h | TASK-167 | medium | Found by TASK-161: prefixes that end inside a stemmed suffix miss; waits for approval because the recommended fix changes index contents, best decided with TASK-165 and TASK-166 |
 | 23i | TASK-169 | medium | Found by TASK-162: UTF-8 bodies in the same scripts are garbled when they declare no charset, US-ASCII or Latin-1 |
 | 23j | TASK-170 | low | Found by TASK-169: undeclared Cyrillic, Chinese and Japanese legacy bodies are garbled; the choice of charset is a guess |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
@@ -327,7 +327,9 @@ which keeps direct embedding.
 TASK-162 through TASK-168 (filed 2026-12-22) follow TASK-161, which found
 them. TASK-162 to TASK-166 change the text that is indexed, so existing mail
 benefits only after a full index rebuild. Land them before one rebuild.
-TASK-169, found by TASK-162, needs the same rebuild.
+TASK-169, found by TASK-162, needs the same rebuild. So does TASK-167: adding
+completions at query time returned unrelated mail, and its recommended fix now
+adds unstemmed words to the index.
 
 ## Keeping this current
 
