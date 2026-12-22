@@ -52,7 +52,7 @@ The index holds only stems. A message with 'meeting' and a message with only 'me
 | appli* | apple |
 | imagi* | image |
 
-Requiring two typed letters of -ing removes offi*, parti* and appli*. It leaves within*, justin* and coin*, which have the same shape as meetin*. Of 2,386 dictionary words in -in, 336 complete to the stem of an unrelated dictionary entry.
+Requiring two typed letters of -ing removes offi*, parti* and appli*. It leaves within*, justin* and coin*, which have the same shape as meetin*. Of 2,386 dictionary words in -in, 336 gain the stem of another dictionary word.
 
 Options:
 1. Add completions only when the prefix matches nothing in the index. Needs no index change. justin* still returns 'just' in an archive without a Justin, and results depend on which other words the archive holds.
