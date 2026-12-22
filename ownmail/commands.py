@@ -13,9 +13,8 @@ import hashlib
 import signal
 import sqlite3
 import sys
-import tempfile
 import time
-from contextlib import closing, suppress
+from contextlib import closing
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -796,6 +795,11 @@ def _index_email_for_rebuild(
         return False
 
 
+# Ends the name of a file that verify is about to delete. It is not .eml, so no
+# other command takes the file for mail.
+_ASIDE = ".duplicate"
+
+
 def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int, int, list[str]]:
     """Delete extra copies of archived files, comparing bytes because recorded hashes can be wrong.
 
@@ -874,28 +878,39 @@ def _file_digest(archive_dir: Path, filename: str) -> bytes:
 def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: bytes) -> bool:
     """Delete a file if it and its survivor still have the given contents.
 
-    The file moves aside before the comparison, so a file that another command
-    puts in its place meanwhile is never the one deleted. It moves back if it
-    stays. A run that is killed in between leaves it in a duplicate-... folder,
-    where the next run finds it as a moved file.
+    The file is renamed before the comparison, so a file that another command
+    puts in its place meanwhile is never the one deleted. It gets its name back
+    if it stays, or from the next `verify --fix` if this run is killed.
     """
     path = archive_dir / filename
-    folder = Path(tempfile.mkdtemp(prefix="duplicate-", dir=path.parent))
-    aside = folder / path.name
+    aside = path.with_name(path.name + _ASIDE)
+    if aside.exists():
+        raise OSError(None, f"{aside.name} is in the way")
+    path.rename(aside)
     try:
-        path.rename(aside)
-        if _file_digest(archive_dir, str(aside.relative_to(archive_dir))) != contents:
-            return False
-        if _file_digest(archive_dir, survivor) != contents:
+        if _file_digest(archive_dir, filename + _ASIDE) != contents or _file_digest(archive_dir, survivor) != contents:
             return False
         aside.unlink()
         return True
     finally:
-        with suppress(OSError):
-            if aside.exists():
-                path.hardlink_to(aside)  # Unlike a rename, never replaces a new file
-                aside.unlink()
-            folder.rmdir()
+        if aside.exists():
+            _restore_name(aside)
+
+
+def _restore_name(aside: Path) -> bool:
+    """Give a file that was set aside its name back, unless a newer file has it."""
+    path = aside.with_name(aside.name.removesuffix(_ASIDE))
+    try:
+        path.hardlink_to(aside)  # Unlike a rename, never replaces a file
+    except FileExistsError:
+        return False
+    except OSError:  # The disk has no hard links
+        if path.exists():
+            return False
+        aside.rename(path)
+        return True
+    aside.unlink()
+    return True
 
 
 def _verify_single_file(args: tuple) -> tuple:
@@ -997,6 +1012,11 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     # ── Phase 1: File integrity ──────────────────────────────────────────
 
+    # Files that a killed run set aside
+    leftovers = sorted(archive.archive_dir.rglob(f"*.eml{_ASIDE}"))
+    if fix:
+        leftovers = [path for path in leftovers if not _restore_name(path)]
+
     with closing(sqlite3.connect(db_path)) as conn, conn:
         emails = conn.execute("SELECT email_id, filename, content_hash FROM emails").fetchall()
 
@@ -1063,6 +1083,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                     rel_path = str(eml_file.relative_to(archive.archive_dir))
                     if rel_path not in indexed_files:
                         orphaned_files.append(rel_path)
+
+        orphaned_files += [str(path.relative_to(archive.archive_dir)) for path in leftovers]
 
         # Detect moved/renamed files by matching hashes
         moved_files = []  # (old_path, new_path, email_id)
@@ -1265,8 +1287,6 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 print(f"  Remaining: {fixed_remaining}")
                 # Actionable suggestions for unfixed issues
                 suggestions = []
-                if moved_files:
-                    suggestions.append("  • 'ownmail verify --fix' to update paths for moved files")
                 if missing_metadata > 0 or hash_mismatches > 0:
                     suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")
                 if len(orphaned_files) > 0:

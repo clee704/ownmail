@@ -2031,7 +2031,7 @@ class TestCmdVerifyDedup:
         with patch.object(Path, "unlink", replace_first):
             cmd_verify(archive, fix=True)
         assert (temp_dir / "old.eml").read_bytes() == b"Subject: replacement\n\n"
-        assert sorted(path.name for path in temp_dir.glob("duplicate-*")) == []
+        assert not (temp_dir / "old.eml.duplicate").exists()
 
     @pytest.mark.parametrize("changed", ["old", "new"])
     def test_verify_fix_keeps_a_file_that_changes_meanwhile(self, same_hash, temp_dir, capsys, changed):
@@ -2061,7 +2061,7 @@ class TestCmdVerifyDedup:
         with patch.object(Path, "unlink", fail_after_replacement):
             cmd_verify(archive, fix=True)
         assert (temp_dir / "old.eml").read_bytes() == b"Subject: replacement\n\n"
-        assert [path.read_bytes() for path in temp_dir.glob("duplicate-*/old.eml")] == [b"Subject: a\n\n"]
+        assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: a\n\n"
 
     def test_verify_fix_works_with_a_relative_archive_path(self, same_hash, temp_dir, monkeypatch, capsys):
         same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
@@ -2085,14 +2085,19 @@ class TestCmdVerifyDedup:
         assert "Fixed: 1\n" in output and "Remaining" not in output
 
     @pytest.mark.parametrize("step", ["rename", "unlink"])
-    def test_verify_fix_finishes_after_a_kill(self, temp_dir, step):
+    @pytest.mark.parametrize("recorded", ["right", "wrong"])
+    @pytest.mark.parametrize("folder", ["emails", "trash"])
+    def test_verify_fix_finishes_after_a_kill(self, temp_dir, step, recorded, folder):
         archive = EmailArchive(temp_dir, {})
-        content = b"Subject: a\n\n"
-        (temp_dir / "emails").mkdir()
-        for name in ("old", "new"):
-            (temp_dir / "emails" / f"{name}.eml").write_bytes(content)
-            content_hash = hashlib.sha256(content).hexdigest()
-            archive.db.mark_downloaded(_eid(name), name, f"emails/{name}.eml", content_hash=content_hash)
+        content = b"Message-ID: <a@example.com>\nSubject: a\n\n"
+        content_hash = hashlib.sha256(content).hexdigest() if recorded == "right" else "wrong"
+        for name in (f"{folder}/old.eml", "emails/new.eml"):
+            (temp_dir / name).parent.mkdir(exist_ok=True)
+            (temp_dir / name).write_bytes(content)
+            archive.db.mark_downloaded(_eid(name), name, name, content_hash=content_hash)
+        with sqlite3.connect(archive.db.db_path) as conn:
+            conn.execute("UPDATE emails SET trashed_at = '2026-01-01' WHERE filename LIKE 'trash/%'")
+        archive.db.set_labels_for_email(_eid("emails/new.eml"), ["Work"])
         script = f"""
 import os, sys
 from pathlib import Path
@@ -2108,10 +2113,28 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
         source = Path(commands.__file__).parent.parent
         killed = subprocess.run([sys.executable, "-c", script, str(temp_dir)], cwd=source, capture_output=True)
         assert killed.returncode == 9, killed.stderr
-        assert (temp_dir / "emails" / "new.eml").read_bytes() == content
+        archive.scan_archive()  # A leftover must not become mail of its own
         cmd_verify(archive, fix=True)
-        assert [path.name for path in temp_dir.rglob("*.eml")] == ["new.eml"]
-        assert self._state(archive)[0] == ["emails/new"]
+        assert [str(path.relative_to(temp_dir)) for path in temp_dir.rglob("*.eml*")] == ["emails/new.eml"]
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute("SELECT provider_id FROM emails").fetchall() == [("emails/new.eml",)]
+        assert archive.db.get_labels_for_email(_eid("emails/new.eml")) == ["Work"]
+
+    def test_verify_fix_restores_a_name_without_hard_links(self, same_hash, temp_dir):
+        archive = same_hash(old=b"Subject: a\n\n")
+        (temp_dir / "old.eml").rename(temp_dir / "old.eml.duplicate")
+        with patch.object(Path, "hardlink_to", side_effect=OSError(45, "Operation not supported")):
+            cmd_verify(archive, fix=True)
+        assert self._state(archive) == (["old"], ["old"])
+
+    def test_verify_lists_a_leftover_whose_name_is_taken(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        (temp_dir / "old.eml.duplicate").write_bytes(b"Subject: earlier\n\n")
+        for fix in (False, True):
+            cmd_verify(archive, fix=fix)
+            assert "old.eml.duplicate" in capsys.readouterr().out
+        assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: earlier\n\n"
+        assert self._state(archive) == (["new", "old"], ["new", "old"])
 
     def test_verify_fix_respects_another_entry_in_another_case(self, same_hash):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
@@ -2148,10 +2171,11 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
     def test_verify_fix_continues_when_a_copy_cannot_be_deleted(self, same_hash, capsys):
         archive = same_hash(first=b"Subject: a\n\n", second=b"Subject: a\n\n", third=b"Subject: a\n\n")
         unlink = Path.unlink
+        errors = [PermissionError(13, "Permission denied")]
 
         def fail_for_second(path, *args, **kwargs):
-            if path.name == "second.eml":
-                raise PermissionError(13, "Permission denied")
+            if errors and path.name.startswith("second.eml"):
+                raise errors.pop()
             return unlink(path, *args, **kwargs)
 
         with patch.object(Path, "unlink", fail_for_second):

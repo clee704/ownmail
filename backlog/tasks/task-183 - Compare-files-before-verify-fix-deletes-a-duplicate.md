@@ -36,7 +36,7 @@ Approved by the maintainer on 2026-12-22: delete only when the contents match ex
 
 The duplicate step was rewritten instead of patched, because it deleted files one by one while still choosing which to keep.
 - Files that share a recorded hash are grouped by their bytes. One file of each group stays: a copy outside ownmail's Trash before one in Trash, approved on 2026-12-22 because Trash empties itself after 30 days, and then the newest.
-- Each extra file moves to a folder named duplicate-... beside it, is compared with its survivor once more, and is deleted there, so a file that another command puts in its place is safe. Its entry goes after it, so a kept file keeps its entry, and the next run finishes one that was killed.
+- Each extra file is renamed to end in .eml.duplicate, compared with its survivor once more, and then deleted, so a file that another command puts in its place is safe, and scan never takes it for mail. Its entry goes after it, so a kept file keeps its entry. The next verify --fix renames a file that a killed run left, and continues.
 - Never deleted: a link, a file outside the archive, a file that another entry names, a file that cannot be read, and a file that changed meanwhile. They are listed.
 - A file or folder that cannot be read is reported. Before, verify stopped, or on newer Python versions took the file for missing and removed its entry.
 - The advice for corrupted files no longer says to delete them unseen.
