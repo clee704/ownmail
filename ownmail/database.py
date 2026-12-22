@@ -1100,6 +1100,7 @@ class ArchiveDatabase:
         tz=None,
         _active_ids: set[str] | None = frozenset(),
         _archived_ids: set[str] | None = None,
+        _active: bool | None = None,
         _with_order: bool = False,
         _raise_fts_errors: bool = False,
     ) -> list[tuple]:
@@ -1113,6 +1114,8 @@ class ArchiveDatabase:
             sort: Sort order - 'relevance', 'date_desc', or 'date_asc'
             include_unknown: Include emails without parsed dates (default: False)
             tz: Optional ZoneInfo timezone for date filter interpretation
+            _active: Keep only the emails in _active_ids (True) or only the others (False)
+            _with_order: Append each row's sort value and break ties by email_id
             _raise_fts_errors: Raise ValueError instead of returning no matches for invalid FTS
 
         Returns:
@@ -1136,6 +1139,10 @@ class ArchiveDatabase:
             if parsed.has_error():
                 print(f"[db.search] Parse error: {parsed.error}", flush=True)
                 return []
+
+            if _active is not None:
+                parsed.where_clauses.append("__STATE__" if _active else "__NOT_STATE__")
+                parsed.params.append("active")
 
             # Build WHERE clause for emails table
             where_clauses = []
@@ -1200,7 +1207,14 @@ class ArchiveDatabase:
                 elif clause in {"__LABEL__", "__NOT_LABEL__"}:
                     label = parsed.params[param_idx]
                     param_idx += 1
-                    if clause == "__LABEL__" and not label_filter:
+                    if clause == "__LABEL__" and _with_order:
+                        # A JOIN repeats an email whose labels differ only in case and
+                        # sorts by its own date copy, which would break the merged order.
+                        where_clauses.append(
+                            "e.rowid IN (SELECT email_rowid FROM email_labels WHERE label = ? COLLATE NOCASE)"
+                        )
+                        params.append(label)
+                    elif clause == "__LABEL__" and not label_filter:
                         label_filter = label
                     else:
                         where_clauses.append(has_label if clause == "__LABEL__" else f"NOT {has_label}")

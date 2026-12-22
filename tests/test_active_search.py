@@ -8,6 +8,7 @@ import pytest
 from ownmail import sidecar
 from ownmail.active_search import OwnedLookup, archive_links, owned_match
 from ownmail.archive import EmailArchive
+from ownmail.database import ArchiveDatabase
 from ownmail.query import parse_query
 from tests.test_live_sync import MailServer, cache_message, message, owned_rows, sync
 
@@ -108,6 +109,50 @@ def test_active_results_come_first_before_pagination(mixed, sort, query):
     assert [row[0] for row in archive.search(query, sort=sort, limit=-1)] == expected
     pages = [archive.search(query, sort=sort, limit=1, offset=index) for index in range(len(expected) + 1)]
     assert [row[0] for page in pages for row in page] == expected
+
+
+def _add_owned(archive, names):
+    for name in names:
+        path = archive.get_emails_dir("mail") / f"{name}.eml"
+        path.write_bytes(message(name).raw)
+        assert archive.register_scanned_email(path, account="reader@example.test") == "imported"
+
+
+@pytest.mark.parametrize("sort", ["date_desc", "relevance"])
+@pytest.mark.parametrize("query", ["", "Body"])
+def test_deep_page_loads_only_active_matches_and_its_own_rows(mixed, monkeypatch, sort, query):
+    archive, _ = mixed
+    _add_owned(archive, [f"extra{index}" for index in range(20)])
+    expected = archive.search(query, limit=-1, sort=sort)
+    counts = []
+    search_rows = ArchiveDatabase._search_rows
+
+    def counted(*args):
+        rows = search_rows(*args)
+        counts.append(len(rows))
+        return rows
+
+    monkeypatch.setattr(ArchiveDatabase, "_search_rows", staticmethod(counted))
+    assert archive.search(query, limit=1, offset=20, sort=sort) == expected[20:21]
+    # One linked archive copy, two Active messages and the requested row.
+    assert counts == [1, 2, 1]
+
+
+@pytest.mark.parametrize("sort", ["date_desc", "date_asc"])
+def test_label_pages_survive_case_variants_and_outdated_label_dates(mixed, sort):
+    archive, _ = mixed
+    _add_owned(archive, [f"extra{index}" for index in range(5)])
+    with sqlite3.connect(archive.db.db_path) as conn:
+        conn.execute("DELETE FROM email_labels")
+        for label in ("Topic", "TOPIC"):
+            conn.execute("INSERT INTO email_labels SELECT rowid, ?, email_date FROM emails", (label,))
+        conn.execute("UPDATE emails SET email_date = '2020-01-0' || (1 + rowid * 3 % 7) || 'T00:00:00'")
+        dates = dict(conn.execute("SELECT email_id, email_date FROM emails"))
+    pages = [archive.search("label:topic", limit=2, offset=offset, sort=sort) for offset in range(0, 8, 2)]
+    ids = [row[0] for page in pages for row in page]
+    # The linked Active message leads; the rest follow their current dates.
+    assert sorted(ids) == sorted(dates)
+    assert ids[1:] == sorted(ids[1:], key=dates.get, reverse=sort == "date_desc")
 
 
 def test_live_only_text_match_links_to_owned_result(mixed):

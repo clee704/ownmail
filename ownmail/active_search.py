@@ -196,12 +196,10 @@ def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relev
         return []
     links = archive_links(archive)
     options.update(limit=-1 if limit < 0 else max(0, offset) + limit + len(links), offset=0, _with_order=True)
-    archived = archive.db.search(query, _active_ids=set(links.values()), **options)
-    if links and limit >= 0:
-        # Legacy linked Active matches may fall outside the archive's first page.
-        archived += archive.db.search(f"{query} is:active", _active_ids=set(links.values()), **options)
+    linked_ids = set(links.values())
+    linked = archive.db.search(query, _active_ids=linked_ids, _active=True, **options) if links else []
     live = cache.db.search(query, _active_ids=None, _archived_ids=set(links), **options)
-    rows = {row[0]: row for row in archived}
+    rows = {row[0]: row for row in linked}
     with archive.db._connect() as conn:
         for row in live:
             archive_id = links.get(row[0])
@@ -227,7 +225,10 @@ def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relev
         key=lambda row: (row[-1] or (0 if relevance else ""), row[0]),
         reverse=not relevance and sort != "date_asc",
     )
-    active_ids = set(links.values()) | {row[0] for row in live}
-    ordered.sort(key=lambda row: row[0] not in active_ids)
-    end = None if limit < 0 else max(0, offset) + limit
-    return [row[:-1] for row in ordered[max(0, offset) : end]]
+    start = max(0, offset)
+    page = ordered[start:] if limit < 0 else ordered[start : start + limit]
+    if limit < 0 or len(page) < limit:
+        # Every Active match precedes the rest of the archive, so SQL can skip to this page.
+        options.update(limit=-1 if limit < 0 else limit - len(page), offset=max(0, start - len(ordered)))
+        page += archive.db.search(query, _active_ids=linked_ids, _active=False, **options)
+    return [row[:-1] for row in page]
