@@ -1,5 +1,9 @@
 """Tests for the search query parser."""
 
+import sqlite3
+import string
+from contextlib import closing
+
 import pytest
 
 from ownmail.query import (
@@ -295,6 +299,16 @@ class TestEscapeFTS5Value:
         result = _escape_fts5_value("year-end*")
         assert result == '"year-end"*'
 
+    def test_punctuation_never_reaches_fts5_as_syntax(self):
+        """A stray operator character would turn the whole search into an error."""
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE VIRTUAL TABLE mail USING fts5(body)")
+            conn.execute("INSERT INTO mail VALUES ('left right')")
+            for char in string.punctuation:
+                match = _escape_fts5_value(f"left{char}right")
+                found = conn.execute("SELECT count(*) FROM mail WHERE mail MATCH ?", (match,)).fetchone()[0]
+                assert found == 1, f"{char!r} became {match}"
+
 
 class TestNormalizeDate:
     """Tests for date normalization."""
@@ -472,6 +486,26 @@ class TestParseQuery:
         result = parse_query("-attachment:exe")
         assert result.error is None
         assert "NOT attachments:exe" in result.fts_query
+
+    @pytest.mark.parametrize(
+        "query,fts_query",
+        [("filename:pdf", "attachments:pdf"), ("invoice -filename:exe", "invoice NOT attachments:exe")],
+    )
+    def test_filename_is_an_alias_for_attachment(self, query, fts_query):
+        """Gmail's filename: operator searches attachment names."""
+        assert parse_query(query).fts_query == fts_query
+
+    @pytest.mark.parametrize("domain", ["@example.com", "*@example.com"])
+    @pytest.mark.parametrize("field,column", [("from", "sender"), ("to", "recipients")])
+    def test_domain_only_address_uses_fts(self, field, column, domain):
+        """A domain is not a complete address, so an exact lookup would find nothing."""
+        result = parse_query(f"{field}:{domain}")
+        assert result.fts_query == f'{column}:"@example.com"'
+        assert result.where_clauses == []
+
+    def test_nul_separates_words(self):
+        """SQLite ends the MATCH string at NUL, which would leave a quote open."""
+        assert parse_query("invoice\0paid?").fts_query == 'invoice "paid?"'
 
     def test_prefix_matching(self):
         """Test prefix matching with * stays unquoted."""

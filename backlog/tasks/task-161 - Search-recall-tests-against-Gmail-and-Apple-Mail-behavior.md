@@ -1,9 +1,10 @@
 ---
 id: TASK-161
 title: Search recall tests against Gmail and Apple Mail behavior
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-11 22:27'
+updated_date: '2026-12-22 11:16'
 labels:
   - search
   - testing
@@ -24,3 +25,12 @@ Search must not miss mail that is in the archive. Build a synthetic recall corpu
 - [ ] #2 Each case cites the Gmail or Apple Mail behavior it models
 - [ ] #3 Every miss is fixed, filed as its own task, or documented as an intended difference
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Probe ownmail search with invented messages through import_email and EmailArchive.search, and compare with official Gmail, Vault and Apple Mail documentation.
+2. Fix misses that need only a small change in ownmail/query.py, with tests.
+3. File a task and a doc-4 row for each remaining miss, stating options and a recommendation.
+4. Add tests/test_search_recall.py: one cited case per behavior, strict xfail for filed misses, and explicit cases for intended differences.
+<!-- SECTION:PLAN:END -->

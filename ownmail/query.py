@@ -11,11 +11,13 @@ Supported syntax:
     from:alice                  Sender filter (name, uses FTS)
     to:bob@example.com          Recipient filter (email)
     to:bob                      Recipient filter (name, uses FTS)
+    to:@example.com             Recipient filter (domain, uses FTS; from: too)
     subject:meeting             Subject field search (FTS)
     label:inbox                 Label/folder filter
     label:"[Gmail]/All Mail"    Label with spaces/special chars
     role:sent                   Canonical system-label role, any provider spelling
     has:attachment              Emails with attachments
+    attachment:pdf              Attachment name or type (filename: is the same)
     before:2024-06-01           Date filter
     after:2024-01-01            Date filter
     -keyword                    Exclude emails containing keyword
@@ -84,8 +86,12 @@ class ParsedQuery:
         return self.error is not None
 
 
-# FTS5 special characters that need quoting
-FTS5_SPECIAL_CHARS = set('.@-+*"():^')
+# FTS5 reads only these characters unquoted: ASCII letters, digits, underscore
+# and all non-ASCII. Anything else, such as "can't" or "R&D", is a syntax error.
+FTS5_BAREWORD = re.compile(r"[A-Za-z0-9_\u0080-\U0010ffff]+")
+
+# A complete address is looked up exactly; anything less goes to full-text search
+FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
 
 # Recognized field:value prefixes. A segment with any other prefix is treated
 # as a plain word, so this set is what makes `role:sent` a filter rather than
@@ -106,6 +112,7 @@ KNOWN_FILTERS = frozenset(
         "has",
         "attachment",
         "attachments",
+        "filename",
     }
 )
 
@@ -130,7 +137,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
     """
     tokens = []
     i = 0
-    query = query.strip()
+    query = query.replace("\0", " ").strip()  # SQLite would end the query at NUL
 
     while i < len(query):
         # Skip whitespace
@@ -214,7 +221,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                             field_name = "to"
                         elif field_name == "tag":
                             field_name = "label"
-                        elif field_name == "attachments":
+                        elif field_name in ("attachments", "filename"):
                             field_name = "attachment"
                         # Note: has:attachment stays as-is, attachment:pdf stays as-is
 
@@ -285,7 +292,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                     field_name = "to"
                 elif field_name == "tag":
                     field_name = "label"
-                elif field_name == "attachments":
+                elif field_name in ("attachments", "filename"):
                     field_name = "attachment"
                 # Note: has:attachment stays as-is, attachment:pdf stays as-is
 
@@ -340,28 +347,16 @@ def _validate_tokens(tokens: list[Token]) -> str | None:
 def _escape_fts5_value(value: str) -> str:
     """Escape a value for safe inclusion in FTS5 query.
 
-    Wraps in quotes if it contains special characters or whitespace.
+    Wraps in quotes unless FTS5 can read it as a bareword.
     Escapes internal quotes by doubling them.
     Preserves trailing * for prefix matching.
     """
-    # Handle prefix matching: meet* should stay as meet* (unquoted)
-    if value.endswith("*"):
-        prefix = value[:-1]
-        # Check if the prefix part needs quoting
-        needs_quoting = any(c in FTS5_SPECIAL_CHARS or c.isspace() for c in prefix)
-        if needs_quoting:
-            escaped = prefix.replace('"', '""')
-            return f'"{escaped}"*'
-        return value  # Return as-is: meet*
-
-    # Check if quoting is needed (special chars or whitespace)
-    needs_quoting = any(c in FTS5_SPECIAL_CHARS or c.isspace() for c in value)
-
-    if needs_quoting:
-        # Escape internal quotes by doubling
+    suffix = "*" if value.endswith("*") else ""
+    value = value.removesuffix("*")
+    if not FTS5_BAREWORD.fullmatch(value):
         escaped = value.replace('"', '""')
-        return f'"{escaped}"'
-    return value
+        value = f'"{escaped}"'
+    return value + suffix
 
 
 def _normalize_date(date_str: str) -> str | None:
@@ -472,8 +467,12 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
             negated = token.negated
             fts_count = len(fts_parts)
 
+            # *@example.com means anyone at that domain
+            if field in ("from", "to") and not token.quoted:
+                value = re.sub(r"^\*(?=@)", "", value)
+
             if field == "from":
-                if re.fullmatch(r"[^@\s<>]+@[^@\s<>]+", value):
+                if FULL_ADDRESS.fullmatch(value):
                     # Email address - exact match on sender_email column
                     if negated:
                         where_clauses.append("e.sender_email != ?")
@@ -489,7 +488,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                         fts_parts.append(f"sender:{escaped}")
 
             elif field == "to":
-                if "@" in value:
+                if FULL_ADDRESS.fullmatch(value):
                     # Email address - use normalized table
                     # This is handled specially in search() - we set a flag
                     if negated:
@@ -498,7 +497,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                         where_clauses.append("__RECIPIENT_EMAIL__")
                     params.append(value.lower())
                 else:
-                    # Name search - use FTS on recipients field
+                    # Name or partial address - use FTS on recipients field
                     escaped = _escape_fts5_value(value)
                     if negated:
                         fts_parts.append(f"NOT recipients:{escaped}")
