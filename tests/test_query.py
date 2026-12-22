@@ -483,9 +483,9 @@ class TestParseQuery:
 
     def test_negated_attachment_type_filter(self):
         """Test -attachment:type uses FTS NOT."""
-        result = parse_query("-attachment:exe")
+        result = parse_query("invoice -attachment:exe")
         assert result.error is None
-        assert "NOT attachments:exe" in result.fts_query
+        assert result.fts_query == "invoice NOT attachments:exe"
 
     @pytest.mark.parametrize(
         "query,fts_query",
@@ -521,9 +521,9 @@ class TestParseQuery:
 
     def test_negation(self):
         """Test negation becomes FTS NOT."""
-        result = parse_query("-spam")
+        result = parse_query("invoice -spam")
         assert result.error is None
-        assert "NOT spam" in result.fts_query
+        assert result.fts_query == "invoice NOT spam"
 
     def test_negated_from_email_filter(self):
         """Test -from:email generates != WHERE clause."""
@@ -535,9 +535,9 @@ class TestParseQuery:
 
     def test_negated_from_name_filter(self):
         """Test -from:name generates FTS NOT."""
-        result = parse_query("-from:alice")
+        result = parse_query("invoice -from:alice")
         assert result.error is None
-        assert "NOT sender:alice" in result.fts_query
+        assert result.fts_query == "invoice NOT sender:alice"
 
     def test_negated_to_email_filter(self):
         """Test -to:email generates NOT_RECIPIENT_EMAIL marker."""
@@ -548,9 +548,9 @@ class TestParseQuery:
 
     def test_negated_subject_filter(self):
         """Test -subject:word generates FTS NOT."""
-        result = parse_query("-subject:spam")
+        result = parse_query("invoice -subject:spam")
         assert result.error is None
-        assert "NOT subject:spam" in result.fts_query
+        assert result.fts_query == "invoice NOT subject:spam"
 
     def test_negated_label_filter(self):
         """Test -label:name uses marker for indexed lookup."""
@@ -567,9 +567,9 @@ class TestParseQuery:
 
     def test_negated_phrase(self):
         """Test -"phrase" generates FTS NOT with quotes."""
-        result = parse_query('-"meeting notes"')
+        result = parse_query('invoice -"meeting notes"')
         assert result.error is None
-        assert 'NOT "meeting notes"' in result.fts_query
+        assert result.fts_query == 'invoice NOT "meeting notes"'
 
     def test_negated_empty_filter_error(self):
         """Test empty negated filter returns error."""
@@ -818,9 +818,9 @@ class TestParseQueryNegation:
 
     def test_negated_subject_becomes_fts_not(self):
         """-subject: should render as an FTS NOT term."""
-        result = parse_query("-subject:invoice")
+        result = parse_query("report -subject:invoice")
         assert result.error is None
-        assert "NOT subject:" in result.fts_query
+        assert result.fts_query == "report NOT subject:invoice"
 
     def test_negated_label_uses_placeholder(self):
         """-label: should emit the negated-label placeholder clause."""
@@ -831,9 +831,9 @@ class TestParseQueryNegation:
 
     def test_negated_attachment_becomes_fts_not(self):
         """-attachment: should render as an FTS NOT term."""
-        result = parse_query("-attachment:pdf")
+        result = parse_query("invoice -attachment:pdf")
         assert result.error is None
-        assert "NOT attachments:" in result.fts_query
+        assert result.fts_query == "invoice NOT attachments:pdf"
 
     def test_negated_has_attachment(self):
         """-has:attachment should select emails without attachments."""

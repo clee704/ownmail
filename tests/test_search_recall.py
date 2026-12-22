@@ -244,9 +244,9 @@ RECALL = [
     case("50%", "punctuated", PUNCTUATION),
     case("$1,299.00", "punctuated", PUNCTUATION),
     case("dinner & dancing", "dinner", PUNCTUATION),
-    case("(555) 010-9999", "order", PUNCTUATION, task="TASK-168"),
-    case("dinner (tonight OR film)", "dinner", GROUPING, task="TASK-168"),
-    case("-film dinner", "dinner", GROUPING, task="TASK-168"),
+    case("(555) 010-9999", "order", PUNCTUATION),
+    case("dinner (tonight OR film)", "dinner", GROUPING),
+    case("-film dinner", "dinner", GROUPING),
 ]
 
 

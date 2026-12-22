@@ -240,7 +240,15 @@ def test_archive_filters_do_not_open_unrelated_invalid_cache(archive, store, run
     assert marker.read_bytes() == b"unrelated synthetic cache"
 
 
-@pytest.mark.parametrize("query", ['subject:"unclosed', "is:unexpected", "label:Inbox OR label:Work", "-subject:other"])
+@pytest.mark.parametrize(
+    "query",
+    [
+        'subject:"unclosed',
+        "is:unexpected",
+        "label:Inbox OR label:Work",
+        pytest.param("one" + "".join(f" -word{n}" for n in range(300)), id="too-large-for-fts5"),
+    ],
+)
 def test_invalid_query_fails_before_creating_output(archive, run_cli, tmp_path, capsys, query):
     output = tmp_path / "invalid.mbox"
     with pytest.raises(SystemExit) as error:

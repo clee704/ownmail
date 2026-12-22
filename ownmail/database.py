@@ -1053,6 +1053,21 @@ class ArchiveDatabase:
             ).fetchone()
             return result is not None
 
+    @staticmethod
+    def _search_rows(conn: sqlite3.Connection, sql: str, params: list, raise_fts_errors: bool) -> list[tuple]:
+        """Run a search. An error in its FTS query means no matches, or ValueError on request."""
+        try:
+            return conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError as e:
+            error_str = str(e).lower()
+            if "fts5" in error_str or "match" in error_str or "syntax" in error_str:
+                if raise_fts_errors:
+                    raise ValueError(f"Invalid search: {e}") from e
+                print(f"[db.search] FTS5 error: {e}", flush=True)
+                # Return empty results - caller should check for FTS errors
+                return []
+            raise
+
     def search(
         self,
         query: str,
@@ -1238,36 +1253,28 @@ class ArchiveDatabase:
                 # JOIN with FTS using rowid
                 fts_params = [fts_query] + params + [limit, offset]
                 _t2 = time.time()
-                try:
-                    results = conn.execute(
-                        f"""
-                        SELECT
-                            e.email_id,
-                            e.filename,
-                            e.subject,
-                            e.sender,
-                            e.date_str,
-                            e.snippet,
-                            e.has_attachments{order_column if _with_order else ""}
-                        FROM emails e
-                        JOIN emails_fts f ON f.rowid = e.rowid
-                        {join_sql}
-                        WHERE f.emails_fts MATCH ?
-                          AND {where_sql}
-                        ORDER BY {order_by}{tie_order}
-                        LIMIT ? OFFSET ?
-                        """,
-                        fts_params,
-                    ).fetchall()
-                except sqlite3.OperationalError as e:
-                    error_str = str(e).lower()
-                    if "fts5" in error_str or "match" in error_str or "syntax" in error_str:
-                        if _raise_fts_errors:
-                            raise ValueError(f"Invalid search: {e}") from e
-                        print(f"[db.search] FTS5 error: {e}", flush=True)
-                        # Return empty results - caller should check for FTS errors
-                        return []
-                    raise
+                results = self._search_rows(
+                    conn,
+                    f"""
+                    SELECT
+                        e.email_id,
+                        e.filename,
+                        e.subject,
+                        e.sender,
+                        e.date_str,
+                        e.snippet,
+                        e.has_attachments{order_column if _with_order else ""}
+                    FROM emails e
+                    JOIN emails_fts f ON f.rowid = e.rowid
+                    {join_sql}
+                    WHERE f.emails_fts MATCH ?
+                      AND {where_sql}
+                    ORDER BY {order_by}{tie_order}
+                    LIMIT ? OFFSET ?
+                    """,
+                    fts_params,
+                    _raise_fts_errors,
+                )
                 print(f"[db.search] FTS query took {time.time() - _t2:.3f}s, {len(results)} results", flush=True)
             else:
                 print("[db.search] Using table-only path", flush=True)
@@ -1293,7 +1300,7 @@ class ArchiveDatabase:
 
                 print(f"[db.search] SQL: {sql}", flush=True)
                 print(f"[db.search] params: {query_params}", flush=True)
-                results = conn.execute(sql, query_params).fetchall()
+                results = self._search_rows(conn, sql, query_params, _raise_fts_errors)
                 print(f"[db.search] Table query took {time.time() - _t2:.3f}s, {len(results)} results", flush=True)
 
             return results

@@ -21,7 +21,8 @@ Supported syntax:
     before:2024-06-01           Date filter
     after:2024-01-01            Date filter
     -keyword                    Exclude emails containing keyword
-    invoice OR receipt          Boolean OR (AND is implicit)
+    invoice OR receipt          Boolean OR (AND is implicit and binds tighter)
+    lunch (monday OR tuesday)   Group terms; -(monday OR tuesday) excludes both
 
 Filters that become SQL conditions (addresses, labels, roles, dates, has:, is:)
 apply to the whole search, and repeated ones must all match. They cannot be OR
@@ -31,7 +32,7 @@ alternatives or go inside parentheses.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from enum import Enum, auto
 
@@ -57,7 +58,7 @@ class Token:
     type: TokenType
     value: str
     field: str = ""  # For FILTER tokens: from, to, subject, etc.
-    negated: bool = False  # For negated filters: -from:alice
+    negated: bool = False  # For negated filters and groups: -from:alice, -(a OR b)
     quoted: bool = False  # Preserve literal names in quoted from: filters
 
 
@@ -90,6 +91,8 @@ class ParsedQuery:
 # and all non-ASCII. Anything else, such as "can't" or "R&D", is a syntax error.
 FTS5_BAREWORD = re.compile(r"[A-Za-z0-9_\u0080-\U0010ffff]+")
 
+FTS5_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
 # A complete address is looked up exactly; anything less goes to full-text search
 FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
 
@@ -116,6 +119,8 @@ KNOWN_FILTERS = frozenset(
     }
 )
 
+
+OR_NEEDS_TERMS = "OR needs a search term on both sides"
 
 # Date pattern: YYYY-MM-DD or YYYYMMDD
 DATE_PATTERN = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})$")
@@ -169,6 +174,12 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
         if char == ")":
             tokens.append(Token(TokenType.RPAREN, ")"))
             i += 1
+            continue
+
+        # Negated group: -(spam OR junk)
+        if query.startswith("-(", i):
+            tokens.append(Token(TokenType.LPAREN, "(", negated=True))
+            i += 2
             continue
 
         # Negation (must be followed by a word or quote, not whitespace)
@@ -309,6 +320,26 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
     return tokens, None
 
 
+def _resolve_operator_words(tokens: list[Token]) -> list[Token]:
+    """Handle the capitalized words that FTS5 would read as operators.
+
+    NOT excludes the next term, like a minus sign. NEAR before a group is
+    dropped, so the group still finds the messages it finds as an operator.
+    """
+    resolved = []
+    negated = False
+    for token, following in zip(tokens, [*tokens[1:], None]):
+        if token.type == TokenType.WORD and following:
+            if token.value == "NEAR" and following.type == TokenType.LPAREN:
+                continue
+            if token.value == "NOT" and following.type not in (TokenType.OR, TokenType.RPAREN):
+                negated = True
+                continue
+        resolved.append(replace(token, negated=True) if negated else token)
+        negated = False
+    return resolved
+
+
 def _validate_tokens(tokens: list[Token]) -> str | None:
     """Validate token sequence for logical errors.
 
@@ -353,7 +384,7 @@ def _escape_fts5_value(value: str) -> str:
     """
     suffix = "*" if value.endswith("*") else ""
     value = value.removesuffix("*")
-    if not FTS5_BAREWORD.fullmatch(value):
+    if not FTS5_BAREWORD.fullmatch(value) or value in FTS5_OPERATORS:
         escaped = value.replace('"', '""')
         value = f'"{escaped}"'
     return value + suffix
@@ -406,6 +437,71 @@ def _date_to_utc_iso(date_str: str, tz=None) -> str | None:
         return date_str
 
 
+@dataclass
+class _Alternative:
+    """Terms joined by AND: one side of an OR, or a whole group."""
+
+    terms: list[str] = field(default_factory=list)
+    groups: list[str] = field(default_factory=list)
+    exclusions: list[str] = field(default_factory=list)
+    searchable: bool = False  # A term has a letter or digit
+
+    def is_empty(self) -> bool:
+        return not (self.terms or self.groups or self.exclusions)
+
+    def add_term(self, fts: str, value: str, negated: bool) -> None:
+        """Add a term given its FTS5 text and the value the user typed."""
+        if negated:
+            self.exclusions.append(fts)
+        else:
+            self.terms.append(fts)
+            self.searchable |= any(char.isalnum() for char in value)
+
+    def render(self) -> tuple[str, bool]:
+        """Return FTS5 text, and whether the alternative matches all messages except that text's."""
+        # FTS5 skips a term without letters or digits, such as "&", only when
+        # the AND beside it is implicit. It allows no implicit AND beside a group.
+        terms = [" ".join(self.terms)] if self.searchable or (self.terms and not self.groups) else []
+        if self.exclusions and not (self.searchable or self.groups):
+            return " OR ".join(self.exclusions), True
+        positive = " AND ".join(terms + self.groups)
+        return positive + "".join(f" NOT {exclusion}" for exclusion in self.exclusions), False
+
+
+def _render_or(alternatives: list[_Alternative]) -> tuple[str, bool]:
+    """Join alternatives with OR. The result has the form of _Alternative.render."""
+    rendered = [alternative.render() for alternative in alternatives]
+    if len(rendered) == 1:
+        return rendered[0]
+    included = [fts for fts, excludes in rendered if not excludes]
+    excluded = [f"({fts})" for fts, excludes in rendered if excludes]
+    if not excluded:
+        return " OR ".join(included), False
+    # a OR -b matches everything except the messages in b that are not in a
+    return " AND ".join(excluded) + "".join(f" NOT ({fts})" for fts in included), True
+
+
+def _close_group(alternatives: list[_Alternative], parent: _Alternative, negated: bool) -> None:
+    """Add a finished group to the alternative that contains it."""
+    if len(alternatives) == 1 and not negated:
+        # Parentheses around plain AND terms change nothing
+        group = alternatives[0]
+        parent.terms += group.terms
+        parent.groups += group.groups
+        parent.exclusions += group.exclusions
+        parent.searchable |= group.searchable
+        return
+    if all(alternative.is_empty() for alternative in alternatives):
+        return
+    fts, excludes = _render_or(alternatives)
+    if excludes != negated:
+        parent.exclusions.append(f"({fts})")
+    elif excludes or any(alternative.searchable or alternative.groups for alternative in alternatives):
+        parent.groups.append(f"({fts})")
+    else:
+        parent.terms.append('""')  # Only punctuation
+
+
 def parse_query(query: str, tz=None) -> ParsedQuery:
     """Parse a user search query into FTS5 query and SQL WHERE clauses.
 
@@ -431,41 +527,47 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
     if error:
         return ParsedQuery(error=error)
 
-    # Translate tokens into FTS5 query parts and SQL WHERE clauses
-    fts_parts = []
+    tokens = _resolve_operator_words(tokens)
+
+    # Translate tokens into FTS5 terms and SQL WHERE clauses. The last entry of
+    # groups is the innermost open group, as a list of its OR alternatives.
+    groups = [[_Alternative()]]
+    group_negated = []
     where_clauses = []
     params = []
-    depth = 0
 
     for index, token in enumerate(tokens):
+        current = groups[-1][-1]
+
         if token.type == TokenType.WORD:
-            fts_parts.append(_escape_fts5_value(token.value))
+            current.add_term(_escape_fts5_value(token.value), token.value, token.negated)
 
         elif token.type == TokenType.PHRASE:
             # Phrases are already quoted, just escape internal quotes
             escaped = token.value.replace('"', '""')
-            fts_parts.append(f'"{escaped}"')
+            current.add_term(f'"{escaped}"', token.value, token.negated)
 
         elif token.type == TokenType.NEGATION:
-            # FTS5 NOT syntax
-            fts_parts.append(f"NOT {_escape_fts5_value(token.value)}")
+            current.add_term(_escape_fts5_value(token.value), token.value, True)
 
         elif token.type == TokenType.OR:
-            fts_parts.append("OR")
+            groups[-1].append(_Alternative())
 
         elif token.type == TokenType.LPAREN:
-            fts_parts.append("(")
-            depth += 1
+            groups.append([_Alternative()])
+            group_negated.append(token.negated)
 
         elif token.type == TokenType.RPAREN:
-            fts_parts.append(")")
-            depth -= 1
+            alternatives = groups.pop()
+            if len(alternatives) > 1 and any(alternative.is_empty() for alternative in alternatives):
+                return ParsedQuery(error=OR_NEEDS_TERMS)
+            _close_group(alternatives, groups[-1][-1], group_negated.pop())
 
         elif token.type == TokenType.FILTER:
             field = token.field
             value = token.value
             negated = token.negated
-            fts_count = len(fts_parts)
+            is_text = False
 
             # *@example.com means anyone at that domain
             if field in ("from", "to") and not token.quoted:
@@ -482,10 +584,8 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                 else:
                     # Keep quoted display names literal, including punctuation and *.
                     escaped = '"' + value.replace('"', '""') + '"' if token.quoted else _escape_fts5_value(value)
-                    if negated:
-                        fts_parts.append(f"NOT sender:{escaped}")
-                    else:
-                        fts_parts.append(f"sender:{escaped}")
+                    current.add_term(f"sender:{escaped}", value, negated)
+                    is_text = True
 
             elif field == "to":
                 if FULL_ADDRESS.fullmatch(value):
@@ -499,18 +599,14 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                 else:
                     # Name or partial address - use FTS on recipients field
                     escaped = _escape_fts5_value(value)
-                    if negated:
-                        fts_parts.append(f"NOT recipients:{escaped}")
-                    else:
-                        fts_parts.append(f"recipients:{escaped}")
+                    current.add_term(f"recipients:{escaped}", value, negated)
+                    is_text = True
 
             elif field == "subject":
                 # Subject search via FTS
                 escaped = _escape_fts5_value(value)
-                if negated:
-                    fts_parts.append(f"NOT subject:{escaped}")
-                else:
-                    fts_parts.append(f"subject:{escaped}")
+                current.add_term(f"subject:{escaped}", value, negated)
+                is_text = True
 
             elif field == "label":
                 # Read/unread was archived as a Gmail label until it was dropped
@@ -582,25 +678,31 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                 # Filter by attachment filename/type (e.g., attachment:pdf)
                 # Use FTS column search since attachments only in emails_fts
                 escaped = _escape_fts5_value(value)
-                if negated:
-                    fts_parts.append(f"NOT attachments:{escaped}")
-                else:
-                    fts_parts.append(f"attachments:{escaped}")
+                current.add_term(f"attachments:{escaped}", value, negated)
+                is_text = True
 
             # A filter kept out of the FTS string applies to the whole search.
             # OR and parentheses only group FTS terms, so rejecting the filter
             # there beats answering a different question.
             beside_or = any(t.type == TokenType.OR for t in tokens[max(index - 1, 0) : index + 2])
-            if len(fts_parts) == fts_count and (depth or beside_or):
+            if not is_text and (group_negated or beside_or):
                 term = f"{'-' if negated else ''}{field}:{value}"
                 return ParsedQuery(
                     error=f"'{term}' filters the whole search, so it cannot be used with OR or inside parentheses"
                 )
 
-    # Build final FTS query
-    fts_query = " ".join(fts_parts)
+    alternatives = groups[0]
+    if len(alternatives) > 1 and any(alternative.is_empty() for alternative in alternatives):
+        return ParsedQuery(error=OR_NEEDS_TERMS)
+    if alternatives[0].is_empty():
+        if tokens and not where_clauses:
+            return ParsedQuery(error="Empty parentheses")
+        return ParsedQuery(where_clauses=where_clauses, params=params)
 
-    # Clean up FTS query - remove empty parts, normalize whitespace
-    fts_query = " ".join(fts_query.split())
-
+    fts_query, excludes = _render_or(alternatives)
+    if excludes:
+        # FTS5 cannot search for only the absence of a term
+        where_clauses.append("e.rowid NOT IN (SELECT rowid FROM emails_fts WHERE emails_fts MATCH ?)")
+        params.append(fts_query)
+        fts_query = ""
     return ParsedQuery(fts_query=fts_query, where_clauses=where_clauses, params=params)

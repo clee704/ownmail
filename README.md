@@ -194,8 +194,10 @@ ownmail search "from:example.com"
 ownmail search "subject:receipt"
 ownmail search "attachment:pdf"
 ownmail search 'label:"Receipts, 2026"'
+ownmail search "dinner (tonight OR movie) -cancelled"
 ```
 
+Put `--` before a query that is only an exclusion, as in `ownmail search -- -movie`.
 The web interface includes search help with supported operators and examples.
 
 For scripts, JSON mode searches the existing archive and cached Active view:

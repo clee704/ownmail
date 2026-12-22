@@ -264,7 +264,8 @@ def test_fts_error_does_not_succeed_as_an_empty_page(tmp_path, monkeypatch, caps
     archive = EmailArchive(tmp_path / "archive")
     store(archive, "one")
     capsys.readouterr()
-    status, payload, _ = run_json(monkeypatch, capsys, archive.archive_dir, "-subject:one")
+    too_large = "one" + "".join(f" -word{n}" for n in range(300))
+    status, payload, _ = run_json(monkeypatch, capsys, archive.archive_dir, too_large)
     assert status == 1
     assert payload["error"]["code"] == "invalid_query"
 
