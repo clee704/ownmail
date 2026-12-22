@@ -73,7 +73,7 @@ storage and the consent step.
 1. Claude registers a client through DCR and opens `/authorize` in the user's
    browser. Redirect URIs must use HTTPS, or HTTP on a loopback host, and must
    not contain an `iss` parameter. At most 10,000 clients that were never
-   approved are kept.
+   approved are kept, and new ones push out the oldest.
 2. `authorize()` refuses a request whose `resource` parameter (RFC 8707) does not
    name ownmail's `/mcp` address. It signs any other request and returns the URL
    of `/passkey/approve`, which carries it.
@@ -114,7 +114,10 @@ client does not learn about the error, as when the user closes the approval page
 
 Pending approvals and passkey ceremonies live in values the browser holds, signed
 with a key that lasts as long as the server process. A server-side table would
-let anyone who can reach the public address push out the owner's entry.
+let anyone who can reach the public address push out the owner's entry. A signed
+approval also carries the client's registration, so newer registrations cannot
+push the client out while it waits for the owner. This does not protect a client
+with a secret, because the secret must not appear in a URL.
 
 The server defines no scopes; every token can use every tool.
 

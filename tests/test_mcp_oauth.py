@@ -480,6 +480,24 @@ def test_unused_registrations_are_bounded_without_dropping_connected_clients(pub
     assert known(client_id)
 
 
+def test_newer_registrations_do_not_end_a_waiting_approval(public_client, owner, monkeypatch):
+    monkeypatch.setattr(mcp_oauth, "MAX_UNUSED_CLIENTS", 2)
+    client_id = register(public_client).json()["client_id"]
+    waiting = approval_request(public_client, client_id)
+    for _ in range(3):
+        register(public_client)
+    response = approve(public_client, owner, waiting)
+    assert response.status_code == 200
+    code = parse_qs(urlsplit(response.json()["redirect"]).query)["code"][0]
+    assert redeem_code(public_client, client_id, code).status_code == 200
+
+
+def test_approval_request_leaves_out_the_client_secret(public_server, public_client, owner):
+    client = register(public_client, token_endpoint_auth_method="client_secret_post").json()
+    pending = public_server.oauth.pending(approval_request(public_client, client["client_id"]))
+    assert client["client_secret"] not in json.dumps(pending)
+
+
 @pytest.mark.parametrize(
     "uri",
     [

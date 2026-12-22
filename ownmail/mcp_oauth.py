@@ -42,8 +42,8 @@ APPROVAL_LIFETIME = 600
 CODE_LIFETIME = 60
 ACCESS_LIFETIME = 3600
 REFRESH_LIFETIME = 30 * 24 * 3600
-# Anyone can register a client. These bounds cap the store at tens of megabytes. A client the owner approved
-# keeps its grant row and stays; pushing out a new one before its approval would take thousands of requests.
+# Anyone can register a client. These bounds cap the store at tens of megabytes. New clients push out the oldest
+# that the owner never approved, and approve() restores a client that was pushed out while it waited.
 MAX_UNUSED_CLIENTS = 10000
 MAX_CLIENT_INFO = 4096
 
@@ -147,6 +147,8 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             APPROVAL_LIFETIME,
             {
                 "client_id": client.client_id,
+                # A client secret must not appear in a URL.
+                "client_info": None if client.client_secret else client.model_dump_json(exclude_none=True),
                 "state": params.state,
                 "scope": " ".join(params.scopes or []),
                 "code_challenge": params.code_challenge,
@@ -175,6 +177,12 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         """Record the owner's approval and return the client's redirect with a single-use code."""
         approval = self.pending(request)
         with self.store.connect() as db:
+            if approval["client_info"]:
+                # Clients are pushed out only while the table is full. A revoke empties it and must end this request.
+                db.execute(
+                    "INSERT OR IGNORE INTO clients (id, info) SELECT ?, ? WHERE (SELECT count(*) FROM clients) >= ?",
+                    (approval["client_id"], approval["client_info"], MAX_UNUSED_CLIENTS),
+                )
             try:
                 grant_id = db.execute(
                     """INSERT INTO grants (client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit)
