@@ -232,10 +232,14 @@ def test_expired_code_is_refused(public_client, owner, tmp_path):
     assert redeem_code(public_client, client_id, code).json()["error"] == "invalid_grant"
 
 
-def test_reusing_a_code_ends_the_access_it_gave(public_client, owner):
+def test_reusing_a_code_ends_the_access_it_gave(public_client, owner, tmp_path):
     client_id = register(public_client).json()["client_id"]
     code = approved_code(public_client, owner, client_id)
     tokens = redeem_code(public_client, client_id, code).json()
+    # The reuse counts even after the code's 60 seconds and after an exchange that discards expired tokens.
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        db.execute("UPDATE tokens SET expires = expires - 61")
+    tokens = refresh(public_client, client_id, tokens).json()
     assert redeem_code(public_client, client_id, code).json()["error"] == "invalid_grant"
     assert call(public_client, tokens["access_token"], "list_recent").status_code == 401
 

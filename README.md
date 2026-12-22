@@ -356,8 +356,8 @@ Before you connect one, consider what it can do:
 
 Access tokens last an hour. A client renews its access with a refresh token that
 works once and expires after 30 days, so a connection unused for 30 days needs a
-new approval. If a refresh token or authorization code is presented twice,
-ownmail assumes that it was copied and ends that connection.
+new approval. If a refresh token or authorization code is used again within 30
+days, ownmail assumes that it was copied and ends that connection.
 
 Tool results in this mode leave out the `original` file address and local paths
 in error messages. The server's log has the full errors.

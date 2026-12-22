@@ -241,7 +241,10 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 (digest,),
             ).fetchone()
             if row:
-                db.execute("UPDATE tokens SET used = ? WHERE digest = ?", (now, digest))
+                # Keep the used token past its own expiry. If anyone presents it again, _load() ends the grant.
+                db.execute(
+                    "UPDATE tokens SET used = ?, expires = ? WHERE digest = ?", (now, now + REFRESH_LIFETIME, digest)
+                )
                 # Earlier access tokens keep their hour. Ending them now would fail the client's requests in flight.
                 access = _issue(db, row["grant_id"], "access", ACCESS_LIFETIME)
                 refresh = _issue(db, row["grant_id"], "refresh", REFRESH_LIFETIME)
