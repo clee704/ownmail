@@ -303,40 +303,79 @@ Error envelopes are flagged as tool errors. Every call opens its own read-only
 snapshot under the contract above, so the archive, index and caches are never
 written.
 
-The server is loopback-only until the OAuth work in TASK-159.3 lands: `--host`
-accepts only a loopback address and refuses anything else, and requests whose
-`Host` or `Origin` header names another site are rejected. A configuration
-error stops the server at startup; Ctrl-C stops it. Without the extra,
-every `ownmail mcp` command prints the install command and exits nonzero.
-Message text is untrusted input to the model and can try to steer it.
+Without `--public-url`, anyone who can reach the server can read the archive, so
+`--host` accepts only a loopback address, and requests whose `Host` or `Origin`
+header names another site are rejected. **Do not forward this mode through a
+proxy.** A configuration error stops the server at startup; Ctrl-C stops it.
+Restart it after changing the configuration. Without the extra, every
+`ownmail mcp` command prints the install command and exits nonzero.
 
-### MCP passkeys
+### Connect Claude or another remote MCP client
 
-Passkey verification does not grant access to mail yet. Keep `/mcp` on
-loopback. **Do not forward it through a proxy.** OAuth and public serving
-are tracked in TASK-159.3.
+Claude reaches a custom connector from Anthropic's cloud, so the server needs a
+public HTTPS address. `--public-url` requires OAuth for every `/mcp` request, and
+only a passkey you enrolled on the host can approve a client.
 
-To test passkeys, run `ownmail mcp serve` and use a private HTTPS proxy
-that forwards only `/passkey` and `/passkey/*` to the loopback server.
-Preserve the browser's `Host` and `Origin` headers. Replace `mail.example`
-with the DNS name in the certificate, including the port if it differs
-from 443. Run these commands on the host with the same configuration as
-the server.
+Before you connect one, consider what it can do:
+
+- An approved client can search and read all mail in the archive. Mail it reads
+  goes to that client's provider.
+- Message text is untrusted input to the model. A hostile email can try to steer
+  the model into misusing other tools or connectors in the same chat, such as
+  one that sends messages. Review what those tools are asked to do.
+
+1. Start the server with your public address, a DNS name without a path:
+
+   ```bash
+   ownmail mcp serve --public-url https://mail.example
+   ```
+
+2. Forward public HTTPS traffic for that name to `http://127.0.0.1:8081`. The
+   proxy must pass the original `Host` header. Claude requires port 443. Two
+   options, neither tested with ownmail yet:
+
+   - [Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy) on a host
+     whose ports 80 and 443 are public:
+     `caddy reverse-proxy --from mail.example --to 127.0.0.1:8081`
+   - [Tailscale Funnel](https://tailscale.com/kb/1223/funnel), which needs no open
+     ports and uses the device's `ts.net` name as the public address:
+     `tailscale funnel --bg 127.0.0.1:8081`
+
+3. Enroll a passkey on the host with the same configuration, then open the
+   printed link on your phone or computer. It expires in ten minutes and works
+   once:
+
+   ```bash
+   ownmail mcp passkey enroll --host mail.example --label Phone
+   ```
+
+4. In Claude, [add a custom connector](https://claude.com/docs/connectors/custom/remote-mcp)
+   with the URL `https://mail.example/mcp` and automatic client registration.
+   Your browser opens an ownmail page that names the site receiving access.
+   Approve it with the passkey only if you just started the connection.
+
+Access tokens last an hour. A client renews its access with a refresh token that
+works once and expires after 30 days, so a connection unused for 30 days needs a
+new approval. If a refresh token or authorization code is presented twice,
+ownmail assumes that it was copied and ends that connection.
+
+Tool results in this mode leave out the `original` file address and local paths
+in error messages. The server's log has the full errors.
 
 ```bash
-ownmail mcp passkey enroll --host mail.example --label Phone
-ownmail mcp passkey list
+ownmail mcp revoke               # end every connection and forget every client
+ownmail mcp passkey list         # show passkeys and their IDs
+ownmail mcp passkey remove ID    # stop a lost device from approving clients
+ownmail mcp passkey reset --yes  # remove all passkeys and pending links
 ```
 
-Open the private link from the terminal on the device you want to enroll.
-It expires in ten minutes and works once. Visit `https://mail.example/passkey`
-to verify the passkey. To remove a device, use its numeric ID from `list`
-with `ownmail mcp passkey remove ID`. To cancel all pending links and
-remove every passkey, run `ownmail mcp passkey reset --yes`.
+Removing a passkey leaves existing connections working; use `revoke` to end
+them. Both take effect without a restart.
 
-Enrollment creates `ownmail-mcp-auth.db` beside `ownmail.db`. Protect this
-file separately from the rebuildable index. Restart the server after
-changing its configuration so the archive and passkey store switch together.
+Enrollment creates `ownmail-mcp-auth.db` beside `ownmail.db`. It holds passkeys,
+clients and token digests and cannot be rebuilt from the archive. If you lose it,
+enroll and connect again. While it is missing or unreadable, the public server
+answers every request with HTTP 503.
 
 ## Export
 
@@ -463,8 +502,9 @@ ownmail keeps the Chromium sandbox enabled.
 | `authorize-cleanup --source NAME` | Grant separate Gmail cleanup access through explicit browser consent |
 | `serve` | Open the web interface |
 | `search "query"` | Search from the terminal |
-| `mcp serve` | Serve read-only search and read tools over MCP on loopback (`ownmail[mcp]`) |
+| `mcp serve` | Serve read-only search and read tools over MCP (`ownmail[mcp]`) |
 | `mcp passkey` | Enroll, list, remove or reset passkeys on the host |
+| `mcp revoke` | End every MCP connection and forget every client |
 | `export --output PATH` | Export matching archived messages as mbox or PDF |
 | `import <path>` | Import external `.eml` files |
 | `scan` | Index `.eml` files already in the archive |

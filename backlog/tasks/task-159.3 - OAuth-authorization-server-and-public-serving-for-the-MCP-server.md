@@ -4,7 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-22 10:29'
+updated_date: '2026-12-22 10:43'
 labels: []
 dependencies:
   - TASK-159.2
@@ -20,10 +20,10 @@ Implement the SDK OAuth provider with passkey consent, hashed rotating tokens, t
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Discovery, DCR, PKCE S256, token and refresh rotation work against the SDK client
-- [ ] #2 Every /mcp request without a valid token gets 401 with resource_metadata
-- [ ] #3 revoke ends all tokens and clients
-- [ ] #4 Setup docs cover HTTPS exposure, the connector, and the untrusted-content warning
+- [x] #1 Discovery, DCR, PKCE S256, token and refresh rotation work against the SDK client
+- [x] #2 Every /mcp request without a valid token gets 401 with resource_metadata
+- [x] #3 revoke ends all tokens and clients
+- [x] #4 Setup docs cover HTTPS exposure, the connector, and the untrusted-content warning
 - [ ] #5 Maintainer connected a real Claude custom connector end to end
 <!-- AC:END -->
 
@@ -42,9 +42,11 @@ Review base: aef5321.
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Before public serving: read_message returns original.uri as the server's absolute file URI, and unavailable errors copy OSError text with absolute paths, so a remote client sees the host's login name and archive layout and gets a URI it cannot open. TASK-159.1 AC #2 requires the CLI JSON byte for byte, so dropping or relativizing these for MCP needs that criterion amended. Found in the PR #4 review.
+Host paths: public mode drops original and replaces unavailable, read_failed and search_failed messages; loopback mode still returns the CLI JSON byte for byte, so TASK-159.1 AC #2 stands.
 
-read_thread entries come from the same decoder as read_message (TASK-159.4), so they carry the same original.uri and OSError text, and one fix covers both.
+Ceremony eviction: ceremonies and pending approvals are signed browser-held values, so there is no shared table to fill. A challenge is recorded as used only once the caller names an enrolled passkey.
 
-Before public serving: the passkey routes keep at most 100 pending ceremonies in one shared table and evict the oldest live one, so anyone who can reach /passkey can send sign-in option requests until the owner's enrollment or sign-in ceremony is gone. The OAuth consent step will use this ceremony on a public URL, so it needs per-client limits or ceremonies that do not compete for one table. Found in the PR #5 review.
+The auth store moves to user_version 2 on first open. It adds clients, grants and tokens and keeps enrolled passkeys. ownmail.db is unchanged.
+
+Watch during the real connector test (AC #5): reuse of a refresh token ends the grant, and Claude's docs do not say whether it can refresh the same token twice at once. If connections drop about an hour after use, check this first. Also unverified against real services: whether Tailscale Funnel passes the original Host header (a 421 in the log means it does not), and whether Claude sends an Origin header (a 403 on /mcp means it does).
 <!-- SECTION:NOTES:END -->

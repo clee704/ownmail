@@ -194,7 +194,8 @@ def test_every_mcp_request_needs_a_live_access_token(public_client, owner, tmp_p
     refused = ["", "x", "é", "a" * 43, tokens["refresh_token"], foreign["access_token"], expired["access_token"]]
     headers = [{}, {"Authorization": "Basic eDp4"}]
     headers += [{"Authorization": f"Bearer {token}".encode()} for token in refused]
-    for method in ("GET", "POST", "DELETE", "OPTIONS"):
+    # POST comes first because an accepted GET would stream without end instead of failing here.
+    for method in ("POST", "DELETE", "OPTIONS", "GET"):
         for header in headers:
             response = public_client.request(method, "/mcp", headers=header)
             assert response.status_code == 401

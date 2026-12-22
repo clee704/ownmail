@@ -43,6 +43,9 @@ authentication is required whichever path carries the traffic.
   the protected-resource identifier, the WebAuthn relying party ID and the
   allowed Host. Without it the server binds loopback only and refuses to start
   on another address.
+- With `--public-url`, tool results leave out `original` and the text of
+  unavailable errors, because both contain paths on the host. Loopback results
+  stay identical to the CLI JSON.
 
 ## Tools
 
@@ -68,17 +71,26 @@ registration, PKCE (S256), token and revocation endpoints. ownmail implements
 storage and the consent step.
 
 1. Claude registers a client through DCR and opens `/authorize` in the user's
-   browser.
-2. `authorize()` stores the pending request and returns the URL of ownmail's
-   consent page.
-3. The consent page runs a WebAuthn sign-in with a passkey enrolled on the host.
-   On success it issues a single-use authorization code (at least 160 random
-   bits) and redirects to the client's registered `redirect_uri`.
+   browser. Redirect URIs must use HTTPS, or HTTP on a loopback host. At most
+   10,000 clients without a grant are kept.
+2. `authorize()` signs the pending request and returns the URL of
+   `/passkey/approve`, which carries it.
+3. The approval page shows the redirect host, because the client chooses its own
+   name, and runs a WebAuthn sign-in with a passkey enrolled on the host. On
+   success it issues a single-use authorization code (256 random bits, 60
+   seconds) and redirects to the client's registered `redirect_uri`.
 4. Tokens are opaque random values. The store keeps only SHA-256 hashes.
-   Access tokens live one hour; refresh tokens rotate on every use and end
-   after 30 days.
+   Access tokens live one hour. Refresh tokens rotate on every use, and each
+   ends 30 days after it was issued. A code or refresh token presented twice
+   ends its grant, as RFC 9700 section 4.14.2 recommends for public clients.
 5. Every `/mcp` request without a valid access token gets 401 with
    `WWW-Authenticate: Bearer resource_metadata=...`.
+
+Pending approvals and passkey ceremonies live in values the browser holds, signed
+with a key that lasts as long as the server process. A server-side table would
+let anyone who can reach the public address push out the owner's entry.
+
+The server defines no scopes; every token can use every tool.
 
 Passkeys follow beanmanager's sign-in design: enrollment and removal only
 through host commands (`ownmail mcp passkey enroll|list|remove|reset`),
