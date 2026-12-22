@@ -21,6 +21,7 @@ Found by the reviews of TASK-183. None deletes a mail file.
 3. Removing a missing file's entry resets the sync state of its account with SQL LIKE, where _ matches any character, so a_b@example.com also resets axb@example.com. The effect is one needless full check of that mailbox.
 4. On a case-insensitive disk, an entry that differs from its file only in case makes the file look unregistered.
 5. An archive with files but an empty index reports that all checks passed.
+6. On a case-insensitive disk, two entries whose names differ only in the case of an accented letter count as two files. If one of them is an extra copy, the other entry can lose its file. The message stays in the surviving copy.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

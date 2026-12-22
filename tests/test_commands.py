@@ -2120,6 +2120,13 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
             assert conn.execute("SELECT provider_id FROM emails").fetchall() == [("emails/new.eml",)]
         assert archive.db.get_labels_for_email(_eid("emails/new.eml")) == ["Work"]
 
+    def test_verify_fix_finishes_a_restore_that_was_killed(self, same_hash, temp_dir):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        (temp_dir / "old.eml.duplicate").hardlink_to(temp_dir / "old.eml")
+        cmd_verify(archive, fix=True)
+        assert self._state(archive) == (["new"], ["new"])
+        assert not (temp_dir / "old.eml.duplicate").exists()
+
     def test_verify_fix_restores_a_name_without_hard_links(self, same_hash, temp_dir):
         archive = same_hash(old=b"Subject: a\n\n")
         (temp_dir / "old.eml").rename(temp_dir / "old.eml.duplicate")
@@ -2130,9 +2137,11 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
     def test_verify_lists_a_leftover_whose_name_is_taken(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
         (temp_dir / "old.eml.duplicate").write_bytes(b"Subject: earlier\n\n")
-        for fix in (False, True):
+        for fix, advice in ((False, "to finish the interrupted run"), (True, "Compare each .duplicate file")):
             cmd_verify(archive, fix=fix)
-            assert "old.eml.duplicate" in capsys.readouterr().out
+            output = capsys.readouterr().out
+            assert "Set aside by an interrupted --fix: 1\n      old.eml.duplicate" in output
+            assert advice in output
         assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: earlier\n\n"
         assert self._state(archive) == (["new", "old"], ["new", "old"])
 

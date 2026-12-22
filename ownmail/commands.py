@@ -903,7 +903,8 @@ def _restore_name(aside: Path) -> bool:
     try:
         path.hardlink_to(aside)  # Unlike a rename, never replaces a file
     except FileExistsError:
-        return False
+        if not path.samefile(aside):
+            return False  # Else a run was killed between the next two steps
     except OSError:  # The disk has no hard links
         if path.exists():
             return False
@@ -1084,8 +1085,6 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                     if rel_path not in indexed_files:
                         orphaned_files.append(rel_path)
 
-        orphaned_files += [str(path.relative_to(archive.archive_dir)) for path in leftovers]
-
         # Detect moved/renamed files by matching hashes
         moved_files = []  # (old_path, new_path, email_id)
         if missing_hashes and orphaned_files:
@@ -1167,6 +1166,10 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                     print(
                         f"    → Reset sync state for {len(affected_accounts)} account(s) (next backup will do a full sync)"
                     )
+        if leftovers:
+            issues_found += 1
+            names = [str(path.relative_to(archive.archive_dir)) for path in leftovers]
+            _print_file_list(names, "? Set aside by an interrupted --fix", verbose)
         if len(orphaned_files) > 0:
             issues_found += 1
             _print_file_list(orphaned_files, "? On disk but not indexed", verbose)
@@ -1287,6 +1290,10 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 print(f"  Remaining: {fixed_remaining}")
                 # Actionable suggestions for unfixed issues
                 suggestions = []
+                if leftovers:
+                    suggestions.append(
+                        f"  • Compare each {_ASIDE} file with the file that has its name, and delete one"
+                    )
                 if missing_metadata > 0 or hash_mismatches > 0:
                     suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")
                 if len(orphaned_files) > 0:
@@ -1307,6 +1314,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
             suggestions = []
             if moved_files:
                 suggestions.append("  • 'ownmail verify --fix' to update paths for moved files")
+            if leftovers:
+                suggestions.append("  • 'ownmail verify --fix' to finish the interrupted run")
             if missing_count > 0:
                 suggestions.append("  • 'ownmail verify --fix' to remove stale DB entries for missing files")
             if len(orphaned_files) > 0:
