@@ -37,5 +37,7 @@ Approved by the maintainer on 2026-12-22: delete only when the contents match ex
 - Files are compared byte by byte before one is deleted. A pair that differs, or a file that cannot be read, is listed and kept, and the duplicate issue then counts as open.
 - Two entries that name one file now lose only the extra entry. Before, the shared file was deleted.
 - The search index is reset only when something was removed.
-- Not covered: the newest entry stays even when it is in ownmail's Trash, which empties itself after 30 days, and the older copy is then deleted.
+- An entry is removed before its file, so an error leaves an extra file instead of an entry without one. A file that cannot be read or deleted is listed, and verify continues.
+- Left as found: when two entries name one missing file, one run removes only one of them, and the next run removes the other.
+- A copy outside ownmail's Trash stays before one in Trash, approved by the maintainer on 2026-12-22. Before, a newer copy in Trash stayed, and Trash empties itself after 30 days.
 <!-- SECTION:NOTES:END -->

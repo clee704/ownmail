@@ -516,9 +516,20 @@ ownmail verify --fix
 ownmail sync-check
 ```
 
-`verify --fix` also removes duplicate mail. It deletes a file only when another
-archived file holds exactly the same bytes, and lists files that differ although
-the index records the same hash for them.
+Plain `ownmail verify` changes nothing. With `--fix`:
+
+- A moved or renamed file gets its new path in the index.
+- An index entry whose file is gone is removed, and the next download of that
+  account checks the whole mailbox again.
+- Duplicates are removed. This is the only step that deletes mail files. A file is
+  deleted only when another archived file holds exactly the same bytes. A copy
+  outside Trash stays before one in Trash, and otherwise the newest stays. Labels
+  that only the deleted copy had are lost. Files that differ, although the index
+  records the same hash for them, are kept and listed. Run `ownmail rebuild`
+  afterwards to restore the search index.
+
+Everything else is only reported: files whose content changed, files that are not
+in the index, and mail that carries a trash or spam label.
 
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.

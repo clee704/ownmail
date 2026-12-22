@@ -1967,25 +1967,45 @@ class TestCmdVerifyDedup:
         assert "Removed 1 duplicate DB entries and 1 orphaned files" in output
         assert "second.eml (differs from newest.eml)" in output
 
+    @pytest.mark.parametrize("trashed,kept", [({"new"}, "old"), ({"old"}, "new"), ({"old", "new"}, "new")])
+    def test_verify_fix_keeps_the_copy_outside_trash(self, same_hash, trashed, kept):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        with sqlite3.connect(archive.db.db_path) as conn:
+            for name in trashed:
+                conn.execute("UPDATE emails SET trashed_at = '2026-01-01' WHERE provider_id = ?", (name,))
+        cmd_verify(archive, fix=True)
+        assert self._state(archive) == ({f"{kept}.eml"}, {f"{kept}.eml"})
+
     def test_verify_fix_keeps_a_file_that_two_entries_name(self, same_hash):
         archive = same_hash(only=b"Subject: a\n\n")
         archive.db.mark_downloaded(_eid("again"), "again", "only.eml", content_hash="recorded")
         cmd_verify(archive, fix=True)
         assert self._state(archive) == ({"only.eml"}, {"only.eml"})
 
-    def test_verify_fix_keeps_a_file_it_cannot_read(self, same_hash, capsys):
+    def test_verify_fix_keeps_a_file_it_cannot_read(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
-        read_bytes = Path.read_bytes
+        (temp_dir / "old.eml").chmod(0)
+        cmd_verify(archive, fix=True)
+        output = capsys.readouterr().out
+        assert self._state(archive) == ({"old.eml", "new.eml"}, {"old.eml", "new.eml"})
+        assert "✗ Cannot be read: 1" in output
+        assert "old.eml (cannot be read: Permission denied)" in output
 
-        def fail_for_old(path):
-            if path.name == "old.eml":
-                raise PermissionError(13, "Permission denied")
-            return read_bytes(path)
-
-        with patch.object(Path, "read_bytes", fail_for_old):
+    def test_verify_fix_continues_when_a_copy_cannot_be_deleted(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        with patch.object(Path, "unlink", side_effect=PermissionError(13, "Permission denied")):
             cmd_verify(archive, fix=True)
-        assert self._state(archive)[1] == {"old.eml", "new.eml"}
-        assert "old.eml (cannot be read: Permission denied)" in capsys.readouterr().out
+        output = capsys.readouterr().out
+        assert self._state(archive) == ({"new.eml"}, {"old.eml", "new.eml"})
+        assert "old.eml (cannot be deleted: Permission denied)" in output
+        assert "Verify complete" in output
+
+    def test_verify_fix_counts_only_removed_duplicates_as_fixed(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("again"), "again", "old.eml", content_hash="recorded")
+        (temp_dir / "old.eml").unlink()
+        cmd_verify(archive, fix=True)
+        assert "Fixed: 1\n" in capsys.readouterr().out
 
     def test_verify_no_duplicates_reports_clean(self, temp_dir, capsys):
         """Test verify reports clean when no duplicates exist."""

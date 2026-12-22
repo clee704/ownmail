@@ -798,7 +798,7 @@ def _index_email_for_rebuild(
 def _verify_single_file(args: tuple) -> tuple:
     """Verify a single file's hash. Returns (status, filename).
 
-    Status: 'ok', 'missing', 'corrupted', 'no_hash'
+    Status: 'ok', 'missing', 'corrupted', 'unreadable', 'no_hash'
     """
     archive_dir, filename, stored_hash = args
 
@@ -811,8 +811,11 @@ def _verify_single_file(args: tuple) -> tuple:
         return ("no_hash", filename)
 
     # Compute current hash
-    with open(filepath, "rb") as f:
-        current_hash = hashlib.sha256(f.read()).hexdigest()
+    try:
+        with open(filepath, "rb") as f:
+            current_hash = hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return ("unreadable", filename)
 
     if current_hash == stored_hash:
         return ("ok", filename)
@@ -875,7 +878,9 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     With --fix:
     - Updates DB paths for moved/renamed files
     - Removes DB rows for files that no longer exist on disk
-    - Rebuilds FTS index when out of sync
+    - Deletes duplicate files, which is the only step that deletes mail: a file
+      goes only when another archived file holds the same bytes. A copy outside
+      Trash stays before one in Trash, then the newest.
     """
     import time
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -901,6 +906,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     corrupted_count = 0
     no_hash_count = 0
     corrupted_files = []
+    unreadable_files = []
     missing_files = []
     missing_email_ids = []
     missing_hashes = {}  # content_hash -> (filename, email_id)
@@ -942,6 +948,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 elif status == "corrupted":
                     corrupted_count += 1
                     corrupted_files.append(filename)
+                elif status == "unreadable":
+                    unreadable_files.append(filename)
                 elif status == "no_hash":
                     no_hash_count += 1
 
@@ -1043,6 +1051,9 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         if corrupted_count > 0:
             issues_found += 1
             _print_file_list(corrupted_files, "✗ CORRUPTED (hash mismatch)", verbose)
+        if unreadable_files:
+            issues_found += 1
+            _print_file_list(unreadable_files, "✗ Cannot be read", verbose)
 
     # ── Phase 2: Database health ─────────────────────────────────────────
 
@@ -1109,11 +1120,13 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 removed_files = 0
                 for content_hash, _cnt in dup_rows:
                     rows = conn.execute(
-                        "SELECT rowid, filename FROM emails WHERE content_hash = ? ORDER BY rowid DESC",
+                        """SELECT rowid, filename FROM emails WHERE content_hash = ?
+                           ORDER BY trashed_at IS NOT NULL, rowid DESC""",
                         (content_hash,),
                     ).fetchall()
-                    # Keep the newest file, and delete another only when it holds the
-                    # same bytes. The recorded hash can be wrong.
+                    # Keep the newest file outside Trash, which empties itself, and
+                    # delete another only when it holds the same bytes. The recorded
+                    # hash can be wrong.
                     kept = {}
                     for rowid, filename in rows:
                         eml_path = archive.archive_dir / filename
@@ -1129,17 +1142,20 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                                 not_duplicates.append(f"{filename} (differs from {next(iter(kept.values()))})")
                             kept[content] = filename
                             continue
-                        # Delete labels
+                        # Delete the entry first, so an error leaves an extra file
+                        # instead of an entry without one.
                         conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
-                        # Delete recipients
                         conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
-                        # Delete the email row
                         conn.execute("DELETE FROM emails WHERE rowid = ?", (rowid,))
+                        conn.commit()
+                        removed_count += 1
                         # Two rows can name one file, which must stay
                         if not eml_path.samefile(archive.archive_dir / kept[content]):
-                            eml_path.unlink()
-                            removed_files += 1
-                        removed_count += 1
+                            try:
+                                eml_path.unlink()
+                                removed_files += 1
+                            except OSError as e:
+                                not_duplicates.append(f"{filename} (cannot be deleted: {e.strerror})")
                 if removed_count:
                     # Rebuild FTS since we can't delete from contentless FTS5
                     conn.execute("DROP TABLE IF EXISTS emails_fts")
@@ -1156,8 +1172,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                     print(f"    → Removed {removed_count} duplicate DB entries and {removed_files} orphaned files")
                     print("    → Run 'ownmail rebuild' to restore search index")
                 if not_duplicates:
-                    _print_file_list(not_duplicates, "? Same recorded hash but not a copy, kept", verbose)
-                else:
+                    _print_file_list(not_duplicates, "? Same recorded hash, kept", verbose)
+                elif removed_count:
                     issues_fixed += 1
         else:
             print("  ✓ No duplicate emails")
@@ -1207,7 +1223,10 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 if len(orphaned_files) > 0:
                     suggestions.append("  • 'ownmail rebuild' to index orphaned files")
                 if corrupted_count > 0:
-                    suggestions.append("  • Delete corrupted files, then 'ownmail backup' to re-download")
+                    suggestions.append(
+                        "  • Open the corrupted files. Move a damaged one out of the archive, then run "
+                        "'ownmail verify --fix' and 'ownmail download' to fetch it again"
+                    )
                 if not_duplicates:
                     suggestions.append("  • Compare the kept files that share a recorded hash")
                 if polluted:
@@ -1224,7 +1243,10 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
             if len(orphaned_files) > 0:
                 suggestions.append("  • 'ownmail rebuild' to index orphaned files")
             if corrupted_count > 0:
-                suggestions.append("  • Delete corrupted files, then 'ownmail backup' to re-download")
+                suggestions.append(
+                    "  • Open the corrupted files. Move a damaged one out of the archive, then run "
+                    "'ownmail verify --fix' and 'ownmail download' to fetch it again"
+                )
             if missing_metadata > 0 or hash_mismatches > 0:
                 suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")
             if dup_count > 0:
