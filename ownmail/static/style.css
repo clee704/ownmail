@@ -452,6 +452,7 @@ html.ownmail-dark #ownmail-email-content.ownmail-email-content-plain { backgroun
     .ownmail-toolbar { min-height: 52px; padding: var(--ownmail-space-1) var(--ownmail-space-2) var(--ownmail-space-1) 0; gap: 0; }
     .ownmail-toolbar-left, .ownmail-toolbar-right { gap: 0; }
     .ownmail-toolbar-range { margin-inline: 4px; font-size: 12px; }
+    .ownmail-toolbar-unit { display: none; }
     .ownmail-toolbar-left { flex: 1 0 auto; }
     .ownmail-toolbar-right { margin-left: auto; }
     .ownmail-email-list:not(.ownmail-selecting) { --ownmail-checkbox-column: 0px; }
