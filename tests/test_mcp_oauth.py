@@ -355,6 +355,18 @@ def test_revoke_during_an_exchange_issues_nothing(public_server, public_client, 
         asyncio.run(exchange())
 
 
+def test_overlapping_exchanges_of_one_code_issue_tokens_once(public_server, public_client, owner):
+    """A second server process on the same store can load a code before the first one uses it."""
+    client_id = register(public_client).json()["client_id"]
+    code = approved_code(public_client, owner, client_id)
+    oauth = public_server.oauth
+    client = asyncio.run(oauth.get_client(client_id))
+    loaded = [asyncio.run(oauth.load_authorization_code(client, code)) for _ in range(2)]
+    assert asyncio.run(oauth.exchange_authorization_code(client, loaded[0])).access_token
+    with pytest.raises(mcp_oauth.TokenError):
+        asyncio.run(oauth.exchange_authorization_code(client, loaded[1]))
+
+
 def test_store_holds_only_digests_of_codes_and_tokens(public_client, owner, tmp_path):
     client_id, tokens = connect(public_client, owner)
     code = approved_code(public_client, owner, client_id)
