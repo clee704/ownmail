@@ -276,6 +276,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23n | TASK-170 | low | Found by TASK-169: undeclared Cyrillic, Chinese and Japanese legacy bodies are garbled; the choice of charset is a guess |
 | 23o | TASK-158 | low | The pinned Playwright cannot install Chromium dependencies on Ubuntu 26.04; CI stays on 24.04 until it is raised |
 | 23p | TASK-171 | low | Found by TASK-153: the encoding audit ignores db_dir and checks an empty database |
+| 23q | TASK-172 | medium | Found by TASK-158: npm audit lists new advisories for the sanitizer's runtime packages; the parse5 one may be reachable from message HTML |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
