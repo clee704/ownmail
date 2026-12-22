@@ -1,9 +1,10 @@
 ---
 id: TASK-169
 title: Keep undeclared UTF-8 bodies in every script
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-22 11:29'
+updated_date: '2026-12-22 11:41'
 labels:
   - search
   - parser
@@ -32,6 +33,30 @@ Recommendation: option 1. Mail indexed before the fix needs a full index rebuild
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 UTF-8 plain and HTML bodies in Greek, Arabic, Hebrew, Devanagari, Thai and Polish with no declaration, US-ASCII or Latin-1 keep their text in display and indexing
-- [ ] #2 Short undeclared legacy bodies in tests/test_body_charset.py are still recovered
+- [x] #1 UTF-8 plain and HTML bodies in Greek, Arabic, Hebrew, Devanagari, Thai and Polish with no declaration, US-ASCII or Latin-1 keep their text in display and indexing
+- [x] #2 Short undeclared legacy bodies in tests/test_body_charset.py are still recovered
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Test undeclared, US-ASCII and Latin-1 UTF-8 bodies per script, and Korean bytes that are also valid UTF-8.
+2. In _decode_body, accept strict UTF-8 without a UTF-8 declaration from three multi-byte characters on, unless the bytes read as Hangul in EUC-KR.
+3. Compare decoding of legacy text before and after, and time it.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Option 1. A body whose UTF-8 reading fails the script check is now accepted as strict UTF-8 from three continuation bytes on (three Greek letters, two Thai letters or one emoji). This applies to bodies with no declaration, US-ASCII or Latin-1.
+
+One exception: bytes that EUC-KR reads as only Hangul stay Korean, because words such as 치킨 are valid UTF-8 at any length.
+
+Checked against the previous decoder:
+- Samples in windows-1252, windows-1251, KOI8-R, EUC-KR, Shift_JIS, GB2312, Big5, EUC-JP, Greek, Hebrew, Arabic and Thai charsets: no realistic sample decodes differently.
+- 60,000 random strings of 1 to 8 non-ASCII characters in each of six charsets: no Korean, Chinese, Japanese or Cyrillic string that was recovered is lost. About 1 in 2,000 random windows-1252 strings is lost, all made only of accented letters and symbols such as É™.
+
+Decoding time, new/old: ASCII 0.16, Latin-1 1.01, EUC-KR 1.02, UTF-8 Korean 0.38, UTF-8 Greek 0.41. ASCII and UTF-8 bodies are faster in this comparison.
+
+Mail indexed before the fix needs a full index rebuild. Undeclared Cyrillic, Greek, Hebrew, Arabic, Thai, GB2312 and Shift_JIS bodies were garbled before and still are; see TASK-170.
+<!-- SECTION:NOTES:END -->

@@ -56,6 +56,9 @@ BLOCK_TAG_RE = re.compile(
 )
 CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
+NOT_UTF8_CONTINUATION_BYTES = bytes(b for b in range(256) if not 0x80 <= b <= 0xBF)
+ASCII_AND_HANGUL_RE = re.compile(r"[\x00-\x7f가-힣]*")
+
 # Charset mapping for known aliases (used in charset detection)
 CHARSET_MAP = {
     "ks_c_5601-1987": "cp949",
@@ -280,6 +283,24 @@ def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str
     return None
 
 
+def _try_undeclared_utf8(payload: bytes) -> str | None:
+    """Decode a body as UTF-8 when nothing reliable declares it.
+
+    A few legacy bytes can also be valid UTF-8 by coincidence, so text that
+    _validate_decoded_text rejects needs three continuation bytes. Some Korean
+    words, such as 치킨 in EUC-KR, are valid UTF-8 at any length.
+    """
+    text = _try_decode(payload, "utf-8")
+    if text is not None:
+        return text
+    if len(payload.translate(None, NOT_UTF8_CONTINUATION_BYTES)) < 3:
+        return None
+    text = _try_decode(payload, "utf-8", declared=True)
+    if text is None or ASCII_AND_HANGUL_RE.fullmatch(payload.decode("euc-kr", errors="replace")):
+        return None
+    return text
+
+
 def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = False) -> str:
     """Select the same body charset for display and indexing.
 
@@ -298,7 +319,7 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
         charset = CHARSET_ALIASES.get(declaration.lower(), declaration)
         try:
             if codecs.lookup(charset).name == "iso8859-1":
-                result = _try_decode(payload, "utf-8")
+                result = _try_undeclared_utf8(payload)
                 if result is not None:
                     return result
         except LookupError:
@@ -307,7 +328,10 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
         if result is not None:
             return result
 
-    encodings = ["utf-8"]
+    result = _try_undeclared_utf8(payload)
+    if result is not None:
+        return result
+    encodings = []
     # Recover short EUC-KR bodies without letting codecs such as CP949 or
     # GBK consume a Western accent and the ASCII letter after it. Retain the
     # broader CJK fallback's threshold, counting beyond long ASCII preambles.

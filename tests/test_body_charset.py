@@ -45,7 +45,7 @@ LEGACY_CASES = [
     pytest.param("Ã©", "cp1252", "windows-1252", id="ambiguous-windows1252"),
 ]
 
-DECLARED_UTF8_TEXTS = [
+UTF8_TEXTS = [
     pytest.param("Το τιμολόγιο επισυνάπτεται", id="greek"),
     pytest.param("الفاتورة مرفقة", id="arabic"),
     pytest.param("החשבונית מצורפת", id="hebrew"),
@@ -54,6 +54,8 @@ DECLARED_UTF8_TEXTS = [
     pytest.param("Zażółć gęślą jaźń", id="polish"),
     pytest.param("Հաշիվը կցված է", id="armenian"),
     pytest.param("ინვოისი თან ერთვის", id="georgian"),
+    pytest.param("Ναι", id="short-greek"),
+    pytest.param("👍", id="one-emoji"),
     pytest.param("Το τιμολόγιο\x01 επισυνάπτεται", id="stray-control-character"),
 ]
 
@@ -100,7 +102,7 @@ def test_correct_legacy_declarations_are_preserved(text, encoding, declared, con
     assert EmailParser.parse_file(content=raw)["body"] == text
 
 
-@pytest.mark.parametrize("text", DECLARED_UTF8_TEXTS)
+@pytest.mark.parametrize("text", UTF8_TEXTS)
 @pytest.mark.parametrize("content_type", ["text/plain", "text/html"])
 def test_declared_utf8_keeps_every_script(text, content_type):
     raw, body = body_message(text, "utf-8", "utf-8", content_type)
@@ -109,6 +111,33 @@ def test_declared_utf8_keeps_every_script(text, content_type):
 
     assert decoder(part.get_payload(decode=True), "utf-8") == body
     assert EmailParser.parse_file(content=raw)["body"] == text
+
+
+@pytest.mark.parametrize("text", UTF8_TEXTS)
+@pytest.mark.parametrize("declared", [None, "us-ascii", "iso-8859-1"])
+@pytest.mark.parametrize("content_type", ["text/plain", "text/html"])
+def test_utf8_without_a_utf8_declaration_keeps_every_script(text, declared, content_type):
+    raw, body = body_message(text, "utf-8", declared, content_type)
+    part = email.message_from_bytes(raw, policy=default)
+    decoder = _decode_html_body if content_type == "text/html" else _decode_text_body
+
+    assert decoder(part.get_payload(decode=True), declared) == body
+    assert EmailParser.parse_file(content=raw)["body"] == text
+
+
+@pytest.mark.parametrize("text", ["치킨", "크크크", "커튼 치킨 크크크크"])
+def test_undeclared_korean_that_is_also_valid_utf8_stays_korean(text):
+    payload = text.encode("euc-kr")
+    payload.decode("utf-8")  # The bytes are ambiguous.
+
+    assert _decode_text_body(payload, None) == text
+
+
+def test_two_continuation_bytes_do_not_outweigh_a_latin1_declaration():
+    payload = "Î±Î²".encode("iso-8859-1")
+    payload.decode("utf-8")  # The bytes are ambiguous.
+
+    assert _decode_text_body(payload, "iso-8859-1") == "Î±Î²"
 
 
 def test_utf8_declared_by_html_meta_keeps_every_script():
