@@ -1,9 +1,10 @@
 ---
 id: TASK-166
 title: Fold accents and Unicode forms the search index keeps distinct
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22 11:19'
+updated_date: '2026-12-22 17:22'
 labels:
   - search
 dependencies: []

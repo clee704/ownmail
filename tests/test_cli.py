@@ -84,6 +84,8 @@ class TestCmdSearch:
 
         archive = MagicMock(spec=EmailArchive)
         archive.search.return_value = [("message", "message.eml", "Subject", "sender@example.test", "", "Body", 0)]
+        archive.db = MagicMock()
+        archive.db.has_outdated_index.return_value = False
         archive.active_infos.return_value = {
             "message": {"archived": archived, "complete": complete, "checked_at": checked_at}
         }

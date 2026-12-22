@@ -21,7 +21,13 @@ from pathlib import Path
 
 from ownmail import reconcile, roles, sidecar
 from ownmail.archive import EmailArchive
-from ownmail.database import ArchiveDatabase, interruptible_batch, set_db_labels
+from ownmail.database import (
+    ArchiveDatabase,
+    insert_search_text,
+    interruptible_batch,
+    reset_search_index,
+    set_db_labels,
+)
 from ownmail.parser import EmailParser
 from ownmail.threads import set_thread_inputs
 
@@ -117,6 +123,10 @@ def _rebuild_index(
             print("✗ Failed to index")
         return
 
+    if not pattern and not force and archive.db.has_outdated_index():
+        print("An older version of ownmail wrote the search index, so all mail is indexed again.")
+        force = True
+
     # Build the pattern for matching
     like_pattern = None
     if pattern:
@@ -177,20 +187,10 @@ def _rebuild_index(
     if force and not pattern and not file_path:
         print("Rebuilding FTS index...", end="", flush=True)
         with closing(sqlite3.connect(db_path)) as conn, conn:
-            conn.execute("DROP TABLE IF EXISTS emails_fts")
-            conn.execute("""
-                CREATE VIRTUAL TABLE emails_fts USING fts5(
-                    subject,
-                    sender,
-                    recipients,
-                    body,
-                    attachments,
-                    content='',
-                    tokenize='porter unicode61'
-                )
-            """)
-            # Also clear indexed_hash so all emails get reindexed
+            # Clear indexed_hash so all emails get reindexed. This update opens the
+            # transaction that also holds the reset, so neither lands alone.
             conn.execute("UPDATE emails SET indexed_hash = NULL, subject = NULL")
+            reset_search_index(conn)
             conn.commit()
         print(" done")
 
@@ -760,12 +760,8 @@ def _index_email_for_rebuild(
         if row:
             rowid = row[0]
 
-            conn.execute(
-                """
-                INSERT INTO emails_fts (rowid, subject, sender, recipients, body, attachments)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (rowid, parsed["subject"], parsed["sender"], recipients, parsed["body"], attachments),
+            insert_search_text(
+                conn, rowid, parsed["subject"], parsed["sender"], recipients, parsed["body"], attachments
             )
 
             # Populate email_recipients normalized table
@@ -1048,6 +1044,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     print("\n2. Checking database...\n")
 
+    outdated_index = archive.db.has_outdated_index()
+
     with closing(sqlite3.connect(db_path)) as conn, conn:
         # Missing metadata
         missing_metadata = conn.execute("SELECT COUNT(*) FROM emails WHERE subject IS NULL").fetchone()[0]
@@ -1071,6 +1069,12 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
             print(f"  ✗ {hash_mismatches} emails with stale index")
         else:
             print("  ✓ All indexed emails up to date")
+
+        if outdated_index:
+            issues_found += 1
+            print("  ✗ Search index written by an older version of ownmail; some searches miss mail")
+        else:
+            print("  ✓ Search index has the current form")
 
         # Missing hashes
         null_content_hash = conn.execute("SELECT COUNT(*) FROM emails WHERE content_hash IS NULL").fetchone()[0]
@@ -1127,13 +1131,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                             removed_files += 1
                         removed_count += 1
                 # Rebuild FTS since we can't delete from contentless FTS5
-                conn.execute("DROP TABLE IF EXISTS emails_fts")
-                conn.execute("""
-                    CREATE VIRTUAL TABLE emails_fts USING fts5(
-                        subject, sender, recipients, body, attachments,
-                        content='', tokenize='porter unicode61'
-                    )
-                """)
+                reset_search_index(conn)
                 # Clear indexed_hash so 'rebuild' will re-parse .eml files
                 # and restore full body text in FTS
                 conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
@@ -1184,7 +1182,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 suggestions = []
                 if moved_files:
                     suggestions.append("  • 'ownmail verify --fix' to update paths for moved files")
-                if missing_metadata > 0 or hash_mismatches > 0:
+                if missing_metadata > 0 or hash_mismatches > 0 or outdated_index:
                     suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")
                 if len(orphaned_files) > 0:
                     suggestions.append("  • 'ownmail rebuild' to index orphaned files")
@@ -1207,7 +1205,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 suggestions.append("  • 'ownmail rebuild' to index orphaned files")
             if corrupted_count > 0:
                 suggestions.append("  • Delete corrupted files, then 'ownmail backup' to re-download")
-            if missing_metadata > 0 or hash_mismatches > 0:
+            if missing_metadata > 0 or hash_mismatches > 0 or outdated_index:
                 suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")
             if dup_count > 0:
                 suggestions.append("  • 'ownmail verify --fix' to remove duplicate emails")

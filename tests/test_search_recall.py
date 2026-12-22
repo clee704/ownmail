@@ -3,8 +3,7 @@
 Every message is invented. It goes through import_email, so it is parsed and
 indexed as real mail is, and every query goes through EmailArchive.search.
 
-- RECALL lists searches that must find their message. A known miss is a strict
-  xfail naming the backlog task that will fix it.
+- RECALL lists searches that must find their message.
 - DIFFERENCES lists searches where ownmail deliberately finds less.
 
 Each case names the documented behavior it models, or says that none is
@@ -90,12 +89,31 @@ MESSAGES = {
     "fixture-korean": (FIXTURES_DIR / "korean_encoded.eml").read_bytes(),
     "words": message("words", body="Your invitation to the meeting at the university is enclosed with one invoice."),
     "accents": message("accents", body="Zürich, Tiếng Việt, Łódź, Straße, smørrebrød"),
+    "unaccented": message("unaccented", body="tieng viet, lodz, strasse, smorrebrod, ελλαδα, все еще"),
+    "decomposed": message("decomposed", body=unicodedata.normalize("NFD", "tiếng 보고서 データ")),
     "greek-subject": message("greek-subject", subject="Ελλάδα"),
-    "fullwidth": message("fullwidth", subject="ＡＢＣ７８９"),
+    "fullwidth": message("fullwidth", subject="ＡＢＣ７８９ ﾃﾞｰﾀ"),
+    "halfwidth": message("halfwidth", subject="XYZ456 データ"),
+    "signs": message("signs", body="Acme™ widgets, 2½ inches, 40㎡, 株式会社Ａ㈱"),
     "japanese": message("japanese", subject="会議資料の送付", body="東京都で契約書を確認します。"),
     "chinese": message("chinese", body="我们明天开会讨论合同。"),
     "korean": message("korean", body="안녕하세요 회의록을 보냅니다"),
     "thai-subject": message("thai-subject", subject="พรุ่งนี้ประชุมที่กรุงเทพ"),
+    "khmer": message("khmer", body="សូមអញ្ជើញមកប្រជុំនៅភ្នំពេញ"),
+    "asian-name": with_attachment("asian-name", "2024年契約書と見積書.pdf"),
+    "korean-name": with_attachment("korean-name", "회의록을첨부.hwp"),
+    "thai-name": with_attachment("thai-name", "รายงานประชุม.pdf"),
+    "asian-subject": message("asian-subject", subject="关于会议纪要的通知"),
+    "korean-subject": message("korean-subject", subject="회의록을 보냅니다"),
+    "thai-body": message("thai-body", body="กรุณาส่งใบเสร็จให้ฉันด้วย"),
+    "forms": message(
+        "forms",
+        subject="Booking confirmation",
+        sender='"Billing University" <notices@example.com>',
+        headers="Cc: Marketing Division <group@example.com>\n",
+        body="Payment received. Keyboard analysis: two replies, delayed.",
+    ),
+    "form-name": with_attachment("form-name", "Meeting invitation.pdf"),
     "greek-body": message("greek-body", body="Το τιμολόγιο επισυνάπτεται"),
     "arabic-body": message("arabic-body", body="الفاتورة مرفقة"),
     "people": message(
@@ -155,40 +173,75 @@ def search(tmp_path_factory):
 # --- Searches ---------------------------------------------------------------
 
 
-def case(query, key, behavior, *, task=None):
+def case(query, key, behavior):
     """One search, the message it concerns, and the behavior it models."""
-    marks = pytest.mark.xfail(strict=True, raises=AssertionError, reason=task) if task else ()
-    return pytest.param(query, key, behavior, marks=marks, id=f"{key}: {query}")
+    return pytest.param(query, key, behavior, id=f"{key}: {query}")
 
 
 RECALL = [
     # Word prefixes and word forms
     case("invit*", "words", WILDCARD),
     case("invoices", "words", EXACT_WORD),
-    case("invitati*", "words", WILDCARD, task="TASK-167"),
-    case("meetin*", "words", WILDCARD, task="TASK-167"),
+    case("invitati*", "words", WILDCARD),
+    case("meetin*", "words", WILDCARD),
+    case("subject:confirmatio*", "forms", WILDCARD),
+    case("from:universi*", "forms", WILDCARD),
+    case("to:marketin*", "forms", WILDCARD),
+    case("attachment:invitati*", "form-name", WILDCARD),
+    case("pay*", "forms", WILDCARD),
+    case("key*", "forms", WILDCARD),
+    case("analys*", "forms", WILDCARD),
+    case("reply*", "forms", EXACT_WORD),
+    case("received pay* subject:confirm*", "forms", WILDCARD),
+    case("-film pay* (received OR sent)", "forms", GROUPING),
     # Case, accents and Unicode forms
     case("INVITATION", "words", PUNCTUATION),
     case("cafe", "fixture-qp", FOLDING),
     case("INVOICÉ", "words", FOLDING),
     case("zurich", "accents", FOLDING),
     case("tiếng", "accents", FOLDING),
-    case("tieng", "accents", FOLDING, task="TASK-166"),
-    case("lodz", "accents", FOLDING, task="TASK-166"),
-    case("strasse", "accents", FOLDING, task="TASK-166"),
-    case("smorrebrod", "accents", FOLDING, task="TASK-166"),
-    case("ελλαδα", "greek-subject", FOLDING, task="TASK-166"),
-    case("abc789", "fullwidth", FOLDING, task="TASK-166"),
-    case("attachment:보고서", "decomposed-name", FOLDING, task="TASK-166"),
+    case("tieng", "accents", FOLDING),
+    case("lodz", "accents", FOLDING),
+    case("tiếng", "unaccented", FOLDING),
+    case("Łódź", "unaccented", FOLDING),
+    case("Straße", "unaccented", FOLDING),
+    case("smørrebrød", "unaccented", FOLDING),
+    case("Ελλάδα", "unaccented", FOLDING),
+    case("ещё", "unaccented", FOLDING),
+    case("strasse", "accents", FOLDING),
+    case("smorrebrod", "accents", FOLDING),
+    case("ελλαδα", "greek-subject", FOLDING),
+    case("abc789", "fullwidth", FOLDING),
+    case("データ", "fullwidth", FOLDING),
+    case("ＸＹＺ４５６", "halfwidth", FOLDING),
+    case("ﾃﾞｰﾀ", "halfwidth", FOLDING),
+    case("tiếng", "decomposed", FOLDING),
+    case("보고서", "decomposed", FOLDING),
+    case("データ", "decomposed", FOLDING),
+    case(unicodedata.normalize("NFD", "보냅니다"), "korean", FOLDING),
+    case("acme", "signs", FOLDING),
+    case("Acme™", "signs", FOLDING),
+    case('"2 1/2"', "signs", FOLDING),
+    case("40", "signs", FOLDING),
+    case("attachment:보고서", "decomposed-name", FOLDING),
     # Unspaced scripts, and scripts beyond Latin
     case("会議資料の送付", "japanese", NON_ENGLISH),
     case("東京*", "japanese", NON_ENGLISH),
     case("보냅니다", "korean", NON_ENGLISH),
-    case("資料", "japanese", NON_ENGLISH, task="TASK-165"),
-    case("契約書", "japanese", NON_ENGLISH, task="TASK-165"),
-    case("合同", "chinese", NON_ENGLISH, task="TASK-165"),
-    case("회의록", "korean", NON_ENGLISH, task="TASK-165"),
-    case("ประชุม", "thai-subject", NON_ENGLISH, task="TASK-165"),
+    case("資料", "japanese", NON_ENGLISH),
+    case("契約書", "japanese", NON_ENGLISH),
+    case("合同", "chinese", NON_ENGLISH),
+    case("회의록", "korean", NON_ENGLISH),
+    case("ประชุม", "thai-subject", NON_ENGLISH),
+    case("会议", "asian-subject", NON_ENGLISH),
+    case("subject:회의록", "korean-subject", NON_ENGLISH),
+    case("ใบเสร็จ", "thai-body", NON_ENGLISH),
+    case("ប្រជុំ", "khmer", NON_ENGLISH),
+    case("attachment:契約書", "asian-name", NON_ENGLISH),
+    case("attachment:見積*", "asian-name", NON_ENGLISH),
+    case("attachment:회의록", "korean-name", NON_ENGLISH),
+    case("attachment:ประชุม", "thai-name", NON_ENGLISH),
+    case('"회의록을 보냅니다"', "korean", NON_ENGLISH),
     case("τιμολόγιο", "greek-body", NON_ENGLISH),
     case("الفاتورة", "arabic-body", NON_ENGLISH),
     # Sender and recipient names and partial addresses

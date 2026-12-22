@@ -37,6 +37,7 @@ from datetime import datetime, timezone
 from enum import Enum, auto
 
 from ownmail import roles
+from ownmail.search_text import search_text
 
 
 class TokenType(Enum):
@@ -92,6 +93,9 @@ class ParsedQuery:
 FTS5_BAREWORD = re.compile(r"[A-Za-z0-9_\u0080-\U0010ffff]+")
 
 FTS5_OPERATORS = frozenset({"AND", "OR", "NOT"})
+
+# A prefix whose y the stemmer changes to i, in a word with another vowel before it
+STEMMED_Y = re.compile(r"[aeiou][a-z0-9]*y(?:s|ed|ing)?\Z")
 
 # A complete address is looked up exactly; anything less goes to full-text search
 FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
@@ -376,18 +380,26 @@ def _validate_tokens(tokens: list[Token]) -> str | None:
 
 
 def _escape_fts5_value(value: str) -> str:
-    """Escape a value for safe inclusion in FTS5 query.
+    """Return the FTS5 text that searches for a value in the form the index holds.
 
-    Wraps in quotes unless FTS5 can read it as a bareword.
-    Escapes internal quotes by doubling them.
+    Quotes it unless FTS5 can read it as a bareword, doubling internal quotes.
     Preserves trailing * for prefix matching.
     """
-    suffix = "*" if value.endswith("*") else ""
-    value = value.removesuffix("*")
-    if not FTS5_BAREWORD.fullmatch(value) or value in FTS5_OPERATORS:
-        escaped = value.replace('"', '""')
-        value = f'"{escaped}"'
-    return value + suffix
+    text = search_text(value.removesuffix("*"))
+    if not value.endswith("*"):
+        return _quote_fts5(text)
+    prefix = _quote_fts5(text) + "*"
+    if STEMMED_Y.search(text):
+        # The stemmer reads pay* as pai*, which misses payment. It drops a
+        # final e, so paye* finds words that start with pay.
+        return f"({prefix} OR {_quote_fts5(text + 'e')}*)"
+    return prefix
+
+
+def _quote_fts5(text: str) -> str:
+    if FTS5_BAREWORD.fullmatch(text) and text not in FTS5_OPERATORS:
+        return text
+    return '"' + text.replace('"', '""') + '"'
 
 
 def _normalize_date(date_str: str) -> str | None:
@@ -453,9 +465,11 @@ class _Alternative:
         """Add a term given its FTS5 text and the value the user typed."""
         if negated:
             self.exclusions.append(fts)
+        elif fts.endswith(")"):
+            self.groups.append(fts)
         else:
             self.terms.append(fts)
-            self.searchable |= any(char.isalnum() for char in value)
+            self.searchable |= any(char.isalnum() for char in search_text(value))
 
     def render(self) -> tuple[str, bool]:
         """Return FTS5 text, and whether the alternative matches all messages except that text's."""
@@ -543,9 +557,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
             current.add_term(_escape_fts5_value(token.value), token.value, token.negated)
 
         elif token.type == TokenType.PHRASE:
-            # Phrases are already quoted, just escape internal quotes
-            escaped = token.value.replace('"', '""')
-            current.add_term(f'"{escaped}"', token.value, token.negated)
+            current.add_term(_quote_fts5(search_text(token.value)), token.value, token.negated)
 
         elif token.type == TokenType.NEGATION:
             current.add_term(_escape_fts5_value(token.value), token.value, True)
@@ -583,7 +595,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                     params.append(value.lower())
                 else:
                     # Keep quoted display names literal, including punctuation and *.
-                    escaped = '"' + value.replace('"', '""') + '"' if token.quoted else _escape_fts5_value(value)
+                    escaped = _quote_fts5(search_text(value)) if token.quoted else _escape_fts5_value(value)
                     current.add_term(f"sender:{escaped}", value, negated)
                     is_text = True
 

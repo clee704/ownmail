@@ -1,10 +1,10 @@
 ---
 id: TASK-167
 title: Make prefix searches match stemmed words
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22 11:19'
-updated_date: '2026-12-22 11:51'
+updated_date: '2026-12-22 17:22'
 labels:
   - search
 dependencies:

@@ -1,9 +1,10 @@
 ---
 id: TASK-165
 title: 'Find words inside Chinese, Japanese, Korean and Thai text'
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22 11:19'
+updated_date: '2026-12-22 17:22'
 labels:
   - search
 dependencies: []

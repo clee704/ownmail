@@ -784,6 +784,14 @@ def cmd_export(archive: EmailArchive, output: Path, query: str = "", export_form
     return not skipped
 
 
+def _print_outdated_index_notice(archive: EmailArchive) -> None:
+    if archive.db.has_outdated_index():
+        print(
+            "Note: an older version of ownmail wrote the search index, so some searches miss mail. "
+            "Run 'ownmail rebuild' to index all mail again.\n"
+        )
+
+
 def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
     """Search cached Active and archived messages."""
     print(f"\nSearching for: {query}\n")
@@ -794,6 +802,7 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
     if parsed.has_error():
         print(f"Invalid search: {parsed.error}")
         return
+    _print_outdated_index_notice(archive)
 
     results = archive.search(query, limit=limit)
 
@@ -1564,6 +1573,7 @@ Examples:
                 display_timezone = web_config.get("timezone")
                 allowed_hosts = args.allowed_host or web_config.get("allowed_hosts")
                 allowed_origins = args.allowed_origin or web_config.get("allowed_origins")
+                _print_outdated_index_notice(archive)
                 run_server(
                     serve_archive,
                     args.host,
