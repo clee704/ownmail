@@ -12,6 +12,7 @@ from pathlib import Path
 
 from lxml import html as lxml_html
 
+from ownmail.legacy_charset import detect_undeclared_legacy
 from ownmail.threads import derive_thread_inputs
 
 # Regex to extract charset from HTML meta tag
@@ -307,7 +308,8 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
     Declarations win when they decode cleanly, except Latin-1: prefer UTF-8
     when the entire payload is readable, strict UTF-8. Otherwise retain Latin-1. Bytes
     valid in both encodings are inherently ambiguous; this rule favors UTF-8.
-    Other declared legacy encodings retain their precedence.
+    Other declared legacy encodings retain their precedence. Undeclared legacy
+    text is Korean or Western unless its characters show another charset.
     """
     declarations = [header_charset] if header_charset else []
     if is_html:
@@ -331,6 +333,12 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
     result = _try_undeclared_utf8(payload)
     if result is not None:
         return result
+    charset = detect_undeclared_legacy(payload)
+    if charset is not None:
+        try:
+            return payload.decode(charset)
+        except UnicodeDecodeError:
+            pass
     encodings = []
     # Recover short EUC-KR bodies without letting codecs such as CP949 or
     # GBK consume a Western accent and the ASCII letter after it. Retain the
