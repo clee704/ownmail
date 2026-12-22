@@ -47,6 +47,7 @@ NUMERIC_DATE_RE = re.compile(r"(\d{1,2})\s+(\d{1,2})\s+(\d{2,4})\s+(\d{1,2}):(\d
 STYLE_TAG_RE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
 SCRIPT_TAG_RE = re.compile(r"<script[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
+CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # Charset mapping for known aliases (used in charset detection)
 CHARSET_MAP = {
@@ -247,13 +248,19 @@ def _validate_decoded_text(text: str, min_readable_ratio: float = 0.7) -> bool:
     return (readable / total) >= min_readable_ratio
 
 
-def _try_decode(payload: bytes, encoding: str) -> str | None:
+def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str | None:
     """Try to decode payload with given encoding and validate result.
 
     Returns decoded text if successful and valid, None otherwise.
     """
     try:
         decoded = payload.decode(encoding)
+        if declared and codecs.lookup(encoding).name == "utf-8":
+            # Text in another charset rarely decodes as strict UTF-8, so a
+            # declaration that does is right in any script. Only control
+            # characters still count as unreadable.
+            sample = decoded[:1000]
+            return decoded if len(CONTROL_CHARACTER_RE.findall(sample)) <= 0.3 * len(sample) else None
         # Strict UTF-8 proves U+FFFD came from the source bytes. Count it as
         # readable while still rejecting surrounding control-character garbage.
         validation_text = decoded
@@ -289,7 +296,7 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
                     return result
         except LookupError:
             continue
-        result = _try_decode(payload, charset)
+        result = _try_decode(payload, charset, declared=True)
         if result is not None:
             return result
 

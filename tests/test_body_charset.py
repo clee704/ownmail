@@ -45,6 +45,25 @@ LEGACY_CASES = [
     pytest.param("Ã©", "cp1252", "windows-1252", id="ambiguous-windows1252"),
 ]
 
+DECLARED_UTF8_TEXTS = [
+    pytest.param("Το τιμολόγιο επισυνάπτεται", id="greek"),
+    pytest.param("الفاتورة مرفقة", id="arabic"),
+    pytest.param("החשבונית מצורפת", id="hebrew"),
+    pytest.param("चालान संलग्न है", id="devanagari"),
+    pytest.param("แนบใบแจ้งหนี้แล้ว", id="thai"),
+    pytest.param("Zażółć gęślą jaźń", id="polish"),
+    pytest.param("Հաշիվը կցված է", id="armenian"),
+    pytest.param("ინვოისი თან ერთვის", id="georgian"),
+    pytest.param("Το τιμολόγιο\x01 επισυνάπτεται", id="stray-control-character"),
+]
+
+# Legacy bytes that a sender labeled as UTF-8.
+MISLABELED_AS_UTF8 = [
+    pytest.param("Café déjà vu", "iso-8859-1", id="latin1"),
+    pytest.param("한글", "euc-kr", id="short-korean"),
+    pytest.param("똠방각하의 메시지를 확인하세요", "cp949", id="long-cp949"),
+]
+
 
 def body_message(text, encoding, declared, content_type, prefix=""):
     body = text
@@ -79,6 +98,42 @@ def test_correct_legacy_declarations_are_preserved(text, encoding, declared, con
     assert decoder(part.get_payload(decode=True), declared) == body
     assert EmailParser._safe_get_content(part) == body
     assert EmailParser.parse_file(content=raw)["body"] == text
+
+
+@pytest.mark.parametrize("text", DECLARED_UTF8_TEXTS)
+@pytest.mark.parametrize("content_type", ["text/plain", "text/html"])
+def test_declared_utf8_keeps_every_script(text, content_type):
+    raw, body = body_message(text, "utf-8", "utf-8", content_type)
+    part = email.message_from_bytes(raw, policy=default)
+    decoder = _decode_html_body if content_type == "text/html" else _decode_text_body
+
+    assert decoder(part.get_payload(decode=True), "utf-8") == body
+    assert EmailParser.parse_file(content=raw)["body"] == text
+
+
+def test_utf8_declared_by_html_meta_keeps_every_script():
+    body = '<meta charset="utf-8"><p>Το τιμολόγιο επισυνάπτεται με το μήνυμα</p>'
+    raw = b"Content-Type: text/html\r\n\r\n" + body.encode()
+
+    assert _decode_html_body(body.encode(), None) == body
+    assert EmailParser.parse_file(content=raw)["body"] == "Το τιμολόγιο επισυνάπτεται με το μήνυμα"
+
+
+@pytest.mark.parametrize("text,encoding", MISLABELED_AS_UTF8)
+@pytest.mark.parametrize("content_type", ["text/plain", "text/html"])
+def test_legacy_text_declared_utf8_is_recovered(text, encoding, content_type):
+    raw, body = body_message(text, encoding, "utf-8", content_type)
+    part = email.message_from_bytes(raw, policy=default)
+    decoder = _decode_html_body if content_type == "text/html" else _decode_text_body
+
+    assert decoder(part.get_payload(decode=True), "utf-8") == body
+    assert EmailParser.parse_file(content=raw)["body"] == text
+
+
+def test_declared_utf8_still_rejects_control_garbage():
+    payload = ("Τιμή" + "\x01" * 20).encode()
+
+    assert _try_decode(payload, "utf-8", declared=True) is None
 
 
 @pytest.mark.parametrize("encoding", ["cp1251", "utf-8"])

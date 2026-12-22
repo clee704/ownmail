@@ -187,8 +187,8 @@ RECALL = [
     case("合同", "chinese", NON_ENGLISH, task="TASK-165"),
     case("회의록", "korean", NON_ENGLISH, task="TASK-165"),
     case("ประชุม", "thai-subject", NON_ENGLISH, task="TASK-165"),
-    case("τιμολόγιο", "greek-body", NON_ENGLISH, task="TASK-162"),
-    case("الفاتورة", "arabic-body", NON_ENGLISH, task="TASK-162"),
+    case("τιμολόγιο", "greek-body", NON_ENGLISH),
+    case("الفاتورة", "arabic-body", NON_ENGLISH),
     # Sender and recipient names and partial addresses
     case("from:rivera", "people", SENDER),
     case('from:"Rivera, Ana"', "people", SENDER),
