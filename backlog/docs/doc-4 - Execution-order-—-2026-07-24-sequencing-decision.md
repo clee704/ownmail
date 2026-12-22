@@ -264,10 +264,10 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23b | TASK-162 | high | Found by TASK-161: declared UTF-8 bodies in Greek, Arabic, Thai and other scripts are garbled in display and search |
 | 23c | TASK-163 | high | Found by TASK-161: HTML mail without whitespace between elements is indexed as one long word |
 | 23d | TASK-164 | medium | Found by TASK-161: the HTML part is not searchable when a plain-text stub exists; depends on TASK-163 |
-| 23e | TASK-165 | high | Found by TASK-161: words inside Chinese, Japanese, Korean and Thai text are not found; needs approval because it changes index contents |
-| 23f | TASK-166 | medium | Found by TASK-161: some accents and Unicode forms do not match; same index change and approval as TASK-165 |
+| 23e | TASK-165 | high | Found by TASK-161: words inside Chinese, Japanese, Korean and Thai text are not found |
+| 23f | TASK-166 | medium | Found by TASK-161: some accents and Unicode forms do not match; same index change as TASK-165 |
 | 23g | TASK-168 | medium | Found by TASK-161: groups beside other terms and leading exclusions return nothing |
-| 23h | TASK-167 | medium | Found by TASK-161: prefixes that end inside a stemmed suffix miss; waits for approval because the recommended fix changes index contents, best decided with TASK-165 and TASK-166 |
+| 23h | TASK-167 | medium | Found by TASK-161: prefixes that end inside a stemmed suffix miss; same index change as TASK-165 |
 | 23i | TASK-169 | medium | Found by TASK-162: UTF-8 bodies in the same scripts are garbled when they declare no charset, US-ASCII or Latin-1 |
 | 23j | TASK-152 | medium | Found in TASK-151: a failed setup or final commit leaves batch SQLite handles open and Ctrl-C handlers replaced |
 | 23k | TASK-157 | low | Resume messages and docs name a rebuild --only option that the CLI rejects |
