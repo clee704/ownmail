@@ -48,8 +48,9 @@ recovery, including short Korean text and text after long HTML preambles.
 
 Requires **Python 3.10+**, **Git**, and [pipx](https://pipx.pypa.io/stable/).
 For the web interface, also install a supported
-[Node.js LTS release](https://nodejs.org/en/download) with npm. Connecting a mail
-provider requires a working system keychain.
+[Node.js LTS release](https://nodejs.org/en/download) with npm: **22.22.2** or later
+in the 22 line, **24.15** or later in the 24 line, or **26** or later. Connecting a
+mail provider requires a working system keychain.
 
 ```bash
 pipx install "git+https://github.com/clee704/ownmail.git@master"

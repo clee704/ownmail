@@ -65,9 +65,10 @@ _RELEASE_VERSION = re.compile(
 # The step that installs the dependencies; ownmail serve only checks them.
 SETUP_COMMAND = "ownmail setup --web"
 
-_NODE_MISSING = (
-    f"Node.js was not found.\nInstall a Node.js LTS release with npm from https://nodejs.org, then run {SETUP_COMMAND}."
-)
+_INSTALL_NODE = f"Install a Node.js LTS release with npm from https://nodejs.org, then run {SETUP_COMMAND}."
+_NODE_MISSING = f"Node.js was not found.\n{_INSTALL_NODE}"
+# worker.js checks the same versions; README.md and docs/setup.md state them.
+_NODE_VERSIONS = "Node.js 22.22.2 or later in the 22 line, 24.15 or later in the 24 line, or 26 or later"
 
 # Node may print a source location and excerpt before the actual error summary.
 _STARTUP_ERROR = re.compile(r"^[A-Za-z]*Error(?: \[[A-Z0-9_]+\])?:")
@@ -414,6 +415,7 @@ class HtmlSanitizer:
 
             # Wait for ready signal
             ready_line = _readline(process, self._timeout)
+            unsupported_node = None
             if ready_line:
                 try:
                     msg = json.loads(ready_line)
@@ -424,6 +426,7 @@ class HtmlSanitizer:
                             print("[verbose] HTML sanitizer sidecar ready (DOMPurify + jsdom)", flush=True)
                         logger.info("HTML sanitizer started (DOMPurify sidecar)")
                         return
+                    unsupported_node = msg.get("unsupportedNode")
                 except json.JSONDecodeError:
                     pass
 
@@ -443,7 +446,12 @@ class HtmlSanitizer:
                 f"If it is, delete {os.path.join(_SANITIZER_DIR, 'node_modules')} and run {SETUP_COMMAND} "
                 "to reinstall the sanitizer dependencies."
             )
-            if diagnostic:
+            if unsupported_node:
+                self._error = (
+                    f"Node.js {unsupported_node} cannot run the HTML sanitizer, which needs {_NODE_VERSIONS}.\n"
+                    f"{_INSTALL_NODE}"
+                )
+            elif diagnostic:
                 self._error = diagnostic[0] + "\n" + self._error
 
         except Empty:

@@ -13,6 +13,15 @@
  *   Response: {"id": 1, "html": "<div>...</div>", "error": null}
  */
 
+// Keep to the releases jsdom supports; others can fail on load or later. The
+// parent process turns this reply into advice for the user.
+const [major, minor, patch] = process.versions.node.split(".").map(Number);
+if (!(major >= 26 || (major === 24 && minor >= 15) || (major === 22 && (minor > 22 || (minor === 22 && patch >= 2))))) {
+  // Synchronous, so the reply is not lost on exit
+  require("fs").writeSync(1, JSON.stringify({ unsupportedNode: process.versions.node }) + "\n");
+  process.exit(1);
+}
+
 const { JSDOM } = require("jsdom");
 const DOMPurify = require("dompurify");
 const postcss = require("postcss");

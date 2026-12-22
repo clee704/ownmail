@@ -90,7 +90,9 @@ remote content preferences.
 ## Browser and mobile access
 
 Install a supported [Node.js LTS release](https://nodejs.org/en/download) with npm
-before running setup. Setup installs the HTML sanitizer's dependencies through
+before running setup: 22.22.2 or later in the 22 line, 24.15 or later in the 24
+line, or 26 or later. With any other release, setup and `ownmail serve` stop and
+name the versions that work. Setup installs the HTML sanitizer's dependencies through
 npm, which needs internet access. To install or refresh only those dependencies,
 for example after upgrading ownmail or if Node.js was missing during setup, run:
 

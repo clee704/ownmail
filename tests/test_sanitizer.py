@@ -3,6 +3,7 @@
 import io
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -212,6 +213,48 @@ class TestHtmlSanitizerIntegration(unittest.TestCase):
         result, _, _ = self.sanitizer.sanitize("<p>before \udc00\udc00 after</p>")
         assert "<p>before" in result
         assert "after</p>" in result
+
+    def test_text_directly_inside_a_table_comes_before_it(self):
+        """The HTML standard moves such text before the table, as browsers show it."""
+        result, _, _ = self.sanitizer.sanitize("<p>first</p><table>second<tr><td>third</td></tr></table><p>fourth</p>")
+        words = re.findall("first|second|third|fourth", result)
+        assert words == ["first", "second", "third", "fourth"]
+
+    def test_only_the_node_versions_of_jsdom_are_accepted(self):
+        """A Node.js release that jsdom does not support is refused with what to do."""
+        with open(os.path.join(sanitizer_module._SANITIZER_DIR, "node_modules/jsdom/package.json")) as f:
+            assert json.load(f)["engines"]["node"] == "^22.22.2 || ^24.15.0 || >=26.0.0"
+
+        for version, supported in {
+            "20.20.2": False,
+            "22.22.1": False,
+            "22.22.2": True,
+            "22.23.0": True,
+            "23.11.1": False,
+            "24.14.9": False,
+            "24.15.0": True,
+            "25.9.0": False,
+            "26.0.0": True,
+            "28.0.0": True,
+        }.items():
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as tmp:
+                preload = os.path.join(tmp, "version.cjs")
+                with open(preload, "w") as f:
+                    f.write(
+                        "Object.defineProperty(process, 'versions', "
+                        f"{{value: {{...process.versions, node: '{version}'}}}});"
+                    )
+                san = HtmlSanitizer()
+                with patch.dict(os.environ, {"NODE_OPTIONS": f'--require "{preload}"'}):
+                    san.start()
+                self.addCleanup(san.stop)
+                assert san.available is supported
+                if not supported:
+                    assert san.error == (
+                        f"Node.js {version} cannot run the HTML sanitizer, which needs Node.js 22.22.2 or later in "
+                        "the 22 line, 24.15 or later in the 24 line, or 26 or later.\n"
+                        "Install a Node.js LTS release with npm from https://nodejs.org, then run ownmail setup --web."
+                    )
 
     def test_ignores_css_source_map_comments(self):
         """A sourceMappingURL comment can neither read a local file nor drop the stylesheet."""

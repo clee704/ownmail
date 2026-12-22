@@ -356,7 +356,7 @@ def test_returned_list_restores_while_parsing_without_external_resources(reader,
     page = client.get(path).data.decode()
     script = """
 const assert = require('node:assert/strict');
-const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
+const { JSDOM, VirtualConsole, requestInterceptor } = require('jsdom');
 const scrolls = [];
 const scriptErrors = [];
 const virtualConsole = new VirtualConsole();
@@ -366,7 +366,7 @@ __SCRIPT_LOADER__
 const dom = new JSDOM(PAGE, {
     url: 'http://localhost' + PATH,
     runScripts: 'dangerously',
-    resources: new LocalScripts(),
+    resources: localResources,
     virtualConsole,
     beforeParse(window) {
         window.matchMedia = () => ({ matches: false, addEventListener() {} });
@@ -413,11 +413,11 @@ def run_reader_dom(reader, browser_dir, assertions):
     page = client.get("/email/message").data.decode()
     script = """
 const assert = require('node:assert/strict');
-const { JSDOM, ResourceLoader } = require('jsdom');
+const { JSDOM, requestInterceptor } = require('jsdom');
 __SCRIPT_LOADER__
 (async () => {
 const dom = new JSDOM(PAGE, {
-    url: 'http://localhost/email/message', runScripts: 'dangerously', resources: new LocalScripts(),
+    url: 'http://localhost/email/message', runScripts: 'dangerously', resources: localResources,
     pretendToBeVisual: true,
     beforeParse(window) {
         window.matchMedia = () => ({ matches: false, addEventListener() {} });

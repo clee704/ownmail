@@ -148,15 +148,12 @@ def shell_browser():
     return Path(__file__).parents[1] / "ownmail" / "sanitizer"
 
 
-# Resolve only the app's checked-in static JS; CSS and unrelated resources stay
-# unavailable. JSDOM executes these external scripts in parser order.
+# Serve only the app's checked-in static JS; every other request gets an empty
+# response, so none reaches the network. JSDOM executes these external scripts in
+# parser order.
 LOCAL_SCRIPT_LOADER = """
 const localScripts = __LOCAL_SCRIPTS__;
-class LocalScripts extends ResourceLoader {
-    fetch(url) {
-        return Object.hasOwn(localScripts, url) ? Promise.resolve(Buffer.from(localScripts[url])) : null;
-    }
-}
+const localResources = { interceptors: [requestInterceptor(request => new Response(localScripts[request.url] ?? ''))] };
 """
 
 
@@ -175,7 +172,7 @@ def run_shell_browser(app, browser_dir, assertions, path="/help", theme=None):
     page = app.test_client().get(path).data.decode()
     script = """
 const assert = require('node:assert/strict');
-const { JSDOM, ResourceLoader, VirtualConsole } = require('jsdom');
+const { JSDOM, VirtualConsole, requestInterceptor } = require('jsdom');
 __SCRIPT_LOADER__
 (async () => {
 const mediaQueries = new Map();
@@ -185,7 +182,7 @@ virtualConsole.on('jsdomError', error => scriptErrors.push(error.message));
 const dom = new JSDOM(__PAGE__, {
     url: __URL__,
     runScripts: 'dangerously',
-    resources: new LocalScripts(),
+    resources: localResources,
     virtualConsole,
     beforeParse(window) {
         window.localStorage.setItem('ownmail-sidebar', 'collapsed');
