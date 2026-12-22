@@ -2,13 +2,19 @@
 
 The MCP SDK serves the OAuth endpoints and checks PKCE, client credentials and redirect URIs. This provider
 stores what they need and issues a code only after the passkey page reports an approval.
+
+Every redirect to a client names this server in iss (RFC 9207), and the client compares it with the server it
+meant to use. Without it, a malicious server in the same client could send the owner here and receive the code.
+The SDK does not send iss, so routes() replaces its metadata and authorization routes.
 """
 
 import secrets
 import sqlite3
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
+from mcp.server.auth.handlers.authorize import AuthorizationHandler
+from mcp.server.auth.handlers.metadata import MetadataHandler
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -20,7 +26,13 @@ from mcp.server.auth.provider import (
     TokenError,
     construct_redirect_uri,
 )
+from mcp.server.auth.routes import AUTHORIZATION_PATH, build_metadata, cors_middleware
+from mcp.server.auth.settings import AuthSettings
+from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, RequestBodyLimitMiddleware
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from starlette.requests import Request
+from starlette.responses import Response
+from starlette.routing import Route, request_response
 
 from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
 from ownmail.mcp_state import SignedState
@@ -44,6 +56,17 @@ def _issue(db: sqlite3.Connection, grant_id: int, kind: str, lifetime: int) -> s
     return token
 
 
+class IssuerAuthorizationHandler(AuthorizationHandler):
+    """Add iss to the redirects that report an error to the client."""
+
+    async def handle(self, request: Request) -> Response:
+        response = await super().handle(request)
+        location = response.headers.get("location", "")
+        if "error" in parse_qs(urlsplit(location).query):
+            response.headers["location"] = construct_redirect_uri(location, iss=self.provider.issuer)
+        return response
+
+
 class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
     def __init__(self, store: PasskeyStore, host: str):
         self.store = store
@@ -51,6 +74,29 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         self.issuer = f"https://{host}"
         self.resource = f"{self.issuer}/mcp"
         self.state = SignedState()
+
+    def routes(self, settings: AuthSettings) -> list[Route]:
+        """Return the metadata and authorization routes to put before the SDK's own."""
+        metadata = build_metadata(
+            settings.issuer_url,
+            settings.service_documentation_url,
+            settings.client_registration_options,
+            settings.revocation_options,
+        )
+        metadata.authorization_response_iss_parameter_supported = True
+        authorize = request_response(IssuerAuthorizationHandler(self).handle)
+        return [
+            Route(
+                "/.well-known/oauth-authorization-server",
+                cors_middleware(MetadataHandler(metadata).handle, ["GET", "OPTIONS"]),
+                methods=["GET", "OPTIONS"],
+            ),
+            Route(
+                AUTHORIZATION_PATH,
+                RequestBodyLimitMiddleware(authorize, DEFAULT_MAX_REQUEST_BODY_SIZE),
+                methods=["GET", "POST"],
+            ),
+        ]
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         with self.store.connect() as db:
@@ -63,9 +109,12 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             allowed = uri.scheme == "https" or (
                 uri.scheme == "http" and uri.host in ("localhost", "127.0.0.1", "[::1]")
             )
-            if not allowed or not uri.host or uri.username or uri.password or uri.fragment is not None:
+            # The redirect keeps the URI's query, so an iss there would reach the client ahead of the real one.
+            has_issuer = "iss" in parse_qs(uri.query or "", keep_blank_values=True)
+            if not allowed or not uri.host or uri.username or uri.password or uri.fragment is not None or has_issuer:
                 raise RegistrationError(
-                    "invalid_redirect_uri", "Use https, or http on a loopback host, without credentials or a fragment"
+                    "invalid_redirect_uri",
+                    "Use https, or http on a loopback host, without credentials, a fragment or an iss parameter",
                 )
         info = client_info.model_dump_json(exclude_none=True)
         if len(info) > MAX_CLIENT_INFO:
@@ -136,7 +185,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 # The owner revoked the client after it asked.
                 raise Refused from error
             code = _issue(db, grant_id, "code", CODE_LIFETIME)
-        return construct_redirect_uri(approval["redirect_uri"], code=code, state=approval["state"])
+        return construct_redirect_uri(approval["redirect_uri"], code=code, state=approval["state"], iss=self.issuer)
 
     def _load(self, kind: str, token: str, client_id: str | None = None) -> dict | None:
         try:

@@ -65,6 +65,8 @@ class MailServer(MCPServer):
 
     def streamable_http_app(self, **kwargs):
         app = super().streamable_http_app(**kwargs)
+        if self.oauth:
+            app.router.routes[:0] = self.oauth.routes(self.settings.auth)
         PasskeyRoutes(self.store, self.oauth).mount(app)
         return app
 

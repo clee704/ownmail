@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 import httpx2
 import pytest
 from mcp.client.auth.oauth2 import OAuthClientProvider
+from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from starlette.testclient import TestClient
 
@@ -152,7 +153,7 @@ def test_sdk_client_discovers_registers_gets_approval_and_refreshes(public_serve
         callback.update(parse_qsl(urlsplit(redirect).query))
 
     async def wait_for_callback():
-        return AuthorizationCodeResult(code=callback["code"], state=callback["state"])
+        return AuthorizationCodeResult(code=callback["code"], state=callback["state"], iss=callback["iss"])
 
     def serve(request):
         # The running app belongs to the test client, so relay to it instead of starting a second one.
@@ -365,6 +366,25 @@ def test_approval_returns_the_code_and_state_to_the_registered_client(public_cli
     assert response.headers["Cache-Control"] == "no-store"
 
 
+def test_redirects_to_the_client_name_the_advertised_issuer(public_client, owner):
+    """A client compares the two, so that it does not send a code from here to another server (RFC 9207)."""
+    metadata = public_client.get("/.well-known/oauth-authorization-server").json()
+    assert metadata["authorization_response_iss_parameter_supported"] is True
+    client_id = register(public_client).json()["client_id"]
+    approved = approve(public_client, owner, approval_request(public_client, client_id)).json()["redirect"]
+    refused = ask(public_client, client_id, resource="https://other.example/mcp")
+    posted = public_client.post("/authorize", data={"client_id": client_id}).headers["Location"]
+    for location in (approved, refused, posted):
+        assert location.startswith(CALLBACK)
+        assert parse_qs(urlsplit(location).query)["iss"] == [metadata["issuer"]]
+
+
+def test_browser_clients_can_read_the_metadata(public_client, owner):
+    headers = {"Origin": "https://client.example", "Access-Control-Request-Method": "GET"}
+    response = public_client.options("/.well-known/oauth-authorization-server", headers=headers)
+    assert response.status_code == 200 and response.headers["Access-Control-Allow-Origin"] == "*"
+
+
 def test_approval_page_names_the_destination_and_escapes_the_client_name(public_client, owner):
     name = '</main><script>alert("x")</script>\u202e{{ nonce }}'
     client_id = register(public_client, client_name=name).json()["client_id"]
@@ -460,6 +480,8 @@ def test_unused_registrations_are_bounded_without_dropping_connected_clients(pub
         "myapp://callback",
         "https://claude.ai@client.example/callback",
         "https://client.example/callback#fragment",
+        "https://client.example/callback?iss=https://other.example",
+        "https://client.example/callback?%69ss=",
     ],
 )
 def test_registration_refuses_unsafe_redirects(public_client, owner, uri):
@@ -467,9 +489,17 @@ def test_registration_refuses_unsafe_redirects(public_client, owner, uri):
     assert response.status_code == 400 and response.json()["error"] == "invalid_redirect_uri"
 
 
-@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
-def test_registration_accepts_loopback_redirects(public_client, owner, host):
-    assert register(public_client, redirect_uris=[f"http://{host}:3030/callback"]).status_code == 201
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "http://localhost:3030/callback",
+        "http://127.0.0.1:3030/callback",
+        "http://[::1]:3030/callback",
+        "https://client.example/callback?issue=1",
+    ],
+)
+def test_registration_accepts_safe_redirects(public_client, owner, uri):
+    assert register(public_client, redirect_uris=[uri]).status_code == 201
 
 
 def test_registration_bounds_stored_metadata(public_client, owner):
@@ -481,6 +511,10 @@ def test_authorize_refuses_another_resource(public_client, owner):
     client_id = register(public_client).json()["client_id"]
     location = ask(public_client, client_id, resource="https://other.example/mcp")
     assert location.startswith(CALLBACK) and parse_qs(urlsplit(location).query)["error"] == ["invalid_target"]
+
+
+def test_authorize_bounds_the_request_body(public_client, owner):
+    assert public_client.post("/authorize", content=b"x" * (DEFAULT_MAX_REQUEST_BODY_SIZE + 1)).status_code == 413
 
 
 def test_public_server_refuses_everything_until_a_store_exists(public_client):

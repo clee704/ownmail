@@ -71,8 +71,9 @@ registration, PKCE (S256), token and revocation endpoints. ownmail implements
 storage and the consent step.
 
 1. Claude registers a client through DCR and opens `/authorize` in the user's
-   browser. Redirect URIs must use HTTPS, or HTTP on a loopback host. At most
-   10,000 clients that were never approved are kept.
+   browser. Redirect URIs must use HTTPS, or HTTP on a loopback host, and must
+   not contain an `iss` parameter. At most 10,000 clients that were never
+   approved are kept.
 2. `authorize()` signs the pending request and returns the URL of
    `/passkey/approve`, which carries it.
 3. The approval page shows the redirect host, because the client chooses its own
@@ -86,6 +87,16 @@ storage and the consent step.
    public clients.
 5. Every `/mcp` request without a valid access token gets 401 with
    `WWW-Authenticate: Bearer resource_metadata=...`.
+
+Every redirect to a client names ownmail in the `iss` parameter (RFC 9207), and
+the server metadata announces it. Without `iss`, a malicious MCP server that the
+user also adds to Claude could send the browser to ownmail's approval page.
+After the approval, Claude could mistake ownmail's code for one from the
+malicious server and send it there. With `iss`, a client that checks it sees
+where the code came from and stops. The MCP specification requires clients to
+check it from version 2026-07-28. Claude's documentation mentions the check only
+for MCP tunnels, and a client that skips it is still exposed. The SDK does not
+send `iss`, so ownmail replaces its metadata and authorization routes.
 
 Pending approvals and passkey ceremonies live in values the browser holds, signed
 with a key that lasts as long as the server process. A server-side table would
