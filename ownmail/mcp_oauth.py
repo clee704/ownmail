@@ -43,7 +43,7 @@ CODE_LIFETIME = 60
 ACCESS_LIFETIME = 3600
 REFRESH_LIFETIME = 30 * 24 * 3600
 # Anyone can register a client. These bounds cap the store at tens of megabytes. New clients push out the oldest
-# that the owner never approved, and approve() restores a client that was pushed out while it waited.
+# that the owner never approved. If that client was waiting for approval and has no secret, approve() restores it.
 MAX_UNUSED_CLIENTS = 10000
 MAX_CLIENT_INFO = 4096
 
@@ -178,7 +178,8 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         approval = self.pending(request)
         with self.store.connect() as db:
             if approval["client_info"]:
-                # Clients are pushed out only while the table is full. A revoke empties it and must end this request.
+                # Clients are pushed out only while the table is full. A revoke empties it, which ends this request
+                # unless strangers fill the table again before the owner approves.
                 db.execute(
                     "INSERT OR IGNORE INTO clients (id, info) SELECT ?, ? WHERE (SELECT count(*) FROM clients) >= ?",
                     (approval["client_id"], approval["client_info"], MAX_UNUSED_CLIENTS),

@@ -4,7 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-22 19:56'
+updated_date: '2026-12-22 20:14'
 labels: []
 dependencies:
   - TASK-159.2
@@ -68,7 +68,16 @@ Five smaller findings of that security review, fixed at the maintainer's request
 - 10,000 registrations from strangers pushed out a client that was waiting for the owner's approval. The signed approval request now carries the client's registration, and the approval restores the client.
 - A code used again after its 60 seconds was refused, but the connection it had started stayed open. Used codes and refresh tokens are now kept for 30 days, and using one again ends the connection.
 
-Limits of these fixes: a client that omits resource cannot connect. A client is not told about an invalid request, because the error stays on ownmail's page. A flood can still push out a client between its registration and its /authorize request, and a client with a secret until its approval, because the secret must not appear in a URL. Claude's docs say that it registers without a secret.
+Limits of these fixes: a client that omits resource cannot connect. A client is not told about an invalid request, because the error stays on ownmail's page. A flood can still push out a client between its registration and its /authorize request, and a client with a secret until its approval, because the secret must not appear in a URL. Claude's docs say that it registers without a secret. After ownmail mcp revoke, 10,000 new registrations make an approval page that was opened before the revoke usable again for the rest of its ten minutes. It still needs the owner's passkey, and anyone can open a new approval page at any time. Ruling this out needs a stored revoke mark, which is a schema change.
+
+Reviews of these fixes: one reviewer attacked them and the other checked correctness. Neither found a way past them, apart from the revoke case above. They found two gaps in the tests, now closed: an error after a form POST to /authorize, and a code used again long after its 60 seconds. A wrong sentence about RFC 9700 in doc-12 is corrected. Dismissed with reasons: the longest state that works is slightly shorter than before (about 48,000 characters), and clients send a short random value; the SDK's JSON errors for an unknown client or an unregistered redirect URI still quote the request, but they do not redirect; if a request repeats resource, the last value counts, and it must name ownmail; a long client name in a non-Latin script lengthens the approval URL, which can break only that client's own connection.
+
+Compatibility gaps, confirmed on the current code and not changed. None of them exposes mail.
+
+- With SDK 2.3.0 and 2.4.0: /mcp refuses a Host header that ends in :443. /authorize refuses a resource with capital letters in the scheme or host, although MCP says that implementations should accept them. The token request must repeat redirect_uri, which the OAuth 2.1 draft removed. The redirect drops query parameters of the callback that have no value. A loopback callback must use the registered port, although RFC 8252 section 7.3 requires servers to allow any port. A client that registers only authorization_code gets a refresh token that it cannot use.
+- With SDK 2.3.0 only: Basic authentication needs client_id in the form as well. /revoke needs an empty client_secret field from a client without a secret. The metadata does not say that a client may have no secret. /mcp refuses a Host header with capital letters.
+
+Pending decision on these gaps: leave them until the connector test (AC #5) shows that a client needs one (recommended), require SDK 2.4, which fixes the second group, or fix them before the merge.
 
 Pending decision for PR #6: a third review, by a Gemini model, was tried again on 2026-12-22 and cannot run before 2026-12-26. Options: merge on the two finished reviews (recommended), or wait for it.
 

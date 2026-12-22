@@ -85,9 +85,10 @@ storage and the consent step.
 4. Tokens are opaque random values. The store keeps only SHA-256 hashes.
    Access tokens live one hour. Refresh tokens rotate on every use, and each
    ends 30 days after it was issued. A code or refresh token that is presented
-   again within 30 days of its use ends every token of its grant, as RFC 6749
-   section 4.1.2 recommends for codes and RFC 9700 section 4.14.2 for the refresh
-   tokens of public clients.
+   again within 30 days of its use ends every token of its grant. RFC 6749
+   section 4.1.2 recommends this for codes. For a reused refresh token, RFC 9700
+   section 4.14.2 ends only the current refresh token, and ownmail also ends the
+   access tokens.
 5. Every `/mcp` request without a valid access token gets 401 with
    `WWW-Authenticate: Bearer resource_metadata=...`.
 
