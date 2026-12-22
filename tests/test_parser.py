@@ -821,6 +821,38 @@ class TestStripHtml:
     def test_preserves_visible_tails_of_removed_elements(self, source, expected):
         assert EmailParser._strip_html(source) == expected
 
+    @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+    @pytest.mark.parametrize(
+        "source,expected",
+        [
+            ("<p>First</p><p>Second</p>", "First Second"),
+            ("<table><tr><td>Seat</td><th>Zone</th></tr><tr><td>12A</td></tr></table>", "Seat Zone 12A"),
+            ("<ul><li>Milk</li><li>Bread</li></ul>", "Milk Bread"),
+            ("<dl><dt>Gate</dt><dd>B7</dd></dl>", "Gate B7"),
+            ("<div>Line<br>Next<br/>Last</div>", "Line Next Last"),
+            ("<div>Before<div>Inside</div>After</div>", "Before Inside After"),
+            ("<div>Hello<h1>Title</h1>World<hr>End</div>", "Hello Title World End"),
+        ],
+    )
+    def test_separates_words_in_adjacent_blocks(self, prefix, source, expected):
+        assert EmailParser._strip_html(prefix + source) == expected
+
+    @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+    def test_keeps_a_word_split_by_inline_markup(self, prefix):
+        source = '<p>in<b>voice</b> <span>pass<a href="#">port</a></span> 1<sup>st</sup> long<wbr>word</p>'
+        assert EmailParser._strip_html(prefix + source) == "invoice passport 1st longword"
+
+    def test_separates_blocks_around_control_characters(self):
+        """lxml refuses to store these characters, so the text must not be written back to the tree."""
+        assert EmailParser._strip_html("<p>First\x01</p><p>\x01Second</p>") == "First\x01 \x01Second"
+
+    def test_keeps_text_after_a_comment(self):
+        assert EmailParser._strip_html("<p>in<!-- note -->voice</p><p>due</p>") == "invoice due"
+
+    def test_keeps_hidden_preview_text_searchable(self):
+        source = '<div style="display:none">Preview</div><div>Body</div>'
+        assert EmailParser._strip_html(source) == "Preview Body"
+
     def test_regex_fallback_when_lxml_fails(self):
         """If lxml raises, the regex fallback should still strip tags."""
         from unittest.mock import patch

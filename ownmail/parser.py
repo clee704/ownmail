@@ -47,6 +47,13 @@ NUMERIC_DATE_RE = re.compile(r"(\d{1,2})\s+(\d{1,2})\s+(\d{2,4})\s+(\d{1,2}):(\d
 STYLE_TAG_RE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
 SCRIPT_TAG_RE = re.compile(r"<script[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
+# Start of a tag that a browser shows as a break between words
+BLOCK_TAG_RE = re.compile(
+    r"<(?=/?(?:address|article|aside|blockquote|body|br|button|caption|center|dd|details|dialog|dir|div|dl|dt|fieldset"
+    r"|figcaption|figure|footer|form|h[1-6]|header|hr|legend|li|main|menu|nav|ol|option|p|pre|section|summary|table"
+    r"|tbody|td|tfoot|th|thead|tr|ul)[\s/>])",
+    re.IGNORECASE,
+)
 CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
 # Charset mapping for known aliases (used in charset detection)
@@ -625,8 +632,13 @@ class EmailParser:
         """Strip HTML tags and extract text content.
 
         Uses lxml to properly parse HTML and extract only visible text,
-        correctly handling style/script blocks and malformed HTML.
+        correctly handling style/script blocks and malformed HTML. Block
+        elements separate words; inline elements leave a word whole.
         """
+        # A space before each opening and closing tag covers both edges. Adding
+        # it to the source avoids writing text into the tree, where lxml
+        # rejects control characters.
+        html_content = BLOCK_TAG_RE.sub(" <", html_content)
         try:
             # Parse HTML with lxml (handles malformed HTML well)
             tree = lxml_html.fromstring(html_content)
@@ -646,7 +658,7 @@ class EmailParser:
             # Fallback to simple regex if lxml fails
             text = STYLE_TAG_RE.sub(" ", html_content)
             text = SCRIPT_TAG_RE.sub(" ", text)
-            text = HTML_TAG_RE.sub(" ", text)
+            text = HTML_TAG_RE.sub("", text)
             text = html.unescape(text)
             return " ".join(text.split())
 

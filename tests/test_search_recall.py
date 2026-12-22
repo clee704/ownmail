@@ -115,7 +115,9 @@ MESSAGES = {
     "base64": message("base64", headers="Content-Transfer-Encoding: base64\n", body="V2FycmFudHkgcGFwZXJ3b3Jr"),
     "html-entity": html("html-entity", "<p>Cr&egrave;me&nbsp;br&ucirc;l&eacute;e re<b>cipe</b></p>"),
     "html-minified": html(
-        "html-minified", "<p>Boarding</p><p>Gate</p><table><tr><td>Seat</td><td>Zone</td></tr></table>"
+        "html-minified",
+        "<p>Boarding</p><p>Gate</p><table><tr><td>Seat</td><td>Zone</td></tr></table>"
+        "<ul><li>Passport</li><li>Luggage</li></ul>Terminal<br>Lounge",
     ),
     "html-link": html("html-link", '<p><a href="https://parcels.example/track/QX77">Follow your parcel</a></p>'),
     "html-alternative": message(
@@ -214,8 +216,10 @@ RECALL = [
     case('"crème brûlée"', "html-entity", ALL_FIELDS),
     case("recipe", "html-entity", ALL_FIELDS),
     case("parcel", "html-link", ALL_FIELDS),
-    case("boarding", "html-minified", ALL_FIELDS, task="TASK-163"),
-    case("zone", "html-minified", ALL_FIELDS, task="TASK-163"),
+    case("boarding", "html-minified", ALL_FIELDS),
+    case("zone", "html-minified", ALL_FIELDS),
+    case("luggage", "html-minified", ALL_FIELDS),
+    case("lounge", "html-minified", ALL_FIELDS),
     case("thermostat", "html-alternative", ALL_FIELDS, task="TASK-164"),
     # Attachment names
     case("filename:Q3-budget_final.v2.xlsx", "spreadsheet", FILENAME),
