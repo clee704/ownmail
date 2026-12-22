@@ -214,10 +214,15 @@ class PassthroughSanitizer:
 
 
 def create_test_app(archive, **options):
-    """create_app with a PassthroughSanitizer, unless the test passes its own sanitizer."""
+    """create_app with a PassthroughSanitizer, unless the test passes its own sanitizer.
+
+    Most web tests mock archive.search, which lists one row per message. Tests of
+    the default conversation list pass conversations=True and a real archive.
+    """
     from ownmail.web import create_app
 
     options.setdefault("sanitizer", PassthroughSanitizer())
+    options.setdefault("conversations", False)
     return create_app(archive, **options)
 
 

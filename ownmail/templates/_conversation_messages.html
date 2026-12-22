@@ -1,0 +1,15 @@
+{# The expanded part of a conversation row, loaded when the reader opens it. #}
+{% from '_message_row.html' import message_row %}
+{% set ids = messages | rejectattr('active.cached_view') | map(attribute='email_id') | list %}
+{% set on_server = messages | length - ids | length %}
+<div class="ownmail-conversation-actions">
+    <span>{% if matching_count < messages | length %}{{ matching_count }} of {{ messages | length }} match{% else %}{{ messages | length }} message{{ '' if messages | length == 1 else 's' }}{% endif %}</span>
+    {% if ids %}
+    <button type="button" data-message-action class="ownmail-button" data-ids="{{ ids | join(',') }}" data-on-server="{{ on_server }}" onclick="trashConversation(this)">Move whole conversation to trash</button>
+    {% endif %}
+</div>
+<ul class="ownmail-conversation-messages">
+{% for message in messages %}
+{{ message_row(message, conversation_id ~ '-' ~ loop.index, list_url, in_conversation=True) }}
+{%- endfor %}
+</ul>

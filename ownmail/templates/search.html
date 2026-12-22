@@ -14,12 +14,15 @@
     {% if query == 'is:active' %}{% set location.name = 'Active' %}{% endif %}
     {% for entry in label_nav.system + label_nav.user %}{% if entry.active %}{% set location.name = entry.name %}{% endif %}{% endfor %}
     <h2 class="ownmail-sr-only">{{ location.name }}</h2>
+    {% set range_text %}
+    <span class="ownmail-toolbar-range">{{ start_idx + 1 }}&ndash;{{ start_idx + results|length }}{% if has_more or has_prev %} of {% if conversation_count is not none %}{{ conversation_count }}{% elif query %}many{% else %}{{ stats.total_emails | default(0) | int }}{% endif %}{% endif %}{% if conversation_count is not none %}<span class="ownmail-toolbar-unit"> conversation{{ '' if conversation_count == 1 else 's' }}</span>{% endif %}</span>
+    {% endset %}
     <div class="ownmail-toolbar" id="ownmail-toolbar">
         <div class="ownmail-toolbar-left">
             {% if results %}
-            <label class="ownmail-toolbar-checkbox"><input type="checkbox" id="ownmail-select-all" aria-label="Select all messages" onchange="toggleSelectAll(this)"></label>
+            <label class="ownmail-toolbar-checkbox"><input type="checkbox" id="ownmail-select-all" aria-label="Select all {% if conversation_count is not none %}matching {% endif %}messages" onchange="toggleSelectAll(this)"></label>
             <button type="button" id="ownmail-refresh-results" onclick="location.reload()" class="ownmail-toolbar-btn" aria-label="Refresh results" title="Refresh results">{{ icon('refresh') }}</button>
-            <span class="ownmail-selection-count" id="ownmail-selection-count" role="status" hidden><span id="ownmail-selected-count">0</span> selected</span>
+            <span class="ownmail-selection-count" id="ownmail-selection-count" role="status" hidden><span id="ownmail-selected-count">0</span>{% if conversation_count is not none %} <span id="ownmail-selected-unit">messages</span>{% endif %} selected</span>
             {% endif %}
         </div>
         <div class="ownmail-toolbar-actions" id="ownmail-toolbar-actions" hidden>
@@ -28,7 +31,7 @@
         </div>
         <div class="ownmail-toolbar-right" id="ownmail-list-controls">
             {% if results %}
-            <span class="ownmail-toolbar-range">{{ start_idx + 1 }}&ndash;{{ start_idx + results|length }}{% if has_more or has_prev %} of {% if query %}many{% else %}{{ stats.total_emails | default(0) | int }}{% endif %}{% endif %}</span>
+            {{ range_text }}
             {% if has_prev %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page - 1 }}" class="ownmail-toolbar-arrow" aria-label="Previous page" title="Previous page" onclick="showLoading(event)">{{ icon('chevron-left') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-left') }}</span>{% endif %}
             {% if has_more %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page + 1 }}" class="ownmail-toolbar-arrow" aria-label="Next page" title="Next page" onclick="showLoading(event)">{{ icon('chevron-right') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-right') }}</span>{% endif %}
             {% endif %}
@@ -80,11 +83,20 @@
             <script>
             {% include '_list_selection.html' %}
             function trashSelected() {
-                var ids = getChecked().map(function(cb) { return cb.value; }).join(',');
-                if (!ids || !confirm('Move ' + getChecked().length + ' email(s) to trash?')) return;
+                var ids = selectedIds();
+                if (ids.length) trashMessages(ids, 'Move ' + ids.length + ' email(s) to trash?');
+            }
+            function trashConversation(button) {
+                var ids = button.dataset.ids.split(',');
+                var onServer = Number(button.dataset.onServer);
+                trashMessages(ids, 'Move the whole conversation (' + ids.length + ' email(s)) to trash?' +
+                    (onServer ? ' ' + onServer + ' Active email(s) on the mail server stay there.' : ''));
+            }
+            function trashMessages(ids, question) {
+                if (!confirm(question)) return;
                 ownmailMessageAction({
                     url: '/trash-bulk',
-                    request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids)},
+                    request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids.join(','))},
                     pending: 'Moving messages to trash…',
                     success: 'Messages moved to trash.',
                     failure: 'Could not move messages to trash.',
@@ -92,11 +104,12 @@
                 });
             }
             </script>
+            <script src="/static/conversations.js"></script>
             {% if has_prev or has_more %}
             <div class="ownmail-toolbar ownmail-toolbar-bottom">
                 <div></div>
                 <div class="ownmail-toolbar-right">
-                    <span class="ownmail-toolbar-range">{{ start_idx + 1 }}&ndash;{{ start_idx + results|length }}{% if has_more or has_prev %} of {% if query %}many{% else %}{{ stats.total_emails | default(0) | int }}{% endif %}{% endif %}</span>
+                    {{ range_text }}
                     {% if has_prev %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page - 1 }}" class="ownmail-toolbar-arrow" aria-label="Previous page" title="Previous page" onclick="showLoading(event)">{{ icon('chevron-left') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-left') }}</span>{% endif %}
                     {% if has_more %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page + 1 }}" class="ownmail-toolbar-arrow" aria-label="Next page" title="Next page" onclick="showLoading(event)">{{ icon('chevron-right') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-right') }}</span>{% endif %}
                 </div>

@@ -152,6 +152,10 @@ web:
   # Default: true
   auto_scale: true
 
+  # List one row per conversation. Set to false for one row per message.
+  # Default: true
+  conversations: true
+
   # Custom branding name shown in the header and page titles.
   # Default: ownmail
   # brand_name: My Mail Archive

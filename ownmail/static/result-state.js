@@ -67,12 +67,13 @@
 
     if (list) {
         list.addEventListener('click', function(event) {
-            var link = event.target.closest('.ownmail-email-row-link');
+            var link = event.target.closest('a.ownmail-email-row-link');
             if (!link || !sameTabClick(event)) return;
             savePosition({
                 listUrl: location.pathname + location.search,
                 messagePath: new URL(link.href).pathname,
                 scrollY: window.scrollY,
+                expanded: window.ownmailConversations ? window.ownmailConversations.expanded() : [],
                 restore: false
             });
             showLoading(event);
@@ -85,8 +86,25 @@
             } catch (error) {
                 return;
             }
-            if (!position.restore) return;
-            var links = list.querySelectorAll('.ownmail-email-row-link');
+            var expanded = window.ownmailConversations && position.expanded || [];
+            if (!expanded.length) {
+                if (position.restore) showPosition(position);
+                return;
+            }
+            // Browser Back restores the scroll offset itself, but not the
+            // conversations that were open above it.
+            var navigation = window.performance.getEntriesByType('navigation')[0];
+            if (!position.restore && !(navigation && navigation.type === 'back_forward')) return;
+            var moved = false;
+            ['wheel', 'touchstart', 'pointerdown', 'keydown'].forEach(function(type) {
+                window.addEventListener(type, function() { moved = true; }, {passive: true, once: true});
+            });
+            window.ownmailConversations.expand(expanded).then(function() {
+                if (!moved) showPosition(position);
+            });
+        }
+        function showPosition(position) {
+            var links = list.querySelectorAll('a.ownmail-email-row-link');
             var previousLink = Array.from(links).find(function(link) {
                 return new URL(link.href).pathname === position.messagePath;
             });

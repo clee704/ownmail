@@ -470,6 +470,12 @@ those commands.
   subject without References or In-Reply-To, stay separate. A reply whose
   subject changes stays in the thread of the messages it references.
 
+The web interface lists one row per thread, called a conversation there. A row
+appears when any of its messages matches the search, label or role. It leaves out
+messages in ownmail's Trash and counts an archived message and its Active copy
+once. `web.conversations: false`, or the setting on the Settings page, lists one
+row per message instead.
+
 Messages indexed before thread grouping existed have no grouping inputs and
 appear as single messages. For owned mail, `ownmail rebuild --threads-only`
 reads their headers from the `.eml` files and regroups. It stops cleanly on

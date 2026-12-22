@@ -146,9 +146,15 @@ def serve(build):
         thread.join()
 
 
-def run_browser(node, archive, config, sanitizer, assertions):
+def run_browser(node, archive, config, sanitizer, assertions, *, conversations=False):
     def build(hosts):
-        return create_app(archive, config_path=str(config), sanitizer=sanitizer, allowed_hosts=hosts)
+        return create_app(
+            archive,
+            config_path=str(config),
+            sanitizer=sanitizer,
+            allowed_hosts=hosts,
+            conversations=conversations,
+        )
 
     with serve(build) as base:
         result = subprocess.run(

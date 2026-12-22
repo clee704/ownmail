@@ -19,6 +19,8 @@ product philosophy, Active ownership, and server-cleanup limits.
 
 - **Search and navigate:** Full-text search, sender links, labels, attachment
   indicators, sorting, and pagination across your saved mail.
+- **Follow conversations:** Lists show one row per conversation, which opens in
+  place to show its messages. Settings can switch to one row per message.
 - **Read on desktop or phone:** A collapsible sidebar becomes a navigation drawer
   on smaller screens. Add the site to your phone's Home Screen for app-style access.
 - **Read messages and attachments:** View sanitized HTML, expand message details,
@@ -31,7 +33,9 @@ product philosophy, Active ownership, and server-cleanup limits.
 - **Control remote content:** Load remote images, fonts, audio, and video for a
   message or remember a trusted sender. Blocking is enabled by default.
 - **Manage saved mail:** Select messages, move them to the archive's Trash, and
-  restore them. Mobile selection supports a long press.
+  restore them. Selecting a conversation selects the messages that match the
+  current view, and a separate action moves the whole conversation. Mobile
+  selection supports a long press.
 
 Your `.eml` files and JSON label sidecars preserve the archive; SQLite provides
 its rebuildable search index. Downloads are incremental and resumable with Ctrl-C.

@@ -1559,6 +1559,7 @@ Examples:
                 date_format = web_config.get("date_format")  # e.g., "%Y-%m-%d" or "%m/%d"
                 detail_date_format = web_config.get("detail_date_format")
                 auto_scale = web_config.get("auto_scale", True)
+                conversations = web_config.get("conversations", True)
                 brand_name = web_config.get("brand_name", "ownmail")
                 display_timezone = web_config.get("timezone")
                 allowed_hosts = args.allowed_host or web_config.get("allowed_hosts")
@@ -1582,6 +1583,7 @@ Examples:
                     reload=args.reload,
                     allowed_hosts=allowed_hosts,
                     allowed_origins=allowed_origins,
+                    conversations=conversations,
                 )
 
     except DownloadInProgress as e:

@@ -10,13 +10,14 @@ import time
 import webbrowser
 from datetime import datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 from zoneinfo import ZoneInfo
 
 from flask import Flask, abort, g, make_response, redirect, render_template, request, send_file
 
 from ownmail import roles
 from ownmail.archive import EmailArchive
+from ownmail.conversations import Conversation, read_conversation, search_conversations
 from ownmail.message_content import (
     _attachment_bytes,
     _attachment_parts,
@@ -499,6 +500,16 @@ def sender_search_url(name: str, address: str) -> str:
     return "/search?" + urlencode({"q": query, "sort": "date_desc"})
 
 
+def _participants(conversation: Conversation) -> str:
+    """Name each sender once, in the order they first wrote."""
+    names = {}
+    for message in conversation.messages:
+        sender = message.sender or ""
+        name, address = parse_email_address(decode_header(sender) if "=?" in sender else sender)
+        names.setdefault((address or name or sender).lower(), name or address or sender or "(Unknown)")
+    return ", ".join(names.values())
+
+
 def parse_recipients(recipients_str: str) -> list:
     """Parse recipients string into list of parsed addresses.
 
@@ -670,6 +681,7 @@ def create_app(
     detail_date_format: str = None,
     allowed_hosts: list = None,
     allowed_origins: list = None,
+    conversations: bool = True,
 ) -> Flask:
     """Create the Flask application.
 
@@ -689,6 +701,7 @@ def create_app(
         allowed_hosts: Host header values to accept (default: loopback names)
         allowed_origins: Origins accepted for state-changing requests
             (default: the request scheme with each allowed host)
+        conversations: List one row per conversation instead of one per message
 
     Returns:
         Flask application
@@ -715,6 +728,7 @@ def create_app(
     app.config["timezone"] = _resolve_timezone(display_timezone)
     app.config["timezone_name"] = display_timezone or ""
     app.config["auto_scale"] = auto_scale
+    app.config["conversations"] = conversations
     app.config["brand_name"] = brand_name
     app.config["sanitizer"] = sanitizer
     app.config["trash_expiry_days"] = 30
@@ -751,13 +765,17 @@ def create_app(
             "active_count": count,
         }
 
+    def get_active_infos():
+        """Read the Active status of every cached message once per request."""
+        if not hasattr(g, "active_infos"):
+            g.active_infos = archive.active_infos()
+        return g.active_infos
+
     def get_active_info(email_id):
         if not hasattr(type(archive), "active_info"):
             return None
         if hasattr(type(archive), "active_infos"):
-            if not hasattr(g, "active_infos"):
-                g.active_infos = archive.active_infos()
-            info = g.active_infos.get(email_id)
+            info = get_active_infos().get(email_id)
         else:
             info = archive.active_info(email_id)
         if info is None:
@@ -871,6 +889,107 @@ def create_app(
         back_url = get_back_to_search_url()
         return render_template("help.html", stats=stats, back_url=back_url)
 
+    def message_row(email_id, subject, sender, date_str, snippet, has_attachments):
+        """Format one message's indexed values for a list row."""
+        # Only decode MIME-encoded headers if present
+        if subject:
+            if "=?" in subject:
+                subject = decode_header(subject)
+        else:
+            subject = "(No subject)"
+
+        if sender and "=?" in sender:
+            sender = decode_header(sender)
+
+        if snippet and "=?" in snippet:
+            snippet = decode_header(snippet)
+
+        # Clean up snippet text (remove CSS, padding chars, etc.)
+        if snippet:
+            snippet = _clean_snippet_text(snippet)
+
+        # Extract sender name (without email address)
+        sender_name, sender_email_parsed = parse_email_address(sender) if sender else ("", "")
+        if not sender_name:
+            # Fall back to email or full sender string
+            sender_name = sender_email_parsed or sender or ""
+
+        # Format date as short date (converted to configured timezone)
+        date_short = ""
+        local_dt = _to_local_datetime(date_str, app.config.get("timezone"))
+        if local_dt:
+            date_short = _format_date_short(local_dt, app.config.get("date_format"))
+        elif date_str:
+            # Fall back to extracting date part from string
+            date_short = date_str.split()[0]
+
+        return {
+            "email_id": email_id,
+            "subject": subject,
+            "sender": sender,
+            "sender_name": sender_name,
+            "sender_search_url": sender_search_url(sender_name, sender_email_parsed),
+            "date_short": date_short,
+            "snippet": snippet,
+            "has_attachments": bool(has_attachments),
+            "active": get_active_info(email_id),
+        }
+
+    def conversation_message_rows(conversation: Conversation) -> list[dict]:
+        """Format every message of a conversation, marking the matching ones.
+
+        Copies of one message in several accounts are separate messages, so rows
+        name their account when a conversation spans more than one.
+        """
+        accounts = {message.account for message in conversation.messages}
+        some_match = len(conversation.matching) < len(conversation.messages)
+        return [
+            message_row(m.email_id, m.subject, m.sender, m.date_str, m.snippet, m.has_attachments)
+            | {
+                "matches": m.email_id in conversation.matching_ids,
+                # When every message matches, marking them says nothing.
+                "marked": some_match and m.email_id in conversation.matching_ids,
+                "account": m.account if len(accounts) > 1 else None,
+            }
+            for m in conversation.messages
+        ]
+
+    def conversation_row(conversation: Conversation) -> dict:
+        """Format a conversation as its newest matching message plus a summary."""
+        newest = conversation.matching[-1]
+        row = message_row(
+            newest.email_id, newest.subject, newest.sender, newest.date_str, newest.snippet, newest.has_attachments
+        )
+        if len(conversation.messages) == 1:
+            return row
+        matching = [(m, get_active_info(m.email_id)) for m in conversation.matching]
+        # Server mail has no local file to move, so selection leaves it out.
+        selectable = [m.email_id for m, active in matching if not (active and active["cached_view"])]
+        return row | {
+            "message_count": len(conversation.messages),
+            "matching_count": len(matching),
+            "selectable_ids": selectable,
+            "participants": _participants(conversation),
+            "has_attachments": any(m.has_attachments for m in conversation.messages),
+            "active": next((active for _, active in matching if active), None),
+        }
+
+    @app.route("/conversation/<email_id>")
+    def conversation_messages(email_id: str):
+        """Render the messages of one list row, marked against the list's search."""
+        list_url = get_back_to_search_url() or "/search"
+        query = parse_qs(urlsplit(list_url).query).get("q", [""])[0].strip()
+        conversation = read_conversation(archive, email_id, query, get_active_infos(), tz=app.config.get("timezone"))
+        if not conversation.messages:
+            abort(404)
+        return render_template(
+            "_conversation_messages.html",
+            messages=conversation_message_rows(conversation),
+            matching_count=len(conversation.matching),
+            conversation_id=email_id,
+            list_url=list_url,
+        )
+
     @app.route("/search")
     def search():
         search_start = time.time()
@@ -913,14 +1032,19 @@ def create_app(
         parse_error = parse_query(query, tz=app.config.get("timezone")).error
 
         # Fetch per_page + 1 to know if there are more results
+        conversation_count = None
         if parse_error:
             raw_results = []
             search_error = parse_error
         else:
+            options = {"limit": per_page + 1, "offset": offset, "sort": sort, "tz": app.config.get("timezone")}
             try:
-                raw_results = archive.search(
-                    query, limit=per_page + 1, offset=offset, sort=sort, tz=app.config.get("timezone")
-                )
+                if app.config["conversations"]:
+                    raw_results, conversation_count = search_conversations(
+                        archive, query, get_active_infos(), **options
+                    )
+                else:
+                    raw_results = archive.search(query, **options)
                 search_error = None
             except Exception as e:
                 raw_results = []
@@ -936,57 +1060,13 @@ def create_app(
         if has_more:
             raw_results = raw_results[:per_page]
 
-        # Format results - use database values, decode MIME headers as needed
-        results = []
-        for msg_id, filename, subject, sender, date_str, snippet, has_attachments in raw_results:
-            # Use values from database - they're already indexed
-            # Only decode MIME-encoded headers if present
-            if subject:
-                if "=?" in subject:
-                    subject = decode_header(subject)
-            else:
-                subject = "(No subject)"
-
-            if sender and "=?" in sender:
-                sender = decode_header(sender)
-
-            if snippet and "=?" in snippet:
-                snippet = decode_header(snippet)
-
-            # Clean up snippet text (remove CSS, padding chars, etc.)
-            if snippet:
-                snippet = _clean_snippet_text(snippet)
-
-            # Extract sender name (without email address)
-            sender_name, sender_email_parsed = parse_email_address(sender) if sender else ("", "")
-            if not sender_name:
-                # Fall back to email or full sender string
-                sender_name = sender_email_parsed or sender or ""
-
-            # Format date as short date (converted to configured timezone)
-            date_short = ""
-            local_dt = _to_local_datetime(date_str, app.config.get("timezone"))
-            if local_dt:
-                date_short = _format_date_short(local_dt, app.config.get("date_format"))
-            elif date_str:
-                # Fall back to extracting date part from string
-                date_short = date_str.split()[0]
-
-            results.append(
-                {
-                    "email_id": msg_id,
-                    "filename": filename,
-                    "subject": subject,
-                    "sender": sender,
-                    "sender_name": sender_name,
-                    "sender_search_url": sender_search_url(sender_name, sender_email_parsed),
-                    "date_str": date_str,
-                    "date_short": date_short,
-                    "snippet": snippet,
-                    "has_attachments": bool(has_attachments),
-                    "active": get_active_info(msg_id),
-                }
-            )
+        if app.config["conversations"]:
+            results = [conversation_row(conversation) for conversation in raw_results]
+        else:
+            results = [
+                message_row(msg_id, subject, sender, date_str, snippet, has_attachments)
+                for msg_id, _, subject, sender, date_str, snippet, has_attachments in raw_results
+            ]
 
         search_time = time.time() - search_start
         return render_template(
@@ -994,6 +1074,7 @@ def create_app(
             stats=stats,
             query=query,
             results=results,
+            conversation_count=conversation_count,
             page=page,
             sort=sort,
             start_idx=offset,
@@ -1336,6 +1417,7 @@ def create_app(
             "page_size": web_config.get("page_size", 20),
             "block_images": web_config.get("block_images", True),
             "auto_scale": web_config.get("auto_scale", True),
+            "conversations": web_config.get("conversations", True),
             "date_format": web_config.get("date_format", ""),
             "detail_date_format": web_config.get("detail_date_format", ""),
             "timezone": web_config.get("timezone", ""),
@@ -1393,6 +1475,10 @@ def create_app(
         auto_scale = request.form.get("auto_scale") == "on"
         web_config["auto_scale"] = auto_scale
         app.config["auto_scale"] = auto_scale
+
+        conversations = request.form.get("conversations") == "on"
+        web_config["conversations"] = conversations
+        app.config["conversations"] = conversations
 
         date_format = request.form.get("date_format", "").strip()
         web_config["date_format"] = date_format if date_format else None
@@ -1652,6 +1738,7 @@ def run_server(
     reload: bool = False,
     allowed_hosts: list = None,
     allowed_origins: list = None,
+    conversations: bool = True,
 ) -> None:
     """Run the web server.
 
@@ -1675,6 +1762,7 @@ def run_server(
         allowed_hosts: Host names and addresses browsers use (default: loopback names)
         allowed_origins: Browser origins for state-changing requests, such as an
             HTTPS proxy's (default: http:// with each allowed host)
+        conversations: List one row per conversation instead of one per message
     """
     if debug and host not in ("127.0.0.1", "localhost", "::1"):
         print("   ERROR: --debug cannot be used with non-localhost --host")
@@ -1719,6 +1807,7 @@ def run_server(
         detail_date_format=detail_date_format,
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
+        conversations=conversations,
     )
     if reload:
         app.config["TEMPLATES_AUTO_RELOAD"] = True

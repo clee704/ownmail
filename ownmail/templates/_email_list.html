@@ -1,29 +1,40 @@
 {# Shared partial for email list rows #}
 {% from '_icons.html' import icon %}
+{% from '_message_row.html' import message_row %}
+{% set list_url = request.full_path.rstrip('?') %}
 <ul class="ownmail-email-list" id="ownmail-email-list">
 {% for result in results %}
-    <li class="ownmail-email-row{% if result.active %} ownmail-email-row-active{% endif %}">
-        <label class="ownmail-email-checkbox" onclick="event.stopPropagation()">
-            <input type="checkbox" aria-label="{% if result.active and result.active.cached_view %}Manage this Active message in your mail client{% else %}Select {{ result.subject or '(No subject)' }}{% endif %}" value="{{ result.email_id }}" onclick="onCheckboxChange(event, this)"{% if result.active and result.active.cached_view %} disabled{% endif %}>
-        </label>
-        {% if result.sender_search_url %}
-        <a href="{{ result.sender_search_url }}" class="ownmail-email-sender" id="sender-{{ loop.index }}" title="Find messages from {{ result.sender_name or result.sender }}" onclick="showLoading(event)">{{ result.sender_name or result.sender }}</a>
-        {% else %}
-        <span class="ownmail-email-sender" id="sender-{{ loop.index }}">{{ result.sender_name or result.sender or '(Unknown)' }}</span>
-        {% endif %}
-        <a href="{{ url_for('view_email', email_id=result.email_id, return_to=request.full_path.rstrip('?')) }}" class="ownmail-email-row-link" aria-labelledby="sender-{{ loop.index }} subject-{{ loop.index }} date-{{ loop.index }}"{% if result.has_attachments %} aria-describedby="attachment-{{ loop.index }}"{% endif %}>
-            <span class="ownmail-email-row-content">
-                <span class="ownmail-email-subject" id="subject-{{ loop.index }}" title="{{ result.subject or '(No subject)' }}">{{ result.subject or '(No subject)' }}</span>
-                {% if result.snippet %}<span class="ownmail-email-snippet">{{ result.snippet }}</span>{% endif %}
+{% if result.message_count %}
+    {% set key = loop.index %}
+    {% set matches_all = result.matching_count == result.message_count %}
+    <li class="ownmail-conversation" data-conversation="{{ result.email_id }}" data-url="{{ url_for('conversation_messages', email_id=result.email_id, return_to=list_url) }}">
+        <div class="ownmail-email-row{% if result.active %} ownmail-email-row-active{% endif %}">
+            <label class="ownmail-email-checkbox" onclick="event.stopPropagation()">
+                <input type="checkbox" autocomplete="off" aria-label="{% if result.selectable_ids %}Select {{ result.selectable_ids | length }} matching message{{ '' if result.selectable_ids | length == 1 else 's' }} in {{ result.subject }}{% else %}Manage these Active messages in your mail client{% endif %}" value="{{ result.selectable_ids | join(',') }}" onclick="onCheckboxChange(event, this)"{% if not result.selectable_ids %} disabled{% endif %}>
+            </label>
+            <span class="ownmail-email-sender ownmail-conversation-summary">
+                <span class="ownmail-conversation-participants" id="sender-{{ key }}" title="{{ result.participants }}">{{ result.participants }}</span>
+                <span class="ownmail-conversation-count" aria-hidden="true">{% if not matches_all %}{{ result.matching_count }} of {% endif %}{{ result.message_count }}{{ icon('chevron-right', 12) }}</span>
+                <span class="ownmail-sr-only" id="count-{{ key }}">{% if matches_all %}{{ result.message_count }} messages{% else %}{{ result.matching_count }} of {{ result.message_count }} messages match{% endif %}</span>
             </span>
-            <span class="ownmail-email-date">
-                {% if result.has_attachments %}
-                <span class="ownmail-email-attachment" title="Has attachments">{{ icon('paperclip') }}<span class="ownmail-sr-only" id="attachment-{{ loop.index }}">Has attachments</span></span>
-                {% endif %}
-                <span id="date-{{ loop.index }}">{{ result.date_short }}</span>
-                <span class="ownmail-loading-spinner" aria-hidden="true"></span>
-            </span>
-        </a>
+            <button type="button" class="ownmail-email-row-link ownmail-conversation-toggle" aria-expanded="false" aria-controls="conversation-{{ key }}" aria-labelledby="sender-{{ key }} count-{{ key }} subject-{{ key }} date-{{ key }}"{% if result.has_attachments %} aria-describedby="attachment-{{ key }}"{% endif %}>
+                <span class="ownmail-email-row-content">
+                    <span class="ownmail-email-subject" id="subject-{{ key }}" title="{{ result.subject }}">{{ result.subject }}</span>
+                    {% if result.snippet %}<span class="ownmail-email-snippet">{{ result.snippet }}</span>{% endif %}
+                </span>
+                <span class="ownmail-email-date">
+                    {% if result.has_attachments %}
+                    <span class="ownmail-email-attachment" title="Has attachments">{{ icon('paperclip') }}<span class="ownmail-sr-only" id="attachment-{{ key }}">Has attachments</span></span>
+                    {% endif %}
+                    <span id="date-{{ key }}">{{ result.date_short }}</span>
+                    <span class="ownmail-loading-spinner" aria-hidden="true"></span>
+                </span>
+            </button>
+        </div>
+        <div class="ownmail-conversation-panel" id="conversation-{{ key }}" role="group" aria-label="Messages in {{ result.subject }}" hidden></div>
     </li>
+{% else %}
+{{ message_row(result, loop.index, list_url) }}
+{%- endif %}
 {% endfor %}
 </ul>

@@ -1,15 +1,55 @@
-var lastCheckedIdx = null;
-var allCheckboxes = Array.from(document.querySelectorAll('.ownmail-email-checkbox input:not(:disabled)'));
+var lastChecked = null;
 
-function getChecked() {
-    return allCheckboxes.filter(function(cb) { return cb.checked; });
+// A conversation row stands for the messages its search matched. Once its
+// messages are loaded, their own checkboxes hold the selection and the row's
+// checkbox summarizes them.
+function enabledCheckboxes() {
+    return Array.from(document.querySelectorAll('.ownmail-email-checkbox input:not(:disabled)'));
+}
+function messageCheckboxes(conversation) {
+    return Array.from(conversation.querySelectorAll('.ownmail-conversation-message input:not(:disabled)'));
+}
+function summarizedConversation(cb) {
+    return cb.closest('.ownmail-conversation-message') ? null : cb.closest('.ownmail-conversation');
+}
+function isLoaded(conversation) {
+    return conversation.querySelector('.ownmail-conversation-messages') !== null;
+}
+function selectedIds() {
+    var ids = [];
+    enabledCheckboxes().forEach(function(cb) {
+        var conversation = summarizedConversation(cb);
+        if (cb.checked && !(conversation && isLoaded(conversation))) ids = ids.concat(cb.value.split(','));
+    });
+    return ids;
+}
+function setChecked(cb, checked) {
+    var conversation = summarizedConversation(cb);
+    cb.checked = checked;
+    cb.indeterminate = false;
+    if (conversation) {
+        messageCheckboxes(conversation).forEach(function(message) {
+            message.checked = checked && message.hasAttribute('data-matches');
+        });
+    }
+}
+function summarizeConversation(conversation) {
+    var messages = messageCheckboxes(conversation);
+    var selected = messages.filter(function(cb) { return cb.checked; });
+    var matching = messages.filter(function(cb) { return cb.hasAttribute('data-matches'); });
+    var summary = conversation.querySelector('.ownmail-email-checkbox input');
+    summary.checked = matching.length > 0 && selected.length === matching.length &&
+        matching.every(function(cb) { return cb.checked; });
+    summary.indeterminate = selected.length > 0 && !summary.checked;
 }
 function updateToolbar() {
-    var checked = getChecked();
+    var selected = selectedIds().length;
+    var rows = enabledCheckboxes().filter(function(cb) { return !cb.closest('.ownmail-conversation-message'); });
     var actions = document.getElementById('ownmail-toolbar-actions');
-    var count = document.getElementById('ownmail-selected-count');
-    count.textContent = checked.length;
-    var selecting = checked.length > 0;
+    var unit = document.getElementById('ownmail-selected-unit');
+    document.getElementById('ownmail-selected-count').textContent = selected;
+    if (unit) unit.textContent = selected === 1 ? 'message' : 'messages';
+    var selecting = selected > 0;
     actions.hidden = !selecting;
     document.getElementById('ownmail-selection-count').hidden = !selecting;
     document.getElementById('ownmail-list-controls').hidden = selecting;
@@ -18,31 +58,36 @@ function updateToolbar() {
     document.getElementById('ownmail-email-list').classList.toggle('ownmail-selecting', selecting);
     var selectAll = document.getElementById('ownmail-select-all');
     if (selectAll) {
-        selectAll.checked = allCheckboxes.length > 0 && checked.length === allCheckboxes.length;
-        selectAll.indeterminate = checked.length > 0 && checked.length < allCheckboxes.length;
+        selectAll.checked = rows.length > 0 && rows.every(function(cb) { return cb.checked; });
+        selectAll.indeterminate = selecting && !selectAll.checked;
     }
 }
 function onCheckboxChange(event, cb) {
-    var idx = allCheckboxes.indexOf(cb);
-    if (event.shiftKey && lastCheckedIdx !== null && idx !== lastCheckedIdx) {
-        var start = Math.min(lastCheckedIdx, idx);
-        var end = Math.max(lastCheckedIdx, idx);
-        for (var i = start; i <= end; i++) {
-            allCheckboxes[i].checked = cb.checked;
+    if (event.shiftKey && lastChecked && lastChecked !== cb) {
+        var visible = enabledCheckboxes().filter(function(box) { return !box.closest('[hidden]'); });
+        var ends = [visible.indexOf(lastChecked), visible.indexOf(cb)].sort(function(a, b) { return a - b; });
+        if (ends[0] >= 0) {
+            visible.slice(ends[0], ends[1] + 1).forEach(function(box) { setChecked(box, cb.checked); });
         }
     }
-    lastCheckedIdx = idx;
+    setChecked(cb, cb.checked);
+    document.querySelectorAll('.ownmail-conversation').forEach(function(conversation) {
+        if (isLoaded(conversation)) summarizeConversation(conversation);
+    });
+    lastChecked = cb;
     updateToolbar();
 }
 function toggleSelectAll(selectAllCb) {
-    allCheckboxes.forEach(function(cb) { cb.checked = selectAllCb.checked; });
+    enabledCheckboxes().forEach(function(cb) {
+        if (!cb.closest('.ownmail-conversation-message')) setChecked(cb, selectAllCb.checked);
+    });
     updateToolbar();
 }
 function clearSelection() {
-    allCheckboxes.forEach(function(cb) { cb.checked = false; });
+    enabledCheckboxes().forEach(function(cb) { setChecked(cb, false); });
     var selectAll = document.getElementById('ownmail-select-all');
     if (selectAll) selectAll.checked = false;
-    lastCheckedIdx = null;
+    lastChecked = null;
     updateToolbar();
     if (selectAll) selectAll.focus();
 }

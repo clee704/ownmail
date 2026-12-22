@@ -1,0 +1,29 @@
+{# One message as a list row. key makes the element IDs unique in the page. #}
+{% from '_icons.html' import icon %}
+{% macro message_row(result, key, list_url, in_conversation=False) %}
+    <li class="ownmail-email-row{% if result.active %} ownmail-email-row-active{% endif %}{% if in_conversation %} ownmail-conversation-message{% endif %}">
+        <label class="ownmail-email-checkbox" onclick="event.stopPropagation()">
+            <input type="checkbox" aria-label="{% if result.active and result.active.cached_view %}Manage this Active message in your mail client{% else %}Select {{ result.subject or '(No subject)' }}{% if in_conversation %} from {{ result.sender_name or result.sender or '(Unknown)' }}, {{ result.date_short }}{% endif %}{% endif %}" value="{{ result.email_id }}"{% if in_conversation %} autocomplete="off"{% if result.matches %} data-matches{% endif %}{% endif %} onclick="onCheckboxChange(event, this)"{% if result.active and result.active.cached_view %} disabled{% endif %}>
+        </label>
+        {% if result.sender_search_url %}
+        <a href="{{ result.sender_search_url }}" class="ownmail-email-sender" id="sender-{{ key }}" title="Find messages from {{ result.sender_name or result.sender }}" onclick="showLoading(event)">{{ result.sender_name or result.sender }}</a>
+        {% else %}
+        <span class="ownmail-email-sender" id="sender-{{ key }}">{{ result.sender_name or result.sender or '(Unknown)' }}</span>
+        {% endif %}
+        <a href="{{ url_for('view_email', email_id=result.email_id, return_to=list_url) }}" class="ownmail-email-row-link" aria-labelledby="sender-{{ key }} subject-{{ key }} date-{{ key }}{% if result.marked %} match-{{ key }}{% endif %}"{% if result.has_attachments %} aria-describedby="attachment-{{ key }}"{% endif %}>
+            <span class="ownmail-email-row-content">
+                {% if result.marked %}<span class="ownmail-match-tag" id="match-{{ key }}">Match</span>{% endif %}
+                <span class="ownmail-email-subject" id="subject-{{ key }}" title="{{ result.subject or '(No subject)' }}">{{ result.subject or '(No subject)' }}</span>
+                {% if result.account %}<span class="ownmail-email-account">{{ result.account }}</span>{% endif %}
+                {% if result.snippet %}<span class="ownmail-email-snippet">{{ result.snippet }}</span>{% endif %}
+            </span>
+            <span class="ownmail-email-date">
+                {% if result.has_attachments %}
+                <span class="ownmail-email-attachment" title="Has attachments">{{ icon('paperclip') }}<span class="ownmail-sr-only" id="attachment-{{ key }}">Has attachments</span></span>
+                {% endif %}
+                <span id="date-{{ key }}">{{ result.date_short }}</span>
+                <span class="ownmail-loading-spinner" aria-hidden="true"></span>
+            </span>
+        </a>
+    </li>
+{% endmacro %}

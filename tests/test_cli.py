@@ -1712,6 +1712,7 @@ class TestMainServeCommand:
             "  date_format: '%Y-%m-%d'\n"
             "  detail_date_format: '%Y-%m-%d %H:%M'\n"
             "  auto_scale: false\n"
+            "  conversations: false\n"
             "  brand_name: MyMail\n"
             "  timezone: Asia/Seoul\n"
             "  allowed_hosts:\n"
@@ -1738,6 +1739,7 @@ class TestMainServeCommand:
         assert kwargs["open_browser"] is True
         assert kwargs["allowed_hosts"] == ["mail.example"]
         assert kwargs["allowed_origins"] == ["https://mail.example"]
+        assert kwargs["conversations"] is False
 
     def test_serve_defaults_without_web_config(self, temp_dir, monkeypatch):
         """With no [web] section, run_server should get the documented defaults."""
@@ -1757,6 +1759,7 @@ class TestMainServeCommand:
         assert args[10] is True  # auto_scale
         assert args[11] == "ownmail"  # brand_name
         assert kwargs["reload"] is False
+        assert kwargs["conversations"] is True
         assert kwargs["allowed_hosts"] is None  # run_server applies the loopback default
         assert kwargs["allowed_origins"] is None  # only each request's own origin
 

@@ -33,7 +33,7 @@
         <script>
         {% include '_list_selection.html' %}
         function restoreSelected() {
-            var ids = getChecked().map(function(cb) { return cb.value; }).join(',');
+            var ids = selectedIds().join(',');
             if (!ids) return;
             ownmailMessageAction({
                 url: '/restore-bulk',
@@ -45,12 +45,11 @@
             });
         }
         function deleteForeverSelected() {
-            var checked = getChecked();
-            var ids = checked.map(function(cb) { return cb.value; }).join(',');
-            if (!ids || !confirm('Permanently delete ' + checked.length + ' email(s)? This cannot be undone.')) return;
+            var ids = selectedIds();
+            if (!ids.length || !confirm('Permanently delete ' + ids.length + ' email(s)? This cannot be undone.')) return;
             ownmailMessageAction({
                 url: '/delete-forever',
-                request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids)},
+                request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids.join(','))},
                 pending: 'Deleting messages forever…',
                 success: 'Messages deleted forever.',
                 failure: 'Could not delete messages forever.',
