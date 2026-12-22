@@ -21,7 +21,7 @@ from pathlib import Path
 
 from ownmail import reconcile, roles, sidecar
 from ownmail.archive import EmailArchive
-from ownmail.database import ArchiveDatabase, set_db_labels
+from ownmail.database import ArchiveDatabase, interruptible_batch, set_db_labels
 from ownmail.parser import EmailParser
 from ownmail.threads import set_thread_inputs
 
@@ -209,15 +209,8 @@ def _rebuild_index(
         interrupted = True
         print("\n\n⏸ Stopping after current email...")
 
-    original_handler = signal.signal(signal.SIGINT, signal_handler)
-
-    # Use a shared connection for batching (much faster on slow disks)
-    batch_conn = sqlite3.connect(db_path)
-    # WAL mode is faster for writes and crash-safe
-    batch_conn.execute("PRAGMA journal_mode = WAL")
-    batch_conn.execute("PRAGMA synchronous = NORMAL")
-
-    try:
+    # A shared connection makes batching much faster on slow disks.
+    with interruptible_batch(db_path, signal_handler) as batch_conn:
         for i, (msg_id, filename, _content_hash, _indexed_hash) in enumerate(emails, 1):
             if interrupted:
                 break
@@ -262,11 +255,6 @@ def _rebuild_index(
 
             # Update progress line
             print(f"\r\033[K  [{i}/{len(emails)}] {rate:.1f}/s | ETA {eta_str:>5} | {short_name}", end="", flush=True)
-    finally:
-        # Commit any remaining updates
-        batch_conn.commit()
-        batch_conn.close()
-        signal.signal(signal.SIGINT, original_handler)
 
     elapsed_total = time.time() - start_time
     print("\n" + "-" * 50)
@@ -351,13 +339,7 @@ def _populate_dates_only(
         interrupted = True
         print("\n\n⏸ Stopping after current email...")
 
-    original_handler = signal.signal(signal.SIGINT, signal_handler)
-
-    batch_conn = sqlite3.connect(db_path)
-    batch_conn.execute("PRAGMA journal_mode = WAL")
-    batch_conn.execute("PRAGMA synchronous = NORMAL")
-
-    try:
+    with interruptible_batch(db_path, signal_handler) as batch_conn:
         for i, (email_id, filename, date_str) in enumerate(emails, 1):
             if interrupted:
                 break
@@ -409,10 +391,6 @@ def _populate_dates_only(
                 elapsed = time.time() - start_time
                 rate = i / elapsed if elapsed > 0 else 0
                 print(f"\r\033[K  [{i}/{len(emails)}] {rate:.0f}/s", end="", flush=True)
-    finally:
-        batch_conn.commit()
-        batch_conn.close()
-        signal.signal(signal.SIGINT, original_handler)
 
     elapsed_total = time.time() - start_time
     print("\n" + "-" * 50)
@@ -497,13 +475,7 @@ def _backfill_thread_inputs(
         interrupted = True
         print("\n\n⏸ Stopping after current email...")
 
-    original_handler = signal.signal(signal.SIGINT, signal_handler)
-
-    batch_conn = sqlite3.connect(db_path)
-    batch_conn.execute("PRAGMA journal_mode = WAL")
-    batch_conn.execute("PRAGMA synchronous = NORMAL")
-
-    try:
+    with interruptible_batch(db_path, signal_handler) as batch_conn:
         for i, (email_id, filename) in enumerate(emails, 1):
             if interrupted:
                 break
@@ -528,10 +500,6 @@ def _backfill_thread_inputs(
                 elapsed = time.time() - start_time
                 rate = i / elapsed if elapsed > 0 else 0
                 print(f"\r\033[K  [{i}/{len(emails)}] {rate:.0f}/s", end="", flush=True)
-    finally:
-        batch_conn.commit()
-        batch_conn.close()
-        signal.signal(signal.SIGINT, original_handler)
 
     elapsed_total = time.time() - start_time
     print("\n" + "-" * 50)
@@ -660,8 +628,8 @@ def _reconcile_label_sidecars(
                 rate = i / elapsed if elapsed > 0 else 0
                 print(f"\r\033[K  [{i}/{len(emails)}] {rate:.0f}/s", end="", flush=True)
     finally:
-        conn.commit()
-        conn.close()
+        with closing(conn):
+            conn.commit()
 
     elapsed_total = time.time() - start_time
     print("\n" + "-" * 50)

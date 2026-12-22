@@ -17,6 +17,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -124,7 +125,7 @@ def repair(archive: Path, database: Path, *, apply: bool = False, backup_dir: Pa
     database = database.resolve(strict=True)
     counts = {"scanned": 0, "matched": 0, "repaired": 0, "index_only": 0, "skipped": 0}
     mode = "rw" if apply else "ro"
-    with sqlite3.connect(database.as_uri() + f"?mode={mode}", uri=True) as conn:
+    with closing(sqlite3.connect(database.as_uri() + f"?mode={mode}", uri=True)) as conn:
         conn.row_factory = sqlite3.Row
         rows = conn.execute("SELECT rowid, email_id, filename, content_hash, email_date, labels FROM emails")
         for row in rows:

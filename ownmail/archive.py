@@ -23,7 +23,7 @@ from typing import Any
 
 from ownmail import roles, sidecar
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
-from ownmail.database import ArchiveDatabase
+from ownmail.database import ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
@@ -423,13 +423,6 @@ class EmailArchive:
             interrupted = True
             print("\n\n⏸ Stopping after current email... (Ctrl-C again to force quit)")
 
-        original_handler = signal.signal(signal.SIGINT, signal_handler)
-
-        # Use shared connection for batching
-        self._batch_conn = sqlite3.connect(self.db.db_path)
-        self._batch_conn.execute("PRAGMA journal_mode = WAL")
-        self._batch_conn.execute("PRAGMA synchronous = NORMAL")
-
         last_rate = 0.0
         last_eta_str = "..."
 
@@ -446,7 +439,13 @@ class EmailArchive:
 
         if progress:
             progress.set_phase("downloading")
+        original_handler = signal.signal(signal.SIGINT, signal_handler)
         try:
+            # Use shared connection for batching
+            self._batch_conn = sqlite3.connect(self.db.db_path)
+            self._batch_conn.execute("PRAGMA journal_mode = WAL")
+            self._batch_conn.execute("PRAGMA synchronous = NORMAL")
+
             i = 0
             while i < len(new_ids) and not interrupted:
                 # Get batch of IDs to download
@@ -638,10 +637,13 @@ class EmailArchive:
                 progress.fail_exception(error, context="archive", errors=1)
             raise
         finally:
-            self._batch_conn.commit()
-            self._batch_conn.close()
-            self._batch_conn = None
-            signal.signal(signal.SIGINT, original_handler)
+            try:
+                if self._batch_conn is not None:
+                    with closing(self._batch_conn):
+                        self._batch_conn.commit()
+            finally:
+                self._batch_conn = None
+                signal.signal(signal.SIGINT, original_handler)
 
         if interrupted and progress:
             progress.fail("interrupted")
@@ -822,8 +824,8 @@ class EmailArchive:
             return "error"
         finally:
             if should_close:
-                conn.commit()
-                conn.close()
+                with closing(conn):
+                    conn.commit()
 
     def register_scanned_email(
         self,
@@ -877,8 +879,8 @@ class EmailArchive:
             return "error"
         finally:
             if should_close:
-                conn.commit()
-                conn.close()
+                with closing(conn):
+                    conn.commit()
 
     @staticmethod
     def _empty_batch_result() -> dict:
@@ -909,13 +911,7 @@ class EmailArchive:
             interrupted = True
             print("\n\n⏸ Stopping after current email... (Ctrl-C again to force quit)")
 
-        original_handler = signal.signal(signal.SIGINT, signal_handler)
-
-        conn = sqlite3.connect(self.db.db_path)
-        conn.execute("PRAGMA journal_mode = WAL")
-        conn.execute("PRAGMA synchronous = NORMAL")
-
-        try:
+        with interruptible_batch(self.db.db_path, signal_handler) as conn:
             for i, filepath in enumerate(files, 1):
                 if interrupted:
                     break
@@ -929,10 +925,6 @@ class EmailArchive:
                 if processed - last_commit_count >= COMMIT_INTERVAL:
                     conn.commit()
                     last_commit_count = processed
-        finally:
-            conn.commit()
-            conn.close()
-            signal.signal(signal.SIGINT, original_handler)
 
         result["interrupted"] = interrupted
         elapsed = time.time() - start_time

@@ -12,7 +12,9 @@ Usage:
 
 import argparse
 import re
+import sqlite3
 import sys
+from contextlib import closing
 from pathlib import Path
 
 # Add parent directory to path for imports
@@ -20,8 +22,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from ownmail.archive import EmailArchive
 from ownmail.config import load_config
-from ownmail.parser import EmailParser
-from ownmail.web import _extract_attachment_filename, decode_header
+from ownmail.message_content import decode_header
+from ownmail.parser import EmailParser, extract_attachment_filename
 
 # Pattern for MIME encoded-word that wasn't decoded
 MIME_ENCODED_RE = re.compile(r"=\?[^?]+\?[BbQq]\?[^?]+\?=")
@@ -117,7 +119,7 @@ def check_email(filepath: Path, verbose: bool = False) -> list[dict]:
             content_disposition = str(part.get("Content-Disposition", ""))
             if "attachment" in content_disposition:
                 # Use our proper extraction function (same as web interface)
-                filename = _extract_attachment_filename(part)
+                filename = extract_attachment_filename(part)
 
                 if has_replacement_chars(filename):
                     issues.append({"field": "attachment", "type": "replacement_char", "value": filename[:100]})
@@ -153,12 +155,8 @@ def main():
     archive = EmailArchive(archive_root)
 
     # Get all emails from database
-    import sqlite3
-
-    conn = sqlite3.connect(archive.db.db_path)
-    cursor = conn.execute("SELECT message_id, filename FROM emails ORDER BY email_date DESC")
-    emails = cursor.fetchall()
-    conn.close()
+    with closing(sqlite3.connect(archive.db.db_path)) as conn:
+        emails = conn.execute("SELECT message_id, filename FROM emails ORDER BY email_date DESC").fetchall()
 
     if args.limit:
         emails = emails[: args.limit]

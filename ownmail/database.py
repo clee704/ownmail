@@ -2,6 +2,7 @@
 
 import hashlib
 import re
+import signal
 import sqlite3
 from contextlib import closing, contextmanager
 from datetime import datetime
@@ -20,6 +21,26 @@ def set_db_labels(conn: sqlite3.Connection, rowid: int, labels: list[str], email
             "INSERT OR IGNORE INTO email_labels (email_rowid, label, email_date) VALUES (?, ?, ?)",
             (rowid, label, email_date),
         )
+
+
+@contextmanager
+def interruptible_batch(db_path: Path, on_interrupt):
+    """Yield a WAL connection for a batch loop while on_interrupt handles Ctrl-C.
+
+    Exit always commits, even after an error, so finished work is not repeated.
+    The connection closes and the previous handler returns even if that commit fails.
+    """
+    original_handler = signal.signal(signal.SIGINT, on_interrupt)
+    try:
+        with closing(sqlite3.connect(db_path)) as conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA synchronous = NORMAL")
+            try:
+                yield conn
+            finally:
+                conn.commit()
+    finally:
+        signal.signal(signal.SIGINT, original_handler)
 
 
 class ArchiveDatabase:
