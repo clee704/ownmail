@@ -232,3 +232,28 @@ def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relev
         options.update(limit=-1 if limit < 0 else limit - len(page), offset=max(0, start - len(ordered)))
         page += archive.db.search(query, _active_ids=linked_ids, _active=False, **options)
     return [row[:-1] for row in page]
+
+
+def search_matches(archive, query: str, links: dict[str, str], *, sort: str, tz=None, only_ids=None) -> list[tuple]:
+    """Return every match of a query in both indexes, merged as search merges them, unordered.
+
+    Each match is (email_id, email_date, rank, active). A cached copy of an
+    archived message counts as the archived one. links comes from archive_links,
+    and only_ids limits the search to those messages.
+    """
+    options = {"sort": sort, "tz": tz, "_matches_only": True, "_only_ids": only_ids}
+    linked_ids = set(links.values())
+    rows = archive.db.search(query, _active_ids=linked_ids, **options)
+    matches = {row[0]: (*row, row[0] in linked_ids) for row in rows}
+    cache = archive.active_cache()
+    if cache is None:
+        return list(matches.values())
+    for cached_id, email_date, rank in cache.db.search(query, _active_ids=None, _archived_ids=set(links), **options):
+        email_id = links.get(cached_id, cached_id)
+        if email_id == cached_id:
+            try:
+                cache.path(cached_id)
+            except (OSError, ValueError):
+                continue
+        matches.setdefault(email_id, (email_id, email_date, rank, True))
+    return list(matches.values())

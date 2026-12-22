@@ -176,3 +176,8 @@ def thread_member_ids(conn: sqlite3.Connection, email_id: str) -> list[str]:
             raise
         return [email_id]
     return sorted({email_id, *(row[0] for row in rows)})
+
+
+def thread_ids(conn: sqlite3.Connection) -> dict[str, str]:
+    """Map every message in a multi-message thread to its thread ID."""
+    return dict(conn.execute("SELECT email_id, thread_id FROM thread_members"))

@@ -1,6 +1,7 @@
 """SQLite database for tracking emails and full-text search."""
 
 import hashlib
+import json
 import re
 import signal
 import sqlite3
@@ -1103,6 +1104,8 @@ class ArchiveDatabase:
         _active: bool | None = None,
         _with_order: bool = False,
         _raise_fts_errors: bool = False,
+        _matches_only: bool = False,
+        _only_ids: set[str] | None = None,
     ) -> list[tuple]:
         """Search emails.
 
@@ -1117,6 +1120,9 @@ class ArchiveDatabase:
             _active: Keep only the emails in _active_ids (True) or only the others (False)
             _with_order: Append each row's sort value and break ties by email_id
             _raise_fts_errors: Raise ValueError instead of returning no matches for invalid FTS
+            _matches_only: Return (email_id, email_date, rank) for every match, unordered;
+                rank is None unless sorting a text search by relevance
+            _only_ids: Consider only these emails
 
         Returns:
             List of (email_id, filename, subject, sender, date_str, snippet, has_attachments)
@@ -1158,6 +1164,10 @@ class ArchiveDatabase:
             if account:
                 where_clauses.append("e.account = ?")
                 params.append(account)
+
+            if _only_ids is not None:
+                where_clauses.append("e.email_id IN (SELECT value FROM json_each(?))")
+                params.append(json.dumps(sorted(_only_ids)))
 
             # Add WHERE clauses from parsed query
             # Handle special markers that need custom handling
@@ -1207,7 +1217,7 @@ class ArchiveDatabase:
                 elif clause in {"__LABEL__", "__NOT_LABEL__"}:
                     label = parsed.params[param_idx]
                     param_idx += 1
-                    if clause == "__LABEL__" and _with_order:
+                    if clause == "__LABEL__" and (_with_order or _matches_only):
                         # A JOIN repeats an email whose labels differ only in case and
                         # sorts by its own date copy, which would break the merged order.
                         where_clauses.append(
@@ -1277,6 +1287,23 @@ class ArchiveDatabase:
             # Match the consolidated search's tie order before limiting either index.
             ascending = sort == "date_asc" or (sort == "relevance" and parsed.has_fts())
             tie_order = (", e.email_id ASC" if ascending else ", e.email_id DESC") if _with_order else ""
+
+            if _matches_only:
+                rank = "f.rank" if parsed.has_fts() and sort == "relevance" else "NULL"
+                fts_join = "JOIN emails_fts f ON f.rowid = e.rowid" if parsed.has_fts() else ""
+                fts_match = "f.emails_fts MATCH ? AND " if parsed.has_fts() else ""
+                return self._search_rows(
+                    conn,
+                    f"""
+                    SELECT e.email_id, e.email_date, {rank}
+                    FROM emails e
+                    {fts_join}
+                    {join_sql}
+                    WHERE {fts_match}{where_sql}
+                    """,
+                    ([fts_query] if fts_match else []) + params,
+                    _raise_fts_errors,
+                )
 
             # If there's a text search query, use FTS
             if fts_query.strip():
