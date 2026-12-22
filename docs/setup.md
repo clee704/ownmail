@@ -75,12 +75,12 @@ sources:
 The account reference identifies an entry in the system keychain; it is not the
 password. Relative archive paths are resolved from the working directory.
 
-Run commands from the directory containing `config.yaml`, or give its path after
+Run commands from the directory containing `config.yaml`, or give its path before
 the command:
 
 ```bash
-ownmail download --config /path/to/config.yaml
-ownmail serve --config /path/to/config.yaml
+ownmail --config /path/to/config.yaml download
+ownmail --config /path/to/config.yaml serve
 ```
 
 [config.example.yaml](../config.example.yaml) documents additional sources,
@@ -131,11 +131,15 @@ Environment=OWNMAIL_PASSPHRASE_FILE=%d/ownmail
 ExecStart=/usr/local/bin/ownmail download
 ```
 
-Under cron, keep the passphrase in a file that only the ownmail user can read:
+Under cron, keep the passphrase in a file that only the ownmail user can read, and
+start in the directory of `config.yaml`:
 
 ```text
-0 * * * * OWNMAIL_PASSPHRASE_FILE=$HOME/.ownmail-passphrase ownmail download --config /srv/mail/config.yaml
+0 * * * * cd /srv/mail && OWNMAIL_PASSPHRASE_FILE=$HOME/.ownmail-passphrase /usr/local/bin/ownmail download
 ```
+
+`ownmail serve` also needs the file or the variable for downloads that you start in
+the browser, because a web page cannot ask for the passphrase.
 
 The encryption protects copies of the credential file, such as backups. It does
 not stop someone who controls the ownmail user, because a scheduled job must be

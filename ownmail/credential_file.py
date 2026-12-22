@@ -10,6 +10,7 @@ import base64
 import getpass
 import json
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -34,6 +35,7 @@ SCRYPT = {"n": 2**15, "r": 8, "p": 3}
 # Upper bounds for a file's own parameters, so a damaged one cannot exhaust memory
 MAX_SCRYPT = {"n": 2**17, "r": 8, "p": 16}
 LOCK_SECONDS = 10
+_NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
 
 class CredentialFileError(KeyringError):
@@ -77,6 +79,10 @@ def _read_passphrase(path: Path, new: bool) -> str:
         )
     if not passphrase:
         raise CredentialFileError("The passphrase is empty")
+    try:
+        passphrase.encode()
+    except UnicodeEncodeError:
+        raise CredentialFileError("The passphrase is not UTF-8 text") from None
     return passphrase
 
 
@@ -120,19 +126,18 @@ class CredentialFile(KeyringBackend):
     def _read(self) -> tuple[dict | None, dict]:
         """Return the file's header and secrets. A missing file holds none."""
         try:
-            descriptor = os.open(self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with open(self.path, "rb", opener=lambda path, flags: os.open(path, flags | _NO_FOLLOW)) as file:
+                status = os.fstat(file.fileno())
+                raw = file.read()
         except FileNotFoundError:
             return None, {}
         except OSError as e:
             raise CredentialFileError(f"Cannot open {self.path}: {e.strerror}") from None
-        with os.fdopen(descriptor, "rb") as file:
-            if os.name != "nt":
-                status = os.fstat(descriptor)
-                if status.st_uid != os.getuid():
-                    raise CredentialFileError(f"{self.path} belongs to another user")
-                if status.st_mode & 0o077:
-                    raise CredentialFileError(f"Other users can access {self.path}. Run: chmod 600 {self.path}")
-            raw = file.read()
+        if os.name != "nt":
+            if status.st_uid != os.getuid():
+                raise CredentialFileError(f"{self.path} belongs to another user")
+            if status.st_mode & 0o077:
+                raise CredentialFileError(f"Other users can access {self.path}. Run: chmod 600 {self.path}")
         try:
             document = json.loads(raw)
             if document["version"] != VERSION:
@@ -144,7 +149,7 @@ class CredentialFile(KeyringBackend):
                 raise ValueError("Unusable parameters")
             nonce, data = (base64.b64decode(document[name], validate=True) for name in ("nonce", "data"))
             key = self._key(header)
-        except (ValueError, TypeError, KeyError):
+        except (ValueError, TypeError, KeyError, RecursionError):
             raise CredentialFileError(f"{self.path} is damaged") from None
         try:
             return header, json.loads(AESGCM(key).decrypt(nonce, data, self._authenticated(header)))
@@ -193,6 +198,8 @@ class CredentialFile(KeyringBackend):
         """Hold the file's lock, because a download and the web server can both save a token."""
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if stat.S_IMODE(self.path.parent.stat().st_mode) & 0o077:
+                self.path.parent.chmod(0o700)  # Another user could hold the lock file
             lock = ProcessLock(self.path.with_name("credentials.lock"))
             deadline = time.monotonic() + LOCK_SECONDS
             while True:

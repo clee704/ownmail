@@ -1,5 +1,6 @@
 """The encrypted credential file: what it stores, protects and refuses."""
 
+import base64
 import json
 import os
 import stat
@@ -12,6 +13,8 @@ from unittest.mock import MagicMock, patch
 
 import keyring
 import pytest
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from google.oauth2.credentials import Credentials
 from keyring.backend import KeyringBackend
 from keyring.backends.fail import Keyring as NoKeyring
@@ -103,7 +106,7 @@ def test_a_wrong_passphrase_never_replaces_the_file(path, monkeypatch):
     "change,message",
     [
         ({"version": 2}, "cannot read"),
-        ({"n": 2**30}, "damaged"),
+        ({"n": 2**18}, "damaged"),
         ({"n": "16"}, "damaged"),
         ({"p": 0}, "damaged"),
         ({"p": 2}, "wrong, or"),
@@ -119,7 +122,9 @@ def test_a_changed_file_is_refused(path, change, message):
         CredentialFile(path).get_password("s", "u")
 
 
-@pytest.mark.parametrize("content", ["", "[]", "{}", "\ufffd"])
+@pytest.mark.parametrize(
+    "content", ["", "[]", "{}", "\ufffd", "[" * 200_000], ids=["empty", "list", "object", "text", "deep"]
+)
 def test_a_file_of_another_kind_is_refused(path, content):
     path.parent.mkdir(parents=True)
     path.write_text(content)
@@ -128,12 +133,37 @@ def test_a_file_of_another_kind_is_refused(path, content):
         CredentialFile(path).get_password("s", "u")
 
 
-def test_a_file_that_others_can_open_is_refused(path):
+def test_a_directory_in_its_place_is_refused(path):
+    path.mkdir(parents=True)
+    for use in (lambda s: s.get_password("s", "u"), lambda s: s.set_password("s", "u", "x")):
+        with pytest.raises(CredentialFileError, match="Cannot open .*: Is a directory"):
+            use(CredentialFile(path))
+
+
+def test_the_settings_in_the_file_are_authenticated(path):
+    store = CredentialFile(path)
+    store.set_password("s", "u", "secret")
+    document = json.loads(path.read_text())
+    nonce, data = (base64.b64decode(document[name]) for name in ("nonce", "data"))
+    with pytest.raises(InvalidTag):
+        AESGCM(store._key(credential_file._header(document))).decrypt(nonce, data, None)
+
+
+def test_an_existing_directory_becomes_private(path):
+    path.parent.mkdir(parents=True, mode=0o755)
     CredentialFile(path).set_password("s", "u", "secret")
-    path.chmod(0o640)
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o604])
+def test_a_file_that_others_can_open_is_refused(path, mode):
+    CredentialFile(path).set_password("s", "u", "secret")
+    path.chmod(mode)
     with pytest.raises(CredentialFileError, match="chmod 600"):
         CredentialFile(path).get_password("s", "u")
     path.chmod(0o600)
+    with patch("os.getuid", return_value=os.getuid() + 1), pytest.raises(CredentialFileError, match="another user"):
+        CredentialFile(path).get_password("s", "u")
     target = path.rename(path.with_name("elsewhere"))
     path.symlink_to(target)
     with pytest.raises(CredentialFileError, match="Cannot open"):
@@ -197,8 +227,28 @@ class TestPassphrase:
 
     def test_an_empty_passphrase_is_refused(self, monkeypatch):
         monkeypatch.setenv(credential_file.PASSPHRASE, "")
-        with pytest.raises(CredentialFileError, match="empty"):
+        with pytest.raises(CredentialFileError, match="The passphrase is empty"):
             self.read()
+
+    def test_a_passphrase_that_is_not_text_is_refused(self, monkeypatch):
+        monkeypatch.setenv(credential_file.PASSPHRASE, "inv\udcffented")
+        with pytest.raises(CredentialFileError, match="not UTF-8"):
+            self.read()
+
+    def test_the_prompt_comes_before_the_lock(self, monkeypatch):
+        path = credential_file.default_path()
+        CredentialFile(path).set_password("s", "u", "secret")
+        monkeypatch.delenv(credential_file.PASSPHRASE)
+        monkeypatch.setattr(sys, "stdin", MagicMock(isatty=lambda: True))
+
+        def answer(_):
+            with credential_file.ProcessLock(path.with_name("credentials.lock")):
+                return "correct horse"
+
+        with patch("getpass.getpass", side_effect=answer) as prompt:
+            CredentialFile(path).set_password("s", "v", "x")
+            CredentialFile(path).delete_password("s", "v")
+        assert prompt.call_count == 2
 
     def test_a_run_without_a_passphrase_names_the_choices(self, monkeypatch):
         monkeypatch.delenv(credential_file.PASSPHRASE)
@@ -264,8 +314,23 @@ def test_cleanup_reports_a_missing_passphrase(path, monkeypatch):
     monkeypatch.delenv(credential_file.PASSPHRASE)
     credential_file.use_credential_file()
     provider = MagicMock(account=ACCOUNT, _keychain=KeychainStorage())
-    with pytest.raises(CredentialFileError, match="No passphrase"):
-        cleanup_auth.authenticate(provider)
+    expiry = datetime.now(timezone.utc) + timedelta(hours=1)
+    creds = Credentials("t", "r", None, "https://t.example", "c", "s", ["scope"], granted_scopes=["scope"])
+    creds.expiry = expiry.replace(tzinfo=None)
+    refreshed = MagicMock(valid=False)
+    refreshed.refresh = lambda _: refreshed.configure_mock(valid=True, token="new")
+    failing_save = MagicMock(account=ACCOUNT)
+    failing_save._keychain.load_gmail_cleanup_token.return_value = refreshed
+    failing_save._keychain.save_gmail_cleanup_token.side_effect = CredentialFileError("No passphrase")
+    with patch.object(cleanup_auth, "_validate_credentials"), patch.object(cleanup_auth, "_service_for_account"):
+        for use in (
+            lambda: cleanup_auth.authorize(provider),
+            lambda: cleanup_auth.authenticate(provider),
+            lambda: cleanup_auth.authenticate(failing_save),
+            lambda: KeychainStorage().save_gmail_cleanup_token(ACCOUNT, creds),
+        ):
+            with pytest.raises(CredentialFileError, match="No passphrase"):
+                use()
 
 
 def test_helper_processes_do_not_get_the_passphrase(tmp_path, monkeypatch):

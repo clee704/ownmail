@@ -35,8 +35,8 @@ Recommendation: A.
   ownmail never switches by itself, so a keychain that is only locked is not
   replaced by a second set of secrets.
 - **File.** `~/.config/ownmail/credentials`, or under `XDG_CONFIG_HOME`, with
-  mode 0600 in a directory with mode 0700. ownmail refuses a file that others can
-  read. It stays outside the archive, which people copy and back up. Each write
+  mode 0600 in a directory with mode 0700, which ownmail also gives to a directory
+  that exists. ownmail refuses a file that others can read. It stays outside the archive, which people copy and back up. Each write
   goes to a temporary file that replaces the old one, under a lock, because a
   scheduled download and the web server can both refresh a token.
 - **Encryption.** AES-256-GCM over the whole record set with a new random nonce
