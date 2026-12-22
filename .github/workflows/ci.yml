@@ -78,9 +78,7 @@ jobs:
       # AppArmor. Lift the restriction on the runner; ownmail keeps the sandbox.
       - name: Allow the Chromium sandbox
         if: matrix.python-version == '3.12'
-        run: |
-          sysctl kernel.apparmor_restrict_unprivileged_userns
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: pytest
         env:

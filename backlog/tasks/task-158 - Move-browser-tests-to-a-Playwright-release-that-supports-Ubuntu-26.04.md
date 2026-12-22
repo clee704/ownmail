@@ -1,10 +1,10 @@
 ---
 id: TASK-158
 title: Move browser tests to a Playwright release that supports Ubuntu 26.04
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-11-28 05:40'
-updated_date: '2026-12-22 12:11'
+updated_date: '2026-12-22 12:20'
 labels: []
 dependencies: []
 priority: low
@@ -19,9 +19,9 @@ GitHub's ubuntu-latest image moved to Ubuntu 26.04. The sanitizer's Playwright d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The sanitizer's Playwright devDependency names a release that installs Chromium on Ubuntu 26.04
-- [ ] #2 The required browser tests pass on that release
-- [ ] #3 CI's test job runs on ubuntu-latest
+- [x] #1 The sanitizer's Playwright devDependency names a release that installs Chromium on Ubuntu 26.04
+- [x] #2 The required browser tests pass on that release
+- [x] #3 CI's test job runs on ubuntu-latest
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -33,5 +33,11 @@ GitHub's ubuntu-latest image moved to Ubuntu 26.04. The sanitizer's Playwright d
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-The ubuntu-24.04 stopgap landed in a later commit than this task's filing, so master and PR CI stayed red at "Install browser tests" until then. Only the test job is pinned; the lint job installs no browser and stays on ubuntu-latest. Dropping the pin is AC #3.
+Raised Playwright to 1.66.1, the current release. Its nativeDeps.ts has an ubuntu26.04-x64 entry, which 1.58.0 lacks. npm install changed only Playwright and its own packages; the runtime sanitizer packages kept their versions.
+
+Local results with browser tests required: the browser suites, the real-renderer PDF tests and the sanitizer tests passed on Chromium 161. The same suites except the sanitizer tests passed on WebKit 27.2 with one skip.
+
+CI run 51054922943 passed on ubuntu-latest, image ubuntu-26.04, for Python 3.10, 3.11 and 3.12. The 3.12 job installed Chromium's system dependencies and required the browser tests.
+
+The AppArmor step still applies: that run read kernel.apparmor_restrict_unprivileged_userns = 1 before the step cleared it. The step stays, and the temporary read was removed.
 <!-- SECTION:NOTES:END -->
