@@ -25,6 +25,7 @@ from ownmail.keychain import KeychainStorage
 from ownmail.providers import cleanup_auth
 
 ACCOUNT = "reader@example.org"
+DAMAGED = "^[^,]* is damaged"  # Without the hint that the passphrase may be wrong
 
 
 @pytest.fixture(autouse=True)
@@ -106,12 +107,12 @@ def test_a_wrong_passphrase_never_replaces_the_file(path, monkeypatch):
     "change,message",
     [
         ({"version": 2}, "cannot read"),
-        ({"n": 2**18}, "damaged"),
-        ({"n": "16"}, "damaged"),
-        ({"p": 0}, "damaged"),
+        ({"n": 2**18}, DAMAGED),
+        ({"n": "16"}, DAMAGED),
+        ({"p": 0}, DAMAGED),
         ({"p": 2}, "wrong, or"),
         ({"salt": "AAAA"}, "wrong, or"),
-        ({"nonce": "!"}, "damaged"),
+        ({"nonce": "!"}, DAMAGED),
         ({"data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, "wrong, or"),
     ],
 )
@@ -129,7 +130,7 @@ def test_a_file_of_another_kind_is_refused(path, content):
     path.parent.mkdir(parents=True)
     path.write_text(content)
     path.chmod(0o600)
-    with pytest.raises(CredentialFileError, match="damaged"):
+    with pytest.raises(CredentialFileError, match=DAMAGED):
         CredentialFile(path).get_password("s", "u")
 
 
