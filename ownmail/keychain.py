@@ -1,10 +1,12 @@
-"""Secure credential storage using system keychain."""
+"""Secure credential storage using the system keychain, or an encrypted file."""
 
 import json
 from datetime import datetime, timezone
 
 import keyring
 from google.oauth2.credentials import Credentials
+
+from ownmail.credential_file import CredentialFileError
 
 # Service name for all ownmail credentials
 SERVICE = "ownmail"
@@ -43,7 +45,10 @@ def _cleanup_credentials(data: dict) -> Credentials:
 
 
 class KeychainStorage:
-    """Store credentials securely in the system keychain.
+    """Store credentials securely through keyring.
+
+    keyring uses the system keychain, or the encrypted file that
+    `credential_store: file` turns on (see credential_file.py).
 
     Keychain structure:
     - Service: "ownmail" (constant)
@@ -62,6 +67,10 @@ class KeychainStorage:
             service: Keychain service name (default: "ownmail")
         """
         self.service = service
+
+    def check_available(self) -> None:
+        """Raise NoKeyringError when this system has no place to store credentials."""
+        keyring.get_password(self.service, "client-credentials/gmail")
 
     # -------------------------------------------------------------------------
     # Client Credentials (per provider)
@@ -197,6 +206,8 @@ class KeychainStorage:
             raise ValueError("Invalid cleanup authorization") from None
         try:
             keyring.set_password(self.service, f"oauth-token-cleanup/{account}", token_json)
+        except CredentialFileError:
+            raise
         except Exception:
             raise RuntimeError("Could not save cleanup authorization") from None
 
@@ -209,6 +220,8 @@ class KeychainStorage:
             if not token_json:
                 return None
             return _cleanup_credentials(json.loads(token_json))
+        except CredentialFileError:
+            raise  # Says what to do, and never contains a secret
         except Exception:
             return None
 

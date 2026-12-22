@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 
 from flask import Flask
 
+from ownmail.credential_file import helper_environment
 from ownmail.export import _export_rows, _publish_file, _read_source
 from ownmail.message_render import render_message_document
 from ownmail.sanitizer import HtmlSanitizer
@@ -46,6 +47,7 @@ def _run_renderer(node: str, *args: str, timeout: float) -> None:
                     [node, str(_RENDERER), *args],
                     stdout=subprocess.DEVNULL,
                     stderr=diagnostics,
+                    env=helper_environment(),
                     start_new_session=os.name == "posix",
                 )
             finally:

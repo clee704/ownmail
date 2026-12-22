@@ -23,6 +23,7 @@ import time
 from pathlib import Path
 from queue import Empty, Queue
 
+from ownmail.credential_file import helper_environment
 from ownmail.download_lock import LockHeld, ProcessLock
 
 logger = logging.getLogger(__name__)
@@ -295,6 +296,7 @@ class HtmlSanitizer:
             result = subprocess.run(
                 [npm, "install", scope, "--no-fund", "--no-audit", "--no-update-notifier", *_NPM_NETWORK_ARGS],
                 cwd=_SANITIZER_DIR,
+                env=helper_environment(),
                 capture_output=True,
                 text=True,
                 timeout=_NPM_TIMEOUT,
@@ -403,6 +405,7 @@ class HtmlSanitizer:
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=_SANITIZER_DIR,
+                env=helper_environment(),
                 text=True,
                 bufsize=1,  # Line-buffered
             )

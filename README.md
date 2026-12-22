@@ -54,7 +54,8 @@ Requires **Python 3.10+**, **Git**, and [pipx](https://pipx.pypa.io/stable/).
 For the web interface, also install a supported
 [Node.js LTS release](https://nodejs.org/en/download) with npm: **22.22.2** or later
 in the 22 line, **24.15** or later in the 24 line, or **26** or later. Connecting a
-mail provider requires a working system keychain.
+mail provider requires a working system keychain, or on a server the
+[encrypted credential file](docs/setup.md#servers-without-a-keychain).
 
 ```bash
 pipx install "git+https://github.com/clee704/ownmail.git@master"
@@ -496,7 +497,8 @@ source; the archived total still covers the whole archive.
 
 ## Privacy and security
 
-Credentials are stored in the system keychain. Messages, attachments, label
+Credentials are stored in the system keychain, or in an
+[encrypted file](docs/setup.md#servers-without-a-keychain) if you choose it. Messages, attachments, label
 sidecars, the search index, and account configuration remain on your filesystem
 and can contain sensitive information. Use encrypted storage and protect your
 backups; ownmail does not encrypt the archive itself.

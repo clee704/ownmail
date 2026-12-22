@@ -4,6 +4,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from keyring.errors import NoKeyringError
+
 from ownmail import __version__, roles
 from ownmail.archive import EmailArchive
 from ownmail.config import (
@@ -15,6 +17,7 @@ from ownmail.config import (
     parse_secret_ref,
     validate_config,
 )
+from ownmail.credential_file import use_credential_file
 from ownmail.download_lock import DownloadInProgress, DownloadLock
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
@@ -277,7 +280,7 @@ def _setup_imap(
 
     # Save password to keychain
     keychain.save_imap_password(account_email, password)
-    print(f"✓ Password saved to system keychain for {account_email}")
+    print(f"✓ Password saved for {account_email}")
 
     # Get source name
     if not source_name:
@@ -380,7 +383,7 @@ def _setup_oauth(
             print(f"❌ Error: {e}")
             sys.exit(1)
 
-        print("✓ OAuth client credentials saved to keychain")
+        print("✓ OAuth client credentials saved")
         print()
 
     # Now set up an account
@@ -1438,6 +1441,9 @@ Examples:
                     progress.fail("config")
                 sys.exit(1)
 
+        if config.get("credential_store") == "file":
+            use_credential_file()
+
         # Determine config file path for potential updates
         config_path = args.config.resolve() if args.config else None
         if not config_path:
@@ -1457,6 +1463,7 @@ Examples:
         operation = None
         if args.command == "setup":
             keychain = KeychainStorage()
+            keychain.check_available()
             cmd_setup(keychain, config, config_path, method=getattr(args, "method", None))
             if not cmd_setup_web():
                 sys.exit(1)
@@ -1586,6 +1593,13 @@ Examples:
                     conversations=conversations,
                 )
 
+    except NoKeyringError as e:
+        if progress:
+            progress.fail_exception(e, context=operation)
+        print("\n❌ Error: This system has no keychain where ownmail can store credentials.")
+        print("   To store them in an encrypted file, add 'credential_store: file' to config.yaml.")
+        print("   See 'Servers without a keychain' in docs/setup.md.")
+        sys.exit(1)
     except DownloadInProgress as e:
         if progress:
             progress.fail("busy")

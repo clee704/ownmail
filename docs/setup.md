@@ -4,7 +4,8 @@
 
 ## Email providers
 
-`ownmail setup` connects a provider, saves its credentials in the system keychain,
+`ownmail setup` connects a provider, saves its credentials in the system keychain
+(or in an [encrypted file](#servers-without-a-keychain) on a server without one),
 and creates `config.yaml` in your working directory. It asks where to store the
 archive. Running setup again can add another source. Setup then installs the web
 interface's sanitizer dependencies; see
@@ -52,7 +53,7 @@ ownmail setup --method oauth
 Supply the client credential JSON when prompted and complete browser consent.
 See [Google's desktop OAuth setup guide](https://developers.google.com/workspace/gmail/api/quickstart/python#set_up_your_environment)
 for the current console steps. Ownmail stores the imported credentials and token
-in the system keychain; protect the downloaded JSON file as well.
+in the system keychain or the encrypted file; protect the downloaded JSON file as well.
 
 ## Configuration
 
@@ -86,6 +87,67 @@ ownmail serve --config /path/to/config.yaml
 a separate database directory, download filters, and web settings. The web
 Settings page controls appearance, date formats, time zone, page size, and
 remote content preferences.
+
+## Servers without a keychain
+
+A Linux server without a desktop session usually has no keychain. ownmail can keep
+its credentials in one encrypted file instead. Turn it on in `config.yaml` before
+you run setup:
+
+```yaml
+archive_root: ./archive
+credential_store: file
+```
+
+`ownmail setup` then asks for a new passphrase and writes
+`~/.config/ownmail/credentials` (under `$XDG_CONFIG_HOME` if that is set). The
+file is outside the archive, so a copy of the archive does not contain it.
+Without this setting, ownmail uses only the system keychain. The
+`keychain:` entries in the configuration stay the same with either store.
+
+ownmail takes the passphrase from the first of these:
+
+1. The file whose path is in `OWNMAIL_PASSPHRASE_FILE`. A line break at its end is
+   ignored.
+2. The variable `OWNMAIL_PASSPHRASE`. Other programs of the same user can read it.
+3. A prompt, when ownmail runs in a terminal.
+
+For a scheduled download, use the first. Docker and Podman secrets are such files,
+for example `OWNMAIL_PASSPHRASE_FILE=/run/secrets/ownmail`. With systemd, encrypt
+the passphrase for this machine as root:
+
+```bash
+systemd-ask-password -n | systemd-creds encrypt --name=ownmail - /etc/ownmail.cred
+```
+
+Then load it in the service that runs ownmail:
+
+```ini
+[Service]
+User=mail-archive
+WorkingDirectory=/srv/mail
+LoadCredentialEncrypted=ownmail:/etc/ownmail.cred
+Environment=OWNMAIL_PASSPHRASE_FILE=%d/ownmail
+ExecStart=/usr/local/bin/ownmail download
+```
+
+Under cron, keep the passphrase in a file that only the ownmail user can read:
+
+```text
+0 * * * * OWNMAIL_PASSPHRASE_FILE=$HOME/.ownmail-passphrase ownmail download --config /srv/mail/config.yaml
+```
+
+The encryption protects copies of the credential file, such as backups. It does
+not stop someone who controls the ownmail user, because a scheduled job must be
+able to read the passphrase. Keep the passphrase out of the backups that contain
+the credential file.
+
+If you lose the passphrase, or want another one, delete the credential file and run
+`ownmail setup` again. Your mail is not affected. Setup also stores the credentials
+again when you switch between the keychain and the file.
+
+Gmail sign-in with OAuth opens a browser on the machine that runs setup, so use
+[IMAP with an app password](#imap-with-an-app-password) on a server without one.
 
 ## Browser and mobile access
 
