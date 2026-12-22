@@ -4,6 +4,7 @@ title: Headless server support — encrypted file fallback for keyring-less host
 status: To Do
 assignee: []
 created_date: '2026-07-24 20:29'
+updated_date: '2026-12-22 17:34'
 labels: []
 milestone: m-4
 dependencies: []
@@ -27,3 +28,9 @@ Touches credential handling, which is a STOP-and-ask area per AGENTS.md: get the
 - [ ] #2 Keyring remains the default when one is available; the file fallback is opt-in or auto-detected, never silently preferred
 - [ ] #3 Credential file is encrypted at rest with restrictive permissions, and the passphrase never lands in argv or logs
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Design proposed in doc-13 on 2026-12-22. The maintainer confirmed that ownmail should support servers without a keychain. The design still needs approval before implementation.
+<!-- SECTION:NOTES:END -->
