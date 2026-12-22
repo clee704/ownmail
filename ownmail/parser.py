@@ -262,11 +262,13 @@ def _validate_decoded_text(text: str, min_readable_ratio: float = 0.7) -> bool:
 def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str | None:
     """Try to decode payload with given encoding and validate result.
 
-    Returns decoded text if successful and valid, None otherwise.
+    Returns decoded text if successful and valid, None otherwise. Latin-1 is
+    read as Windows-1252, as browsers do, unless a byte has no meaning there.
     """
     try:
         decoded = payload.decode(encoding)
-        if declared and codecs.lookup(encoding).name == "utf-8":
+        name = codecs.lookup(encoding).name
+        if declared and name == "utf-8":
             # Text in another charset rarely decodes as strict UTF-8, so a
             # declaration that does is right in any script. Only control
             # characters still count as unreadable.
@@ -275,9 +277,14 @@ def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str
         # Strict UTF-8 proves U+FFFD came from the source bytes. Count it as
         # readable while still rejecting surrounding control-character garbage.
         validation_text = decoded
-        if codecs.lookup(encoding).name == "utf-8":
+        if name == "utf-8":
             validation_text = decoded.replace("\ufffd", " ")
         if _validate_decoded_text(validation_text):
+            if name == "iso8859-1":
+                try:
+                    return payload.decode("cp1252")
+                except UnicodeDecodeError:
+                    pass
             return decoded
     except (UnicodeDecodeError, LookupError):
         pass
@@ -306,8 +313,9 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
     """Select the same body charset for display and indexing.
 
     Declarations win when they decode cleanly, except Latin-1: prefer UTF-8
-    when the entire payload is readable, strict UTF-8. Otherwise retain Latin-1. Bytes
-    valid in both encodings are inherently ambiguous; this rule favors UTF-8.
+    when the entire payload is readable, strict UTF-8. Otherwise retain
+    Latin-1. Bytes valid in both encodings are inherently ambiguous; this rule
+    favors UTF-8.
     Other declared legacy encodings retain their precedence. Undeclared legacy
     text is Korean or Western unless its characters show another charset.
     """
@@ -348,7 +356,7 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
         encodings.extend(["cp949", "euc-kr", "gb2312", "gbk", "big5", "shift_jis", "euc-jp"])
     elif high_bytes:
         encodings.append("euc-kr")
-    encodings.extend(["iso-8859-1", "cp1252"])
+    encodings.append("iso-8859-1")
     for encoding in encodings:
         result = _try_decode(payload, encoding)
         if result is not None:

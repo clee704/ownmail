@@ -21,9 +21,10 @@ CYRILLIC_PUNCTUATION_RE = re.compile(r"[\x00-\x7f\u00a0«»–—‘’“”„
 HIGH_BYTE_RE = re.compile(rb"[\x80-\xff]")
 # Finds a run of non-ASCII characters that does not belong in Latin-1 text. A
 # run belongs when it is one character, an accented letter beside a quotation or
-# opening mark, or two accented letters inside a word. Many other uppercase pairs
-# are Korean between Latin letters, as in A와B, so only known ones count. A pair
-# may end a word only as in créé, gemäß or averigüé.
+# opening mark, or two accented letters inside a word. Windows-1252 adds the
+# apostrophe in l’été, and the ellipsis or dash after été. Many other uppercase
+# pairs are Korean between Latin letters, as in A와B, so only known ones count. A
+# pair may end a word only as in créé, gemäß or averigüé.
 NOT_WESTERN_RE = re.compile(
     r"""(?<![\x80-\xff])(?!
         (?:
@@ -31,6 +32,8 @@ NOT_WESTERN_RE = re.compile(
             |(?<![0-9A-Za-z])[¡¿«][ÁÉÍÓÚáéíóú](?=[a-z])
             |(?<=[a-z])[à-öø-ÿ]»(?![0-9A-Za-z])
             |[«\xa0][«»\xa0]
+            |(?<=[A-Za-z])\x92[\x8c\x9cÀ-ÖØ-öø-ÿ](?=[A-Za-z])
+            |(?<=[A-Za-z])[à-öø-ÿ][\x85\x96\x97]
             |(?<=[A-Za-z])[ß-öø-ÿ]{2}(?=[a-z])
             |(?<=[A-Z])(?:ÇÃ(?=O)|ÇÕ(?=E)|[ÖØÜ][ÄÅÆÉÍ](?=[A-Z]))
             |(?<=[a-z])(?:éé|[äöü]ß|ü[éí])(?![A-Za-z])
