@@ -1942,17 +1942,18 @@ class TestCmdVerifyDedup:
 
     @staticmethod
     def _state(archive):
+        """Return the filenames of all entries, with repeats, and of all files."""
         with sqlite3.connect(archive.db.db_path) as conn:
-            rows = {row[0] for row in conn.execute("SELECT filename FROM emails")}
-        return rows, {path.name for path in archive.archive_dir.glob("*.eml")}
+            entries = sorted(row[0].removesuffix(".eml") for row in conn.execute("SELECT filename FROM emails"))
+        return entries, sorted(path.stem for path in archive.archive_dir.glob("*.eml"))
 
     def test_verify_fix_keeps_different_files_with_one_recorded_hash(self, same_hash, capsys):
         archive = same_hash(old=b"Subject: old\n\nOnly copy", new=b"Subject: new\n\nOther mail")
         archive.db.index_email(_eid("new"), "new", "", "", "", "other", "")
         cmd_verify(archive, fix=True)
         output = capsys.readouterr().out
-        assert self._state(archive) == ({"old.eml", "new.eml"}, {"old.eml", "new.eml"})
-        assert "old.eml (differs from new.eml)" in output
+        assert self._state(archive) == (["new", "old"], ["new", "old"])
+        assert "new.eml, old.eml (different messages)" in output
         assert "Compare the kept files" in output
         assert "Removed" not in output
         assert "Fixed:" not in output
@@ -1960,12 +1961,12 @@ class TestCmdVerifyDedup:
             assert conn.execute("SELECT COUNT(*) FROM emails_fts").fetchone()[0] == 1
 
     def test_verify_fix_removes_copies_beside_a_different_file(self, same_hash, capsys):
-        archive = same_hash(first=b"Subject: a\n\n", second=b"Subject: a\n\n", newest=b"Subject: b\n\n")
+        archive = same_hash(first=b"Subject: a\n\n", second=b"Subject: a\n\n", third=b"Subject: b\n\n")
         cmd_verify(archive, fix=True)
         output = capsys.readouterr().out
-        assert self._state(archive) == ({"second.eml", "newest.eml"}, {"second.eml", "newest.eml"})
-        assert "Removed 1 duplicate DB entries and 1 orphaned files" in output
-        assert "second.eml (differs from newest.eml)" in output
+        assert self._state(archive) == (["second", "third"], ["second", "third"])
+        assert "Removed 1 duplicate DB entries and 1 files" in output
+        assert "third.eml, second.eml (different messages)" in output
 
     @pytest.mark.parametrize("trashed,kept", [({"new"}, "old"), ({"old"}, "new"), ({"old", "new"}, "new")])
     def test_verify_fix_keeps_the_copy_outside_trash(self, same_hash, trashed, kept):
@@ -1974,30 +1975,68 @@ class TestCmdVerifyDedup:
             for name in trashed:
                 conn.execute("UPDATE emails SET trashed_at = '2026-01-01' WHERE provider_id = ?", (name,))
         cmd_verify(archive, fix=True)
-        assert self._state(archive) == ({f"{kept}.eml"}, {f"{kept}.eml"})
+        assert self._state(archive) == ([kept], [kept])
 
-    def test_verify_fix_keeps_a_file_that_two_entries_name(self, same_hash):
-        archive = same_hash(only=b"Subject: a\n\n")
-        archive.db.mark_downloaded(_eid("again"), "again", "only.eml", content_hash="recorded")
+    @pytest.mark.parametrize("other", [{}, {"other": b"Subject: a\n\n"}], ids=["alone", "with a copy"])
+    def test_verify_fix_removes_extra_entries_of_one_file(self, same_hash, other):
+        archive = same_hash(shared=b"Subject: a\n\n", **other)
+        archive.db.mark_downloaded(_eid("again"), "again", "shared.eml", content_hash="recorded")
         cmd_verify(archive, fix=True)
-        assert self._state(archive) == ({"only.eml"}, {"only.eml"})
+        assert self._state(archive) == (["shared"], ["shared"])
 
-    def test_verify_fix_keeps_a_file_it_cannot_read(self, same_hash, temp_dir, capsys):
+    def test_verify_fix_keeps_a_file_that_another_entry_names(self, same_hash):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("alone"), "alone", "old.eml", content_hash="another hash")
+        cmd_verify(archive, fix=True)
+        assert self._state(archive) == (["new", "old"], ["new", "old"])
+
+    def test_verify_fix_never_keeps_a_link_instead_of_the_file(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        (temp_dir / "new.eml").unlink()
+        (temp_dir / "new.eml").symlink_to(temp_dir / "old.eml")
+        cmd_verify(archive, fix=True)
+        assert (temp_dir / "old.eml").read_bytes() == b"Subject: a\n\n"
+        assert self._state(archive) == (["new", "old"], ["new", "old"])
+        assert "new.eml (is a link)" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("changed", ["old", "new"])
+    def test_verify_fix_keeps_a_file_that_changes_meanwhile(self, same_hash, temp_dir, capsys, changed):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        samefile = Path.samefile
+
+        def change_first(path, other):
+            (temp_dir / f"{changed}.eml").write_bytes(b"Subject: replaced\n\n")
+            return samefile(path, other)
+
+        with patch.object(Path, "samefile", change_first):
+            cmd_verify(archive, fix=True)
+        assert self._state(archive) == (["new"], ["new", "old"])
+        assert "old.eml (changed during this check)" in capsys.readouterr().out
+
+    def test_verify_fix_keeps_what_it_cannot_read(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
         (temp_dir / "old.eml").chmod(0)
-        cmd_verify(archive, fix=True)
+        folder = temp_dir / "closed"
+        folder.mkdir()
+        (folder / "inside.eml").write_bytes(b"Subject: b\n\n")
+        archive.db.mark_downloaded(_eid("inside"), "inside", "closed/inside.eml", content_hash="other")
+        folder.chmod(0)
+        try:
+            cmd_verify(archive, fix=True)
+        finally:
+            folder.chmod(0o700)
         output = capsys.readouterr().out
-        assert self._state(archive) == ({"old.eml", "new.eml"}, {"old.eml", "new.eml"})
-        assert "✗ Cannot be read: 1" in output
-        assert "old.eml (cannot be read: Permission denied)" in output
+        assert self._state(archive) == (["closed/inside", "new", "old"], ["new", "old"])
+        assert "✗ Cannot be read: 2" in output
+        assert "old.eml (Permission denied)" in output
 
-    def test_verify_fix_continues_when_a_copy_cannot_be_deleted(self, same_hash, temp_dir, capsys):
+    def test_verify_fix_continues_when_a_copy_cannot_be_deleted(self, same_hash, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
         with patch.object(Path, "unlink", side_effect=PermissionError(13, "Permission denied")):
             cmd_verify(archive, fix=True)
         output = capsys.readouterr().out
-        assert self._state(archive) == ({"new.eml"}, {"old.eml", "new.eml"})
-        assert "old.eml (cannot be deleted: Permission denied)" in output
+        assert self._state(archive) == (["new"], ["new", "old"])
+        assert "old.eml (Permission denied)" in output
         assert "Verify complete" in output
 
     def test_verify_fix_counts_only_removed_duplicates_as_fixed(self, same_hash, temp_dir, capsys):

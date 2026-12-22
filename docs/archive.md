@@ -525,8 +525,8 @@ Plain `ownmail verify` changes nothing. With `--fix`:
   deleted only when another archived file holds exactly the same bytes. A copy
   outside Trash stays before one in Trash, and otherwise the newest stays. Labels
   that only the deleted copy had are lost. Files that differ, although the index
-  records the same hash for them, are kept and listed. Run `ownmail rebuild`
-  afterwards to restore the search index.
+  records the same hash for them, are kept and listed, as are links and files that
+  cannot be read. Run `ownmail rebuild` afterwards to restore the search index.
 
 Everything else is only reported: files whose content changed, files that are not
 in the index, and mail that carries a trash or spam label.

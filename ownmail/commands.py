@@ -795,6 +795,84 @@ def _index_email_for_rebuild(
         return False
 
 
+def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int, int, list[str]]:
+    """Delete extra copies of archived files, comparing bytes because recorded hashes can be wrong.
+
+    Of files with the same bytes, one outside Trash stays before one in Trash,
+    which empties itself, and then the newest. All survivors are chosen before
+    anything is deleted. Entries go before files, so an interruption leaves an
+    extra file instead of an entry without one.
+
+    Returns the numbers of removed entries and files, and descriptions of files
+    that share a recorded hash but were kept.
+    """
+    root = archive_dir.resolve()
+
+    def digest(filename: str) -> bytes:
+        path = archive_dir / filename
+        # A link can lead out of the archive, or to the only copy.
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            raise OSError(None, "is a link")
+        return hashlib.sha256(path.read_bytes()).digest()
+
+    survivors = {}  # Contents -> (rowid, filename)
+    extra = []
+    sharing = {}  # Recorded hash -> the different contents of its files
+    kept = []
+    for rowid, filename, recorded in conn.execute(
+        """SELECT rowid, filename, content_hash FROM emails
+           WHERE content_hash IN (SELECT content_hash FROM emails GROUP BY content_hash HAVING COUNT(*) > 1)
+           ORDER BY trashed_at IS NOT NULL, rowid DESC"""
+    ).fetchall():
+        try:
+            contents = digest(filename)
+        except OSError as e:
+            kept.append(f"{filename} ({e.strerror})")
+            continue
+        sharing.setdefault(recorded, {})[contents] = None
+        if survivors.setdefault(contents, (rowid, filename))[0] != rowid:
+            extra.append((rowid, filename, contents))
+    for different in sharing.values():
+        if len(different) > 1:
+            kept.append(f"{', '.join(survivors[contents][1] for contents in different)} (different messages)")
+    if not extra:
+        return 0, 0, kept
+
+    rowids = [(rowid,) for rowid, _, _ in extra]
+    conn.executemany("DELETE FROM email_labels WHERE email_rowid = ?", rowids)
+    conn.executemany("DELETE FROM email_recipients WHERE email_rowid = ?", rowids)
+    conn.executemany("DELETE FROM emails WHERE rowid = ?", rowids)
+    # Rebuild FTS since we can't delete from contentless FTS5
+    conn.execute("DROP TABLE IF EXISTS emails_fts")
+    conn.execute("""
+        CREATE VIRTUAL TABLE emails_fts USING fts5(
+            subject, sender, recipients, body, attachments,
+            content='', tokenize='porter unicode61'
+        )
+    """)
+    # Clear indexed_hash so 'rebuild' will re-parse .eml files
+    # and restore full body text in FTS
+    conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
+    conn.commit()
+
+    # Entries that stay can name a file of a removed entry, perhaps in another case.
+    named = {row[0].casefold() for row in conn.execute("SELECT filename FROM emails")}
+    removed_files = 0
+    for filename, contents in dict.fromkeys((filename, contents) for _, filename, contents in extra):
+        survivor = survivors[contents][1]
+        try:
+            if filename.casefold() in named or (archive_dir / filename).samefile(archive_dir / survivor):
+                continue
+            if digest(filename) != contents or digest(survivor) != contents:
+                kept.append(f"{filename} (changed during this check)")
+                continue
+            (archive_dir / filename).unlink()
+            removed_files += 1
+        except OSError as e:
+            kept.append(f"{filename} ({e.strerror})")
+    return len(extra), removed_files, kept
+
+
 def _verify_single_file(args: tuple) -> tuple:
     """Verify a single file's hash. Returns (status, filename).
 
@@ -804,18 +882,15 @@ def _verify_single_file(args: tuple) -> tuple:
 
     filepath = archive_dir / filename
 
-    if not filepath.exists():
+    try:
+        current_hash = hashlib.sha256(filepath.read_bytes()).hexdigest()
+    except (FileNotFoundError, NotADirectoryError):
         return ("missing", filename)
+    except OSError:
+        return ("unreadable", filename)
 
     if not stored_hash:
         return ("no_hash", filename)
-
-    # Compute current hash
-    try:
-        with open(filepath, "rb") as f:
-            current_hash = hashlib.sha256(f.read()).hexdigest()
-    except OSError:
-        return ("unreadable", filename)
 
     if current_hash == stored_hash:
         return ("ok", filename)
@@ -1116,64 +1191,13 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 if len(dup_rows) > 10:
                     print(f"      ... and {len(dup_rows) - 10} more groups")
             if fix:
-                removed_count = 0
-                removed_files = 0
-                for content_hash, _cnt in dup_rows:
-                    rows = conn.execute(
-                        """SELECT rowid, filename FROM emails WHERE content_hash = ?
-                           ORDER BY trashed_at IS NOT NULL, rowid DESC""",
-                        (content_hash,),
-                    ).fetchall()
-                    # Keep the newest file outside Trash, which empties itself, and
-                    # delete another only when it holds the same bytes. The recorded
-                    # hash can be wrong.
-                    kept = {}
-                    for rowid, filename in rows:
-                        eml_path = archive.archive_dir / filename
-                        if not eml_path.exists():
-                            continue  # Reported with the missing files
-                        try:
-                            content = eml_path.read_bytes()
-                        except OSError as e:
-                            not_duplicates.append(f"{filename} (cannot be read: {e.strerror})")
-                            continue
-                        if content not in kept:
-                            if kept:
-                                not_duplicates.append(f"{filename} (differs from {next(iter(kept.values()))})")
-                            kept[content] = filename
-                            continue
-                        # Delete the entry first, so an error leaves an extra file
-                        # instead of an entry without one.
-                        conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
-                        conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
-                        conn.execute("DELETE FROM emails WHERE rowid = ?", (rowid,))
-                        conn.commit()
-                        removed_count += 1
-                        # Two rows can name one file, which must stay
-                        if not eml_path.samefile(archive.archive_dir / kept[content]):
-                            try:
-                                eml_path.unlink()
-                                removed_files += 1
-                            except OSError as e:
-                                not_duplicates.append(f"{filename} (cannot be deleted: {e.strerror})")
+                removed_count, removed_files, not_duplicates = _remove_duplicates(conn, archive.archive_dir)
                 if removed_count:
-                    # Rebuild FTS since we can't delete from contentless FTS5
-                    conn.execute("DROP TABLE IF EXISTS emails_fts")
-                    conn.execute("""
-                        CREATE VIRTUAL TABLE emails_fts USING fts5(
-                            subject, sender, recipients, body, attachments,
-                            content='', tokenize='porter unicode61'
-                        )
-                    """)
-                    # Clear indexed_hash so 'rebuild' will re-parse .eml files
-                    # and restore full body text in FTS
-                    conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
-                    conn.commit()
-                    print(f"    → Removed {removed_count} duplicate DB entries and {removed_files} orphaned files")
+                    print(f"    → Removed {removed_count} duplicate DB entries and {removed_files} files")
                     print("    → Run 'ownmail rebuild' to restore search index")
                 if not_duplicates:
-                    _print_file_list(not_duplicates, "? Same recorded hash, kept", verbose)
-                elif removed_count:
+                    _print_file_list(not_duplicates, "? Kept, not a removable copy", verbose)
+                else:
                     issues_fixed += 1
         else:
             print("  ✓ No duplicate emails")

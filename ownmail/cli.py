@@ -1176,7 +1176,11 @@ Examples:
         help="Verify archive integrity (files, hashes, database)",
         description="Check file integrity, detect orphans, and validate database health.",
     )
-    verify_parser.add_argument("--fix", action="store_true", help="Fix issues (remove stale DB entries, rebuild FTS)")
+    verify_parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Fix issues: update moved paths, remove stale entries, and delete duplicate mail files",
+    )
     _add_global_opts(verify_parser)
 
     # sync-check command

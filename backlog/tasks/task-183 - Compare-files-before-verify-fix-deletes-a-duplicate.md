@@ -34,10 +34,12 @@ Recommendation: delete a file only when its bytes equal those of the file that s
 <!-- SECTION:NOTES:BEGIN -->
 Approved by the maintainer on 2026-12-22: delete only when the contents match exactly, and report the pair otherwise.
 
-- Files are compared byte by byte before one is deleted. A pair that differs, or a file that cannot be read, is listed and kept, and the duplicate issue then counts as open.
-- Two entries that name one file now lose only the extra entry. Before, the shared file was deleted.
-- The search index is reset only when something was removed.
-- An entry is removed before its file, so an error leaves an extra file instead of an entry without one. A file that cannot be read or deleted is listed, and verify continues.
-- Left as found: when two entries name one missing file, one run removes only one of them, and the next run removes the other.
-- A copy outside ownmail's Trash stays before one in Trash, approved by the maintainer on 2026-12-22. Before, a newer copy in Trash stayed, and Trash empties itself after 30 days.
+The duplicate step was rewritten instead of patched, because it deleted files one by one while still choosing which to keep.
+- Files that share a recorded hash are grouped by their bytes. One file of each group stays: a copy outside ownmail's Trash before one in Trash, approved on 2026-12-22 because Trash empties itself after 30 days, and then the newest.
+- All extra entries are removed in one transaction. Then each extra file is read again, with its survivor, just before it is deleted. An interruption leaves an extra file, which `ownmail scan` can register.
+- Never deleted: a link, a file outside the archive, a file that another entry names, a file that cannot be read, and a file that changed meanwhile. They are listed.
+- A file or folder that cannot be read is reported. Before, verify stopped, or on newer Python versions took the file for missing and removed its entry.
+- The advice for corrupted files no longer says to delete them unseen.
+
+Reviewed by gpt-6.3-astra and Claude Fable. Older problems that they found in other parts of verify are in TASK-184.
 <!-- SECTION:NOTES:END -->
