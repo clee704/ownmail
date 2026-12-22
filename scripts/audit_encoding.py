@@ -156,7 +156,7 @@ def main():
 
     # Get all emails from database
     with closing(sqlite3.connect(archive.db.db_path)) as conn:
-        emails = conn.execute("SELECT message_id, filename FROM emails ORDER BY email_date DESC").fetchall()
+        emails = conn.execute("SELECT email_id, filename FROM emails ORDER BY email_date DESC").fetchall()
 
     if args.limit:
         emails = emails[: args.limit]
@@ -167,7 +167,7 @@ def main():
     all_issues = []
     checked = 0
 
-    for message_id, filename in emails:
+    for email_id, filename in emails:
         filepath = archive.archive_dir / filename
 
         if not filepath.exists():
@@ -180,7 +180,7 @@ def main():
         if issues:
             all_issues.append(
                 {
-                    "message_id": message_id,
+                    "email_id": email_id,
                     "filename": filename,
                     "issues": issues,
                 }
@@ -220,7 +220,7 @@ def main():
         print(f"{'=' * 60}")
 
         for item in all_issues[:10]:
-            print(f"\nMessage ID: {item['message_id']}")
+            print(f"\nEmail ID: {item['email_id']}")
             print(f"File: {item['filename']}")
             for issue in item["issues"]:
                 print(f"  [{issue['field']}] {issue['type']}: {issue['value']}")
