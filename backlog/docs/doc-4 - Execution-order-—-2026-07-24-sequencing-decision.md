@@ -269,7 +269,12 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23g | TASK-168 | medium | Found by TASK-161: groups beside other terms and leading exclusions return nothing |
 | 23h | TASK-167 | medium | Found by TASK-161: prefixes that end inside a stemmed suffix miss; waits for approval because the recommended fix changes index contents, best decided with TASK-165 and TASK-166 |
 | 23i | TASK-169 | medium | Found by TASK-162: UTF-8 bodies in the same scripts are garbled when they declare no charset, US-ASCII or Latin-1 |
-| 23j | TASK-170 | low | Found by TASK-169: undeclared Cyrillic, Chinese and Japanese legacy bodies are garbled; the choice of charset is a guess |
+| 23j | TASK-152 | medium | Found in TASK-151: a failed setup or final commit leaves batch SQLite handles open and Ctrl-C handlers replaced |
+| 23k | TASK-157 | low | Resume messages and docs name a rebuild --only option that the CLI rejects |
+| 23l | TASK-153 | low | Found in TASK-151: the encoding audit script queries a column the current schema does not have |
+| 23m | TASK-154 | medium | Local hooks and CI do not scan for secrets or personal data before publication |
+| 23n | TASK-170 | low | Found by TASK-169: undeclared Cyrillic, Chinese and Japanese legacy bodies are garbled; the choice of charset is a guess |
+| 23o | TASK-158 | low | The pinned Playwright cannot install Chromium dependencies on Ubuntu 26.04; CI stays on 24.04 until it is raised |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
