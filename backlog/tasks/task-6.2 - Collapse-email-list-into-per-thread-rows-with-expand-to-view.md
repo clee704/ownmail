@@ -4,7 +4,7 @@ title: Collapse email list into per-thread rows with expand-to-view
 status: In Progress
 assignee: []
 created_date: '2026-07-24 04:59'
-updated_date: '2026-12-22 14:55'
+updated_date: '2026-12-22 15:01'
 labels: []
 milestone: m-3
 dependencies:
@@ -79,4 +79,6 @@ Limits
 - Sidebar counts still count messages.
 - In WebKit the new browser tests pass except two that depend on the engine: Tab skips buttons unless Option is held, and its desktop build has no Touch constructor for the synthetic long press. The keyboard test passes with Option+Tab. No physical phone was used.
 - Shift-click range selection does not work, before or after this change: TASK-182.
+
+Before merging: master now has TASK-182 (shift-click range selection), which calls the row checkbox handler on click instead of change. Expect conflicts in _email_list.html and the TASK-182 file. Also change onchange to onclick on the checkboxes in _message_row.html and the conversation row; git does not flag _message_row.html.
 <!-- SECTION:NOTES:END -->
