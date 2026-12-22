@@ -12,7 +12,7 @@ from pathlib import Path
 
 from lxml import html as lxml_html
 
-from ownmail.legacy_charset import detect_undeclared_legacy
+from ownmail.legacy_charset import detect_undeclared_legacy, reads_as_western
 from ownmail.threads import derive_thread_inputs
 
 # Regex to extract charset from HTML meta tag
@@ -343,7 +343,7 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
     # Recover short EUC-KR bodies without letting codecs such as CP949 or
     # GBK consume a Western accent and the ASCII letter after it. Retain the
     # broader CJK fallback's threshold, counting beyond long ASCII preambles.
-    high_bytes = sum(byte >= 0x80 for byte in payload)
+    high_bytes = 0 if reads_as_western(payload) else sum(byte >= 0x80 for byte in payload)
     if high_bytes > 10:
         encodings.extend(["cp949", "euc-kr", "gb2312", "gbk", "big5", "shift_jis", "euc-jp"])
     elif high_bytes:

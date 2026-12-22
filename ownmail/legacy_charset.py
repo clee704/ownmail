@@ -1,8 +1,9 @@
-"""Recognize undeclared legacy text in Japanese, Russian and Chinese.
+"""Recognize undeclared legacy text in Japanese, Russian, Chinese and Western languages.
 
 CP949, the Korean charset, accepts most bytes of the other legacy charsets, so
 trying charsets in a fixed order turns such text into unrelated Korean. This
 module names another charset only when the text gives strong evidence for it.
+It also accepts two accents side by side, as in situação, as one character.
 """
 
 import codecs
@@ -18,6 +19,26 @@ CYRILLIC_WORD_RE = re.compile(r"(?<![A-Za-zЀ-ӿ])(?:[Ѐ-Я]?[а-ӿ]+|[Ѐ-Я]+)(
 COMMON_CYRILLIC_RE = re.compile(r"[абвгдеиклмнопрстузыьяі]", re.IGNORECASE)
 CYRILLIC_PUNCTUATION_RE = re.compile(r"[\x00-\x7f\u00a0«»–—‘’“”„…№•]")
 HIGH_BYTE_RE = re.compile(rb"[\x80-\xff]")
+# Finds a run of non-ASCII characters that does not belong in Latin-1 text. A
+# run belongs when it is one character, an accented letter beside a quotation or
+# opening mark, or two accented letters inside a word. Many other uppercase pairs
+# are Korean between Latin letters, as in A와B, so only known ones count. A pair
+# may end a word only as in créé, gemäß or averigüé.
+NOT_WESTERN_RE = re.compile(
+    r"""(?<![\x80-\xff])(?!
+        (?:
+            [\x80-\xff]
+            |(?<![0-9A-Za-z])[¡¿«][ÁÉÍÓÚáéíóú](?=[a-z])
+            |(?<=[a-z])[à-öø-ÿ]»(?![0-9A-Za-z])
+            |[«\xa0][«»\xa0]
+            |(?<=[A-Za-z])[ß-öø-ÿ]{2}(?=[a-z])
+            |(?<=[A-Z])(?:ÇÃ(?=O)|ÇÕ(?=E)|[ÖØÜ][ÄÅÆÉÍ](?=[A-Z]))
+            |(?<=[a-z])(?:éé|[äöü]ß|ü[éí])(?![A-Za-z])
+        )
+        (?![\x80-\xff])
+    )[\x80-\xff]""",
+    re.VERBOSE,
+)
 # Enough text to judge a long body, counted from its first non-ASCII character.
 SAMPLE_BYTES = 8192
 CONTROL_BYTES = bytes([*range(0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0x7F])
@@ -62,6 +83,11 @@ def _decode(sample: bytes, encoding: str, errors: str = "strict") -> str | None:
 
 def _count(characters: frozenset[str], text: str) -> int:
     return sum(char in characters for char in text)
+
+
+def reads_as_western(payload: bytes) -> bool:
+    """Whether every non-ASCII byte fits Latin-1 text in a Western language."""
+    return NOT_WESTERN_RE.search(payload.decode("iso-8859-1")) is None
 
 
 def detect_undeclared_legacy(payload: bytes) -> str | None:
