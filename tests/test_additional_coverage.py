@@ -1304,29 +1304,6 @@ Content-Type: text/html; charset="utf-8"
         result = EmailParser._safe_get_content(msg)
         assert isinstance(result, str)
 
-    def test_parse_multipart_both_plain_and_html(self):
-        """Test multipart with both plain text and HTML prefers plain."""
-        content = b"""From: sender@example.com
-Subject: Both Types
-MIME-Version: 1.0
-Content-Type: multipart/alternative; boundary="bound1"
-
---bound1
-Content-Type: text/plain
-
-Plain text content.
-
---bound1
-Content-Type: text/html
-
-<html><body>HTML content</body></html>
---bound1--
-"""
-        result = EmailParser.parse_file(content=content)
-        assert "Plain text content" in result["body"]
-        # HTML should not be included since we have plain text
-        assert "HTML content" not in result["body"]
-
 
 class TestArchiveBackupAdditional:
     """More archive backup tests."""

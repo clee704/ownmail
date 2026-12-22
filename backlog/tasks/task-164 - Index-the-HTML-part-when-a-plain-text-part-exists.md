@@ -54,7 +54,7 @@ parse_file now returns the stored snippet, and every indexing path uses it. Prev
 
 HTML attachments beside body text are still searched by name only. JSON reading and the web reader do not use this path and are unchanged.
 
-test_multipart_prefers_plain_text asserted that HTML text stays out of the index. That is the bug, so the test now expects both parts in the body and the plain part in the snippet.
+test_multipart_prefers_plain_text asserted that HTML text stays out of the index. That is the bug, so the test now expects both parts in the body and the plain part in the snippet. A duplicate of it in tests/test_additional_coverage.py is removed.
 
 Verified: the new cases failed before the fix. In a scratch copy, keeping repeats, matching parts of words, indexing attached pages and changing the preview choice each made tests fail. On 400 synthetic messages, half with both parts, parsing took 1.22 times as long as before and importing 1.09 times, because HTML beside plain text is now parsed.
 
