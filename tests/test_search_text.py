@@ -16,6 +16,7 @@ from ownmail.archive import EmailArchive
 from ownmail.commands import cmd_rebuild, cmd_verify
 from ownmail.database import ArchiveDatabase, insert_search_text, reset_search_index
 from ownmail.json_reads import search_document
+from ownmail.parser import EmailParser
 from ownmail.query import parse_query
 from tests.conftest import create_test_app
 
@@ -209,6 +210,22 @@ def test_rebuild_survives_a_write_by_another_process(old_archive):
     ):
         cmd_rebuild(old_archive)
     assert parsed_dates.call_count == 2
+    assert len(found(old_archive.db, "資料")) == 2
+
+
+def test_other_processes_can_write_while_a_rebuild_parses(old_archive):
+    parse = EmailParser.parse_file
+    writes = []
+
+    def write_then_parse(**kwargs):
+        if not writes:
+            with closing(sqlite3.connect(old_archive.db.db_path, timeout=0)) as conn, conn:
+                conn.execute("INSERT INTO sync_state VALUES ('other', 'process')")
+            writes.append(1)
+        return parse(**kwargs)
+
+    with patch.object(EmailParser, "parse_file", write_then_parse):
+        cmd_rebuild(old_archive)
     assert len(found(old_archive.db, "資料")) == 2
 
 

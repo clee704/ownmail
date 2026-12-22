@@ -42,7 +42,7 @@ Approved by the maintainer on 2026-12-22. Implemented together with TASK-165, TA
 - A match can cross a word boundary, because no dictionary splits the text.
 - The vowel and tone marks of Thai, Lao, Burmese and Khmer count, although FTS5 drops them, so ขา and ข้า stay apart.
 - An index from an older version no longer matches such searches. sync_state now records the form of the index text under the key search_index. search, serve, verify and the web list report an older index, JSON and MCP results carry index_outdated, and a plain rebuild then indexes all mail again. That row is data in an existing table.
-- The one rebuild that existing archives need also got safer. A message that fails partway is retried by the next rebuild instead of counting as indexed, mail added while the rebuild starts is kept, a missing index is refilled, and verify reports messages that wait for indexing.
+- The one rebuild that existing archives need also got safer. A message that fails partway is retried by the next rebuild instead of counting as indexed, mail added while the rebuild starts is kept, a missing index is refilled, and verify reports messages that wait for indexing. rebuild --file no longer guesses a message from the file name when the file is untracked.
 
 Reviewed by gpt-6.3-astra and Claude Fable. Not changed, with the reason:
 - A search with 32 nested groups around a prefix exceeds the parser depth of FTS5, which allowed 32 before and now 31. Nobody types that.

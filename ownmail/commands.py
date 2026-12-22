@@ -95,29 +95,20 @@ def _rebuild_index(
             print(f"File not found: {file_path}")
             return
 
-        # Find email_id for this file
-        rel_path = None
-        try:
-            rel_path = file_path.relative_to(archive.archive_dir)
-        except ValueError:
-            # file_path might be absolute from different base
-            pass
+        result = None
+        file_path, root = file_path.resolve(), archive.archive_dir.resolve()
+        if file_path.is_relative_to(root):
+            with closing(sqlite3.connect(db_path)) as conn:
+                result = conn.execute(
+                    "SELECT email_id FROM emails WHERE filename = ?", (str(file_path.relative_to(root)),)
+                ).fetchone()
+        if not result:
+            print(f"Not in the archive's index: {file_path.name}")
+            print("Run 'ownmail scan' to register untracked files in the archive directory.")
+            return
 
-        if rel_path:
-            with closing(sqlite3.connect(db_path)) as conn, conn:
-                result = conn.execute("SELECT email_id FROM emails WHERE filename = ?", (str(rel_path),)).fetchone()
-                if result:
-                    email_id = result[0]
-                    print(f"Indexing: {file_path.name}")
-                    if _index_single_email(archive, email_id, file_path, debug):
-                        print("✓ Indexed successfully")
-                    else:
-                        print("✗ Failed to index")
-                    return
-
-        # If not in DB, use filename as email_id
         print(f"Indexing: {file_path.name}")
-        if _index_single_email(archive, file_path.stem, file_path, debug):
+        if _index_single_email(archive, result[0], file_path, debug):
             print("✓ Indexed successfully")
         else:
             print("✗ Failed to index")
@@ -690,15 +681,6 @@ def _index_email_for_rebuild(
 ) -> bool:
     """Index email during rebuild (uses batch connection)."""
     try:
-        if not conn.in_transaction:
-            # A transaction that starts by reading fails once another process writes.
-            conn.execute("BEGIN IMMEDIATE")
-        # A message that fails partway must not count as indexed, or later rebuilds skip it.
-        conn.execute("SAVEPOINT message")
-    except sqlite3.OperationalError as e:
-        print(f"\n  Error indexing {filepath.name}: {e}")
-        return False
-    try:
         # Read file once for both parsing and hashing
         with open(filepath, "rb") as f:
             content = f.read()
@@ -706,6 +688,16 @@ def _index_email_for_rebuild(
         content_hash = hashlib.sha256(content).hexdigest()
         parsed = EmailParser.parse_file(content=content)
 
+        if not conn.in_transaction:
+            # A transaction that starts by reading fails once another process writes.
+            # Parsing comes first, because other writers wait from here on.
+            conn.execute("BEGIN IMMEDIATE")
+        # A message that fails partway must not count as indexed, or later rebuilds skip it.
+        conn.execute("SAVEPOINT message")
+    except Exception as e:
+        print(f"\n  Error indexing {filepath.name}: {e}")
+        return False
+    try:
         labels_list = sidecar.read_labels(filepath)
         if labels_list is None:
             existing_labels_rows = conn.execute(

@@ -165,8 +165,9 @@ class TestCmdRebuild:
         assert "matching '2024/*'" in captured.out
 
     def test_rebuild_single_file_not_in_db(self, temp_dir, sample_eml_simple, capsys):
-        """Test rebuild single file that's not in database."""
+        """An untracked file is reported, even when another message's ID is its name."""
         archive = EmailArchive(temp_dir, {})
+        archive.db.mark_downloaded("standalone", "other", "other.eml")
 
         # Create file but don't add to DB
         emails_dir = temp_dir / "emails" / "2024" / "01"
@@ -174,10 +175,20 @@ class TestCmdRebuild:
         email_path = emails_dir / "standalone.eml"
         email_path.write_bytes(sample_eml_simple)
 
-        # Index single file - should use filename as message_id
         cmd_rebuild(archive, file_path=email_path)
-        captured = capsys.readouterr()
-        assert "Indexing:" in captured.out
+        assert "Run 'ownmail scan'" in capsys.readouterr().out
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute("SELECT subject, content_hash, indexed_hash FROM emails").fetchall() == [
+                (None, None, None)
+            ]
+
+    def test_rebuild_single_file_by_relative_path(self, temp_dir, sample_eml_simple, monkeypatch, capsys):
+        archive = EmailArchive(temp_dir, {})
+        (temp_dir / "message.eml").write_bytes(sample_eml_simple)
+        archive.db.mark_downloaded("message-id", "message-id", "message.eml")
+        monkeypatch.chdir(temp_dir)
+        cmd_rebuild(archive, file_path=Path("message.eml"))
+        assert "Indexed successfully" in capsys.readouterr().out
 
 
 class TestCmdVerify:
