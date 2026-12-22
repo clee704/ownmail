@@ -4,7 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-22 20:14'
+updated_date: '2026-12-22 20:23'
 labels: []
 dependencies:
   - TASK-159.2
@@ -74,8 +74,8 @@ Reviews of these fixes: one reviewer attacked them and the other checked correct
 
 Compatibility gaps, confirmed on the current code and not changed. None of them exposes mail.
 
-- With SDK 2.3.0 and 2.4.0: /mcp refuses a Host header that ends in :443. /authorize refuses a resource with capital letters in the scheme or host, although MCP says that implementations should accept them. The token request must repeat redirect_uri, which the OAuth 2.1 draft removed. The redirect drops query parameters of the callback that have no value. A loopback callback must use the registered port, although RFC 8252 section 7.3 requires servers to allow any port. A client that registers only authorization_code gets a refresh token that it cannot use.
-- With SDK 2.3.0 only: Basic authentication needs client_id in the form as well. /revoke needs an empty client_secret field from a client without a secret. The metadata does not say that a client may have no secret. /mcp refuses a Host header with capital letters.
+- With SDK 2.3.0 and 2.4.0: /mcp refuses a Host header that ends in :443. /authorize refuses a resource with capital letters in the scheme or host, although MCP says that implementations should accept them. If the authorization request sent redirect_uri, the token request must repeat it; the OAuth 2.1 draft removed that rule. The redirect drops query parameters of the callback that have no value. A loopback callback must use the registered port, although RFC 8252 section 7.3 requires servers to allow any port. A client that registers only authorization_code gets a refresh token that it cannot use.
+- With SDK 2.3.0 only: Basic authentication needs client_id in the form as well. /revoke needs a client_secret field even from a client without a secret. The metadata does not say that a client may have no secret. /mcp refuses a Host header with capital letters.
 
 Pending decision on these gaps: leave them until the connector test (AC #5) shows that a client needs one (recommended), require SDK 2.4, which fixes the second group, or fix them before the merge.
 
