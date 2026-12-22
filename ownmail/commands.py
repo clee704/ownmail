@@ -13,6 +13,7 @@ import hashlib
 import signal
 import sqlite3
 import sys
+import tempfile
 import time
 from contextlib import closing
 from datetime import timezone
@@ -859,15 +860,26 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     named = {row[0].casefold() for row in conn.execute("SELECT filename FROM emails")}
     removed_files = 0
     for filename, contents in dict.fromkeys((filename, contents) for _, filename, contents in extra):
-        survivor = survivors[contents][1]
+        path, survivor = archive_dir / filename, survivors[contents][1]
         try:
-            if filename.casefold() in named or (archive_dir / filename).samefile(archive_dir / survivor):
+            if filename.casefold() in named or path.samefile(archive_dir / survivor):
                 continue
-            if digest(filename) != contents or digest(survivor) != contents:
-                kept.append(f"{filename} (changed during this check)")
-                continue
-            (archive_dir / filename).unlink()
-            removed_files += 1
+            # Move the file aside before the last comparison, so that a file which
+            # another command puts in its place meanwhile is never the one deleted.
+            folder = Path(tempfile.mkdtemp(prefix="duplicate-", dir=path.parent))
+            aside = folder / path.name
+            try:
+                path.rename(aside)
+                if digest(str(aside.relative_to(archive_dir))) == contents == digest(survivor):
+                    aside.unlink()
+                    removed_files += 1
+                else:
+                    kept.append(f"{filename} (changed during this check)")
+            finally:
+                if aside.exists() and not path.exists():
+                    aside.rename(path)
+                if not aside.exists():
+                    folder.rmdir()
         except OSError as e:
             kept.append(f"{filename} ({e.strerror})")
     return len(extra), removed_files, kept
