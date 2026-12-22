@@ -1197,16 +1197,39 @@ class TestSafeGetHeaderFallbacks:
 class TestParseFileBodyExtraction:
     """Tests for parse_file's body and attachment collection."""
 
-    def test_multipart_prefers_plain_text(self):
-        """text/plain should be indexed in preference to text/html."""
-        raw = (
-            b'Content-Type: multipart/alternative; boundary="b1"\r\n\r\n'
-            b"--b1\r\nContent-Type: text/plain\r\n\r\nplain body\r\n"
-            b"--b1\r\nContent-Type: text/html\r\n\r\n<p>html body</p>\r\n--b1--\r\n"
-        )
-        result = EmailParser.parse_file(content=raw)
-        assert "plain body" in result["body"]
-        assert "html body" not in result["body"]
+    @staticmethod
+    def _multipart(*parts):
+        body = "".join(f"--b1\r\nContent-Type: {kind}\r\n\r\n{text}\r\n" for kind, text in parts)
+        raw = f'Content-Type: multipart/mixed; boundary="b1"\r\n\r\n{body}--b1--\r\n'.encode()
+        return EmailParser.parse_file(content=raw)
+
+    def test_multipart_indexes_both_parts_and_previews_plain_text(self):
+        result = self._multipart(("text/plain", "plain body"), ("text/html", "<p>html body</p>"))
+        assert result["body"].split() == ["plain", "body", "html", "body"]
+        assert result["snippet"].strip() == "plain body"
+
+    def test_plain_footer_after_an_html_body_does_not_lead_the_preview(self):
+        result = self._multipart(("text/html", "<p>html body</p>"), ("text/plain", "List footer"))
+        assert result["snippet"].split() == ["html", "body", "List", "footer"]
+        assert sorted(result["body"].split()) == ["List", "body", "footer", "html"]
+
+    def test_blank_plain_part_previews_the_html(self):
+        assert self._multipart(("text/plain", " "), ("text/html", "<p>html body</p>"))["snippet"] == "html body"
+
+    def test_html_that_repeats_the_plain_text_is_indexed_once(self):
+        result = self._multipart(("text/plain", "One two\nthree"), ("text/html", "<p>One <b>two</b></p><p>three</p>"))
+        assert result["body"].split() == ["One", "two", "three"]
+
+    def test_html_inside_a_longer_plain_word_is_still_indexed(self):
+        result = self._multipart(("text/plain", "Partying"), ("text/html", "<p>art</p>"))
+        assert result["body"].split() == ["Partying", "art"]
+
+    def test_attached_page_is_not_indexed_beside_body_text(self):
+        """Attachments are searched by name, so their contents must not match."""
+        page = 'text/html\r\nContent-Disposition: attachment; filename="page.html"'
+        result = self._multipart(("text/plain", "plain body"), (page, "<p>saved page</p>"))
+        assert result["body"].strip() == "plain body"
+        assert result["attachments"] == "page.html"
 
     def test_html_only_multipart_is_stripped(self):
         """With no plain part, HTML should be stripped and indexed."""
@@ -1250,7 +1273,16 @@ class TestParseFileBodyExtraction:
     def test_malformed_message_returns_empty_fields(self):
         """Garbage input should produce a result dict, not an exception."""
         result = EmailParser.parse_file(content=b"\xff\xfe not an email at all")
-        assert set(result) == {"subject", "sender", "recipients", "date_str", "body", "attachments", "thread_inputs"}
+        assert set(result) == {
+            "subject",
+            "sender",
+            "recipients",
+            "date_str",
+            "body",
+            "snippet",
+            "attachments",
+            "thread_inputs",
+        }
 
 
 class TestDecodeHeaderValue:

@@ -934,6 +934,7 @@ class ArchiveDatabase:
         skip_delete: bool = False,
         email_date: str = None,
         thread_inputs: dict | None = None,
+        snippet: str | None = None,
     ) -> None:
         """Add email to search index by updating emails table metadata and FTS.
 
@@ -945,6 +946,7 @@ class ArchiveDatabase:
             skip_delete: Ignored (kept for API compatibility)
             email_date: ISO-formatted UTC date string (populates email_date if NULL)
             thread_inputs: Grouping inputs from the same parse; None drops stale inputs
+            snippet: Preview text for lists; None takes the first 200 characters of body
         """
         if isinstance(labels, str):
             raise TypeError("labels must be a list of strings, not a comma-separated string")
@@ -953,8 +955,8 @@ class ArchiveDatabase:
         if conn is None:
             conn = sqlite3.connect(self.db_path)
 
-        # Create snippet from body (first 200 chars)
-        snippet = body[:200] + "..." if len(body) > 200 else body
+        if snippet is None:
+            snippet = body[:200] + "..." if len(body) > 200 else body
 
         try:
             # Check if already indexed BEFORE updating (for FTS delete logic)

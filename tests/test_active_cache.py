@@ -91,6 +91,12 @@ def test_put_retains_source_metadata_and_indexes_content_and_exact_labels(cache)
     assert cache.db.get_labels_for_email(entry["id"]) == ["A, B", "INBOX"]
 
 
+def test_preview_shows_the_plain_part_of_mail_found_by_its_html(cache, sample_eml_stub_alternative):
+    put(cache, raw=sample_eml_stub_alternative)
+    [row] = cache.db.search("thermostat")
+    assert row[5].strip() == "View in a browser."
+
+
 def test_refresh_removes_obsolete_content_labels_and_payload(cache):
     old = put(cache)
     path = cache.path(old["id"])

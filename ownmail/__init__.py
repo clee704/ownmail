@@ -75,6 +75,7 @@ def _create_gmail_archive_compat():
                     recipients=parsed["recipients"],
                     date_str=parsed["date_str"],
                     body=parsed["body"],
+                    snippet=parsed["snippet"],
                     attachments=parsed["attachments"],
                     labels=sidecar.read_labels(filepath),
                     conn=conn,

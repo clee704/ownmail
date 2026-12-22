@@ -2,8 +2,9 @@
 
 import pytest
 
-from ownmail import sidecar
+from ownmail import GmailArchive, sidecar
 from ownmail.archive import EmailArchive
+from ownmail.commands import cmd_rebuild
 from ownmail.database import ArchiveDatabase
 
 
@@ -160,6 +161,30 @@ class TestIndexEmail:
         result = archive._index_email(_eid("test123"), email_path)
 
         assert result is True
+
+
+class TestStoredSnippet:
+    """The list preview shows the plain part, while search also covers the HTML part."""
+
+    @pytest.mark.parametrize("path", ["import", "download", "rebuild", "rebuild-one", "compat"])
+    def test_every_indexing_path_previews_the_plain_part(self, temp_dir, sample_eml_stub_alternative, path):
+        archive = EmailArchive(temp_dir, {})
+        filepath = temp_dir / "stub.eml"
+        filepath.write_bytes(sample_eml_stub_alternative)
+        if path == "import":
+            assert archive.import_email(filepath, account="reader@example.org") == "imported"
+        else:
+            email_id = ArchiveDatabase.make_email_id("reader@example.org", "stub")
+            archive.db.mark_downloaded(email_id, "stub", "stub.eml", email_date="2024-01-05T18:00:00")
+            if path == "download":
+                archive._index_email(email_id, filepath, sample_eml_stub_alternative)
+            elif path == "compat":
+                GmailArchive(temp_dir).index_email(email_id, filepath)
+            else:
+                cmd_rebuild(archive, file_path=filepath if path == "rebuild-one" else None, force=True)
+
+        [row] = archive.search("thermostat")
+        assert row[5].strip() == "View in a browser."
 
 
 class TestSaveEmail:

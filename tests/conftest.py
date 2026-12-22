@@ -269,6 +269,29 @@ Content-Type: text/plain; charset="utf-8"
 
 
 @pytest.fixture
+def sample_eml_stub_alternative():
+    """A plain-text stub beside the HTML part that holds the real message."""
+    return b"""From: sender@example.com
+To: recipient@example.com
+Subject: Service reminder
+Date: Fri, 5 Jan 2024 18:00:00 +0000
+Message-ID: <stub@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary=b
+
+--b
+Content-Type: text/plain
+
+View in a browser.
+--b
+Content-Type: text/html
+
+<p>Your thermostat needs service</p>
+--b--
+"""
+
+
+@pytest.fixture
 def sample_eml_malformed():
     """A malformed email with embedded CR/LF in headers."""
     return b"""From: sender@example.com

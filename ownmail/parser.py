@@ -674,8 +674,9 @@ class EmailParser:
 
         Returns:
             Decoded subject, sender, recipients, date_str and body. Indexing returns
-            a joined attachments string and thread_inputs; reading returns an
-            attachment_names list.
+            a joined attachments string, thread_inputs and a snippet, and its body
+            holds the text of both the plain and the HTML parts; reading returns
+            an attachment_names list.
         """
         try:
             raw_content = None
@@ -698,6 +699,7 @@ class EmailParser:
                 "recipients": "",
                 "date_str": "",
                 "body": f"[Parse error: {e}]",
+                "snippet": f"[Parse error: {e}]",
                 "attachments": "",
                 "thread_inputs": derive_thread_inputs(Message()),
             }
@@ -772,7 +774,9 @@ class EmailParser:
             }
 
         # Extract body text
-        body_parts = []
+        text_parts = []  # Plain text, or the whole body of a single-part message
+        html_parts = []
+        preview_parts = []
         attachments = []
 
         try:
@@ -782,7 +786,8 @@ class EmailParser:
                         content_type = part.get_content_type()
 
                         # Get attachment filenames
-                        if is_attachment(part):
+                        attached = is_attachment(part)
+                        if attached:
                             try:
                                 # Not get_filename(): it returns None for the
                                 # malformed parameters this recovers by hand
@@ -796,14 +801,17 @@ class EmailParser:
                         if content_type == "text/plain":
                             text = EmailParser._safe_get_content(part)
                             if text:
-                                body_parts.append(text)
-                        elif content_type == "text/html" and not body_parts:
-                            # Only use HTML if no plain text
-                            text = EmailParser._safe_get_content(part)
+                                text_parts.append(text)
+                                preview_parts.append(text)
+                        elif content_type == "text/html":
+                            # An attached page stands in only for a missing body
+                            if attached and (text_parts or html_parts):
+                                continue
+                            text = EmailParser._strip_html(EmailParser._safe_get_content(part))
                             if text:
-                                # Strip HTML for indexing
-                                text = EmailParser._strip_html(text)
-                                body_parts.append(text)
+                                html_parts.append(text)
+                                if not "".join(preview_parts).strip():
+                                    preview_parts = [text]
                     except Exception:
                         continue
             else:
@@ -811,16 +819,23 @@ class EmailParser:
                 if text:
                     if msg.get_content_type() == "text/html":
                         text = EmailParser._strip_html(text)
-                    body_parts.append(text)
+                    text_parts.append(text)
+                    preview_parts.append(text)
         except Exception:
             pass
+
+        # Repeating the plain text would grow the index without adding a match
+        indexed_words = f" {' '.join(' '.join(text_parts).split())} "
+        new_html_parts = [text for text in html_parts if f" {text} " not in indexed_words]
+        preview = "\n".join(preview_parts)
 
         return {
             "subject": subject,
             "sender": sender,
             "recipients": recipients_str,
             "date_str": date_str,
-            "body": "\n".join(body_parts),
+            "body": "\n".join([*text_parts, *new_html_parts]),
+            "snippet": preview[:200] + "..." if len(preview) > 200 else preview,
             "attachments": ", ".join(attachments),
             "thread_inputs": derive_thread_inputs(msg),
         }

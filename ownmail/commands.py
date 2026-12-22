@@ -704,6 +704,7 @@ def _index_single_email(
             recipients=parsed["recipients"],
             date_str=parsed["date_str"],
             body=parsed["body"],
+            snippet=parsed["snippet"],
             attachments=parsed["attachments"],
             labels=sidecar.read_labels(filepath),
             email_date=email_date_iso,
@@ -730,10 +731,6 @@ def _index_email_for_rebuild(
 
         content_hash = hashlib.sha256(content).hexdigest()
         parsed = EmailParser.parse_file(content=content)
-
-        # Create snippet from body
-        body = parsed["body"]
-        snippet = body[:200] + "..." if len(body) > 200 else body
 
         labels_list = sidecar.read_labels(filepath)
         if labels_list is None:
@@ -782,7 +779,7 @@ def _index_email_for_rebuild(
                 parsed["sender"],
                 recipients,
                 parsed["date_str"],
-                snippet,
+                parsed["snippet"],
                 content_hash,
                 content_hash,
                 has_attachments,

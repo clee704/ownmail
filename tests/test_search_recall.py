@@ -220,7 +220,7 @@ RECALL = [
     case("zone", "html-minified", ALL_FIELDS),
     case("luggage", "html-minified", ALL_FIELDS),
     case("lounge", "html-minified", ALL_FIELDS),
-    case("thermostat", "html-alternative", ALL_FIELDS, task="TASK-164"),
+    case("thermostat", "html-alternative", ALL_FIELDS),
     # Attachment names
     case("filename:Q3-budget_final.v2.xlsx", "spreadsheet", FILENAME),
     case("filename:xlsx", "spreadsheet", FILENAME),
