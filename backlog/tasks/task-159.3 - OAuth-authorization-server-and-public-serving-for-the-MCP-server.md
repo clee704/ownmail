@@ -4,7 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-22 19:00'
+updated_date: '2026-12-22 19:56'
 labels: []
 dependencies:
   - TASK-159.2
@@ -54,15 +54,21 @@ Review of b8be9be (gpt-6.3-astra, Fable; Gemini Neon pending) found no way to re
 
 Second review round on 18ca855 (gpt-6.3-astra, Fable) found no new defect; both asked for two test assertions and a softer README sentence, now in. Dismissed: grants keeps one row per approval, and each row needs the owner's passkey. Correction to the note above: a public client can revoke if it sends an empty client_secret field; whether Claude does is unknown.
 
-Missing issuer, found in a security review of a7d16c2 and fixed: the redirect with the code did not say which server issued it. A malicious MCP server added to the same client could register at ownmail with that client's callback, send the owner to the approval page and receive the code. A script built on the SDK client got a token this way and called a mail tool. Redirects now carry iss (RFC 9207), the metadata announces it, and a redirect URI with its own iss is refused, because a client may read that value first. The SDK client now stops the scripted attack, on SDK 2.3.0 and 2.4.0. Side effect: an app built on the SDK client must pass iss on from its callback, or the SDK refuses the connection.
+Missing issuer, found in a security review of a7d16c2 and fixed: the redirect with the code did not say which server issued it. A malicious MCP server added to the same client could register at ownmail with that client's callback, send the owner to the approval page and receive the code. A script built on the SDK client got a token this way and called a mail tool. The redirect with the code now carries iss (RFC 9207), the metadata announces it, and a redirect URI with its own iss is refused, because a client may read that value first. The SDK client now stops the scripted attack, on SDK 2.3.0 and 2.4.0. Side effect: an app built on the SDK client must pass iss on from its callback, or the SDK refuses the connection.
 
 Unknown: whether Claude checks iss on custom connectors. Its documentation mentions the check only for MCP tunnels. The connector test (AC #5) can settle it: return a wrong iss once and see whether Claude refuses. A client that skips the check is still exposed, so approve the page only while connecting ownmail itself.
 
-Reviews of the fix: two reviewers found no way past it while the client checks iss. They asked for a simpler way to recognize error redirects and for three test additions, now in. Dismissed with reasons: clients that earlier commits stored with an iss query, because this branch was never deployed; names such as iss[] or ISS, because RFC 9207 defines the exact name and no parser is known that folds them and also takes the first value; a mixed-case host passed to build_server(), because its only caller normalizes the host. A second look at the result found one difference from the SDK besides iss: an error redirect drops a state that the client sent empty. Dismissed, because RFC 6749 section 3.1 treats a parameter without a value as omitted.
+Reviews of the fix: two reviewers found no way past it while the client checks iss. They asked for three test additions, now in. Dismissed with reasons: clients that earlier commits stored with an iss query, because this branch was never deployed; names such as iss[] or ISS, because RFC 9207 defines the exact name and no parser is known that folds them and also takes the first value; a mixed-case host passed to build_server(), because its only caller normalizes the host.
 
-Pending decision on requests without resource: ownmail accepts an /authorize request that does not name the MCP server it is for, and issues a working token. If a malicious MCP server names ownmail as its authorization server and the client omits resource, the client sends that token to the malicious server. MCP requires clients to send resource. Options: refuse such requests (recommended; a client that omits it could no longer connect), or accept the risk.
+Five smaller findings of that security review, fixed at the maintainer's request:
 
-Smaller findings from the security review, not changed. Some /authorize errors redirect the browser to an address that anyone can register; this is the SDK's behavior (recommended: accept). A client-chosen name can add misleading words to the approval sentence, where it stands in quotation marks below a heading with the real destination (recommended: accept). A code presented again after its 60 seconds is refused but the connection stays open, although the README says that a second use ends it (recommended: correct the README).
+- /authorize accepted a request without resource and issued a working token. If a malicious MCP server names ownmail as its authorization server, a client that omits resource would send it that token. Such requests are now refused. Claude's docs say that it sends resource on authorization and token requests.
+- For most invalid requests, /authorize sent the browser to the client's registered address. Anyone can register an address, so a link to ownmail could open any site. ownmail now shows these errors on its own page, and /authorize redirects only to the approval page.
+- The approval page quoted the name that the client gave itself, which could mislead the owner. It now shows only the destination.
+- 10,000 registrations from strangers pushed out a client that was waiting for the owner's approval. The signed approval request now carries the client's registration, and the approval restores the client.
+- A code used again after its 60 seconds was refused, but the connection it had started stayed open. Used codes and refresh tokens are now kept for 30 days, and using one again ends the connection.
+
+Limits of these fixes: a client that omits resource cannot connect. A client is not told about an invalid request, because the error stays on ownmail's page. A flood can still push out a client between its registration and its /authorize request, and a client with a secret until its approval, because the secret must not appear in a URL. Claude's docs say that it registers without a secret.
 
 Pending decision for PR #6: a third review, by a Gemini model, was tried again on 2026-12-22 and cannot run before 2026-12-26. Options: merge on the two finished reviews (recommended), or wait for it.
 

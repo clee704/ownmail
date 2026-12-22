@@ -138,8 +138,8 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             )
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
-        # Another MCP server can name this one as its authorization server, and a client of it would send it the token
-        # issued here. Accept only a client that says the token is for this server.
+        # Another MCP server can send its clients here to get a token, and they would then hand that token to it.
+        # Accept only a client that names this server as the token's destination.
         if (params.resource or "").removesuffix("/") != self.resource:
             raise AuthorizeError("invalid_target")
         request = self.state.issue(
