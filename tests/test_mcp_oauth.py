@@ -236,9 +236,9 @@ def test_reusing_a_code_ends_the_access_it_gave(public_client, owner, tmp_path):
     client_id = register(public_client).json()["client_id"]
     code = approved_code(public_client, owner, client_id)
     tokens = redeem_code(public_client, client_id, code).json()
-    # The reuse counts even after the code's 60 seconds and after an exchange that discards expired tokens.
+    # The reuse still counts 29 days later and after an exchange that discards expired tokens.
     with PasskeyStore(tmp_path, {}).connect() as db:
-        db.execute("UPDATE tokens SET expires = expires - 61")
+        db.execute("UPDATE tokens SET expires = expires - ?", (29 * 24 * 3600,))
     tokens = refresh(public_client, client_id, tokens).json()
     assert redeem_code(public_client, client_id, code).json()["error"] == "invalid_grant"
     assert call(public_client, tokens["access_token"], "list_recent").status_code == 401
@@ -392,11 +392,14 @@ def test_redirect_to_the_client_names_the_advertised_issuer(public_client, owner
     assert parse_qs(urlsplit(redirect).query)["iss"] == [metadata["issuer"]]
 
 
-def test_authorize_shows_an_error_without_redirecting_or_quoting_the_request(public_client, owner):
-    """Anyone can register a client, so a redirect would let a link to this server open any site."""
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_authorize_shows_an_error_without_redirecting_or_quoting_the_request(public_client, owner, method):
+    """Anyone can register a client, so a redirect would let a link or form for this server open any site."""
     callback = f"{CALLBACK}?error=visit-other.example"
     client_id = register(public_client, redirect_uris=[callback]).json()["client_id"]
-    response = public_client.get(authorize_url(client_id, redirect_uri=callback, scope="visit-other.example"))
+    url = authorize_url(client_id, redirect_uri=callback, scope="visit-other.example")
+    form = dict(parse_qsl(urlsplit(url).query))
+    response = public_client.get(url) if method == "GET" else public_client.post("/authorize", data=form)
     assert response.status_code == 400 and "Location" not in response.headers
     assert "invalid_scope" in response.text and "other.example" not in response.text
 
