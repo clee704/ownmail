@@ -9,7 +9,6 @@ import threading
 import time
 import webbrowser
 from datetime import datetime
-from email.policy import default as email_policy
 from email.utils import parsedate_to_datetime
 from urllib.parse import urlencode, urlsplit
 from zoneinfo import ZoneInfo
@@ -30,6 +29,7 @@ from ownmail.message_content import (
     decode_header,
 )
 from ownmail.parser import (
+    MESSAGE_POLICY,
     EmailParser,
     extract_attachment_filename,
 )
@@ -1075,7 +1075,7 @@ def create_app(
 
         # For body and attachments, we still need to parse the message
         with open(filepath, "rb") as f:
-            msg = email.message_from_binary_file(f, policy=email_policy)
+            msg = email.message_from_binary_file(f, policy=MESSAGE_POLICY)
 
         email_content = _message_body(msg)
 
@@ -1284,7 +1284,7 @@ def create_app(
 
         # Parse email and find attachment
         with open(filepath, "rb") as f:
-            msg = email.message_from_binary_file(f, policy=email_policy)
+            msg = email.message_from_binary_file(f, policy=MESSAGE_POLICY)
 
         parts = _attachment_parts(msg)
         if index >= len(parts):

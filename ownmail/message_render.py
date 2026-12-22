@@ -2,7 +2,6 @@
 
 import email
 import html
-from email.policy import default as email_policy
 from typing import TypedDict
 
 from ownmail.message_content import (
@@ -13,7 +12,7 @@ from ownmail.message_content import (
     _message_body,
     decode_header,
 )
-from ownmail.parser import EmailParser
+from ownmail.parser import MESSAGE_POLICY, EmailParser
 from ownmail.sanitizer import HtmlSanitizer
 
 _STANDALONE_CSP = "default-src 'none'; img-src {images}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
@@ -43,7 +42,7 @@ def _render_message_content(
     detect_remote_content: bool,
 ) -> RenderedMessage:
     headers = EmailParser.parse_file(content=raw)
-    message = email.message_from_bytes(raw, policy=email_policy)
+    message = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
     content = _message_body(message)
     body_html = content["body_html"]
     body_attributes = {}

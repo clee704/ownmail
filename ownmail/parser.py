@@ -90,6 +90,23 @@ def replace_surrogates(text: str) -> str:
     return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
+def _parse_header(name: str, value: str) -> str:
+    """Parse a header, or return its raw text when Python cannot parse it.
+
+    Python raises when a value decodes to a surrogate outside U+DC80 to U+DCFF.
+    Reading a part's type or disposition would then raise too.
+    """
+    try:
+        return email_policy.header_factory(name, value)
+    except Exception:
+        # Raw bytes become U+FFFD, as in the headers Python does parse.
+        return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+
+
+# The policy for every message that is read for display or indexing
+MESSAGE_POLICY = email_policy.clone(header_factory=_parse_header)
+
+
 def _detect_charset(raw_bytes: bytes, declared_charset: str = None) -> str:
     """Detect the best charset to decode raw bytes.
 
@@ -733,11 +750,11 @@ class EmailParser:
             raw_content = None
             if content is not None:
                 raw_content = content
-                msg = email.message_from_bytes(content, policy=email_policy)
+                msg = email.message_from_bytes(content, policy=MESSAGE_POLICY)
             elif filepath is not None:
                 with open(filepath, "rb") as f:
                     raw_content = f.read()
-                msg = email.message_from_bytes(raw_content, policy=email_policy)
+                msg = email.message_from_bytes(raw_content, policy=MESSAGE_POLICY)
             else:
                 raise ValueError("Must provide filepath or content")
         except Exception as e:
@@ -1139,7 +1156,11 @@ def _decode_attachment_filename(part) -> str:
         pass
 
     # Fall back to standard get_filename() with mojibake fix
-    filename = part.get_filename()
+    try:
+        filename = part.get_filename()
+    except UnicodeError:
+        # Some codecs, such as idna, raise even when asked to replace errors
+        filename = None
     if filename:
         # MIME-encoded filenames first: Python doesn't decode RFC 2047
         # encoded-words in parameter values, and an encoded-word says what its

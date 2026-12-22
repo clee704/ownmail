@@ -4,11 +4,10 @@ import base64
 import codecs
 import email.header
 import re
-from email.policy import default as email_policy
 from html.parser import HTMLParser
 from urllib.parse import quote
 
-from ownmail.parser import _decode_body, extract_attachment_filename, is_attachment, replace_surrogates
+from ownmail.parser import MESSAGE_POLICY, _decode_body, extract_attachment_filename, is_attachment, replace_surrogates
 
 # Shown in place of a blocked <img> so it keeps its authored size instead of
 # collapsing to its alt text
@@ -88,9 +87,9 @@ INLINE_SAFE_TYPES = frozenset(
 CHARSET_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
 
 
-# Writes an attached message with the header folding it arrived with, and
-# the CRLF line endings RFC 5322 requires
-ATTACHED_MESSAGE_POLICY = email_policy.clone(refold_source="none", linesep="\r\n")
+# Writes an attached message with the header folding and raw 8-bit bytes it
+# arrived with, and the CRLF line endings RFC 5322 requires
+ATTACHED_MESSAGE_POLICY = MESSAGE_POLICY.clone(refold_source="none", linesep="\r\n", utf8=True)
 
 
 class _MessageBodyParser(HTMLParser):

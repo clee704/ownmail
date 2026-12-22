@@ -76,3 +76,104 @@ def test_display_headers_replace_surrogates():
 
 def test_surrogate_pairs_become_their_character():
     assert _decode_text_body(rb"party \ud83c\udf89 time", "unicode_escape") == "party 🎉 time"
+
+
+# Each value decodes to U+D800, which makes Python's header parser raise.
+UNPARSED_NAMES = {
+    "disposition": "Content-Type: text/plain\nContent-Disposition: attachment; filename*=utf-7''note+2AA-.txt",
+    "encoded_word": 'Content-Type: text/plain\nContent-Disposition: attachment; filename="=?utf-7?Q?note+2AA-.txt?="',
+    "inline": "Content-Type: text/plain\nContent-Disposition: inline; filename*=utf-7''note+2AA-.txt",
+    "content_type": "Content-Type: text/plain; name*=utf-7''note+2AA-.txt\nContent-Disposition: attachment",
+}
+
+UNPARSED_MESSAGE = """\
+From: alice@example.com
+Subject: outer
+Date: Mon, 1 Jan 2024 00:00:00 +0000
+Message-ID: <synthetic@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=B
+
+--B
+Content-Type: text/plain
+
+readable body
+--B
+{0}
+
+file text
+--B
+Content-Type: message/rfc822
+
+From: carol@example.com
+Subject: =?utf-7?Q?Inner+2AA-_subject?=
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=C
+
+--C
+{0}
+
+inner file
+--C
+Content-Type: text/plain
+
+inner body
+--C--
+--B--
+"""
+
+
+@pytest.mark.parametrize("part_headers", UNPARSED_NAMES.values(), ids=UNPARSED_NAMES)
+def test_attachment_header_python_cannot_parse_keeps_the_message(tmp_path, part_headers):
+    source = tmp_path / "source.eml"
+    source.write_text(UNPARSED_MESSAGE.format(part_headers))
+    archive = EmailArchive(tmp_path / "archive")
+
+    assert archive.import_email(source) == "imported"
+    ((email_id, *_),) = archive.search("readable attachment:note")
+
+    fields = json.loads(read_message_json(archive, email_id).encode())
+    assert fields["body"].strip() == "readable body"
+    assert "note\ufffd.txt" in fields["attachment_names"]
+
+    with create_test_app(archive).test_client() as client:
+        for route in ("email", "print"):
+            page = client.get(f"/{route}/{email_id}")
+            assert page.status_code == 200
+            for text in ("readable body", "note\ufffd.txt", "Inner\ufffd subject", "inner body"):
+                assert text in page.get_data(as_text=True)
+        assert client.get(f"/attachment/{email_id}/0?download").data.strip() == b"file text"
+
+
+def test_attachment_name_in_an_unusable_charset_keeps_the_message(tmp_path):
+    source = tmp_path / "source.eml"
+    source.write_text(
+        UNPARSED_MESSAGE.format("Content-Type: text/plain\nContent-Disposition: attachment; filename*=idna''note%ff")
+    )
+    archive = EmailArchive(tmp_path / "archive")
+
+    assert archive.import_email(source) == "imported"
+    ((email_id, *_),) = archive.search("readable")
+    assert "attachment" in json.loads(read_message_json(archive, email_id))["attachment_names"]
+    with create_test_app(archive).test_client() as client:
+        assert "readable body" in client.get(f"/email/{email_id}").get_data(as_text=True)
+
+
+def test_attached_message_keeps_a_header_python_cannot_parse(tmp_path):
+    attached = "From: carol@example.com\r\nSubject: 안녕 =?utf-7?Q?Inner+2AA-?=\r\n\r\ninner body\r\n".encode("cp949")
+    source = tmp_path / "source.eml"
+    source.write_bytes(
+        b"From: alice@example.com\r\nDate: Mon, 1 Jan 2024 00:00:00 +0000\r\n"
+        b"MIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=B\r\n\r\n"
+        b"--B\r\nContent-Type: text/plain\r\n\r\nreadable body\r\n"
+        b"--B\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=inner.eml\r\n\r\n"
+        + attached
+        + b"\r\n--B--\r\n"
+    )
+    archive = EmailArchive(tmp_path / "archive")
+
+    assert archive.import_email(source) == "imported"
+    ((email_id, *_),) = archive.search("readable")
+    with create_test_app(archive).test_client() as client:
+        assert "readable body" in client.get(f"/email/{email_id}").get_data(as_text=True)
+        assert client.get(f"/attachment/{email_id}/0?download").data == attached
