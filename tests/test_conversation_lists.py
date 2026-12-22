@@ -230,6 +230,25 @@ def test_selection_scope_follows_matches_and_single_messages(browser_node, mixed
     )
 
 
+def test_shift_click_selects_a_range_across_conversations(browser_node, archived, config):
+    browse(
+        browser_node,
+        archived,
+        config,
+        """
+        await page.goto(input.base + '/search');
+        const rows = page.locator('#ownmail-email-list > li');
+        const box = n => rows.nth(n).locator('.ownmail-email-checkbox input').first();
+        await box(0).click();
+        await box(3).click({modifiers: ['Shift']});
+        assert.equal(await bar(), '7 messages selected');
+        await box(1).click({modifiers: ['Shift']});
+        assert.deepEqual(await page.locator('#ownmail-email-list input').evaluateAll(all => all.map(b => b.checked)),
+            [true, false, false, false]);
+        """,
+    )
+
+
 @pytest.mark.parametrize(
     ("action", "question", "trashed"),
     [
