@@ -1934,6 +1934,7 @@ class TestCmdVerifyDedup:
 
         def build(**files):
             archive = EmailArchive(temp_dir, {})
+            self.contents = files
             for name, content in files.items():
                 (temp_dir / f"{name}.eml").write_bytes(content)
                 archive.db.mark_downloaded(_eid(name), name, f"{name}.eml", content_hash="recorded")
@@ -1941,12 +1942,14 @@ class TestCmdVerifyDedup:
 
         return build
 
-    @staticmethod
-    def _state(archive):
-        """Return the filenames of all entries, with repeats, and of all files."""
+    def _state(self, archive, changed=()):
+        """Return the filenames of all entries, with repeats, and of all files, whose contents must be the original ones."""
         with sqlite3.connect(archive.db.db_path) as conn:
             entries = sorted(row[0].removesuffix(".eml") for row in conn.execute("SELECT filename FROM emails"))
-        return entries, sorted(path.stem for path in archive.archive_dir.glob("*.eml"))
+        files = {path.stem: path.read_bytes() for path in archive.archive_dir.glob("*.eml")}
+        for name in files.keys() - set(changed):
+            assert files[name] == self.contents[name]
+        return entries, sorted(files)
 
     def test_verify_fix_keeps_different_files_with_one_recorded_hash(self, same_hash, capsys):
         archive = same_hash(old=b"Subject: a\n\nOnly copy", new=b"Subject: a\n\nOther mail")
@@ -1992,15 +1995,17 @@ class TestCmdVerifyDedup:
         archive.db.mark_downloaded(_eid("alone"), "alone", "old.eml", content_hash="another hash")
         cmd_verify(archive, fix=True)
         assert self._state(archive) == (["new", "old"], ["new", "old"])
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert {row[0] for row in conn.execute("SELECT provider_id FROM emails")} == {"new", "alone"}
 
     def test_verify_fix_never_keeps_a_link_instead_of_the_file(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
         (temp_dir / "new.eml").unlink()
         (temp_dir / "new.eml").symlink_to(temp_dir / "old.eml")
         cmd_verify(archive, fix=True)
-        assert (temp_dir / "old.eml").read_bytes() == b"Subject: a\n\n"
         assert self._state(archive) == (["new", "old"], ["new", "old"])
-        assert "new.eml (is a link)" in capsys.readouterr().out
+        assert (temp_dir / "new.eml").is_symlink() and not (temp_dir / "old.eml").is_symlink()
+        assert "new.eml (is a link, or outside the archive)" in capsys.readouterr().out
 
     def test_verify_fix_ignores_a_folder_outside_the_archive(self, same_hash, temp_dir, tmp_path_factory, capsys):
         archive = same_hash(old=b"Subject: a\n\n")
@@ -2010,7 +2015,8 @@ class TestCmdVerifyDedup:
         archive.db.mark_downloaded(_eid("copy"), "copy", "linked/copy.eml", content_hash="recorded")
         cmd_verify(archive, fix=True)
         assert self._state(archive) == (["linked/copy", "old"], ["old"])
-        assert "linked/copy.eml (is a link)" in capsys.readouterr().out
+        assert (outside / "copy.eml").read_bytes() == b"Subject: a\n\n"
+        assert "linked/copy.eml (is a link, or outside the archive)" in capsys.readouterr().out
 
     def test_verify_fix_never_deletes_a_file_put_in_place_meanwhile(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
@@ -2033,16 +2039,50 @@ class TestCmdVerifyDedup:
         rename = Path.rename
 
         def change_first(path, target):
-            if path.parent == temp_dir:
+            if path.parent == temp_dir.resolve():
                 (temp_dir / f"{changed}.eml").write_bytes(b"Subject: replaced\n\n")
             return rename(path, target)
 
         with patch.object(Path, "rename", change_first):
             cmd_verify(archive, fix=True)
-        assert self._state(archive) == (["new", "old"], ["new", "old"])
+        assert self._state(archive, changed=[changed]) == (["new", "old"], ["new", "old"])
+        assert (temp_dir / f"{changed}.eml").read_bytes() == b"Subject: replaced\n\n"
         output = capsys.readouterr().out
         assert "old.eml (changed during this check)" in output
         assert "Removed" not in output
+
+    def test_verify_fix_moves_a_file_back_without_replacing_a_new_one(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+
+        def fail_after_replacement(path, *args, **kwargs):
+            (temp_dir / "old.eml").write_bytes(b"Subject: replacement\n\n")
+            raise PermissionError(13, "Permission denied")
+
+        with patch.object(Path, "unlink", fail_after_replacement):
+            cmd_verify(archive, fix=True)
+        assert (temp_dir / "old.eml").read_bytes() == b"Subject: replacement\n\n"
+        assert [path.read_bytes() for path in temp_dir.glob("duplicate-*/old.eml")] == [b"Subject: a\n\n"]
+
+    def test_verify_fix_works_with_a_relative_archive_path(self, same_hash, temp_dir, monkeypatch, capsys):
+        same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        monkeypatch.chdir(temp_dir.parent)
+        archive = EmailArchive(Path(temp_dir.name), {})
+        cmd_verify(archive, fix=True)
+        assert self._state(archive) == (["new"], ["new"])
+        assert "Removed 1 duplicate DB entries and 1 files" in capsys.readouterr().out
+
+    def test_verify_fix_repairs_an_archive_with_only_duplicates(self, same_hash, capsys):
+        content = b"Subject: a\n\n"
+        archive = same_hash(old=content, new=content)
+        for name in ("old", "new"):
+            archive.db.index_email(_eid(name), "a", "", "", "", "", "")
+        with sqlite3.connect(archive.db.db_path) as conn:
+            digest = hashlib.sha256(content).hexdigest()
+            conn.execute("UPDATE emails SET content_hash = ?, indexed_hash = ?", (digest, digest))
+        cmd_verify(archive, fix=True)
+        output = capsys.readouterr().out
+        assert "Verify complete — 1 issue(s) found" in output
+        assert "Fixed: 1\n" in output and "Remaining" not in output
 
     @pytest.mark.parametrize("step", ["rename", "unlink"])
     def test_verify_fix_finishes_after_a_kill(self, temp_dir, step):
@@ -2099,6 +2139,7 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
             cmd_verify(archive, fix=True)
         finally:
             folder.chmod(0o700)
+            (temp_dir / "old.eml").chmod(0o600)
         output = capsys.readouterr().out
         assert self._state(archive) == (["closed/inside", "new", "old"], ["new", "old"])
         assert "✗ Cannot be read: 2" in output

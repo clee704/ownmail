@@ -15,7 +15,7 @@ import sqlite3
 import sys
 import tempfile
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
@@ -807,6 +807,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     Returns the numbers of removed entries and files, and descriptions of files
     that share a recorded hash but were kept.
     """
+    archive_dir = archive_dir.resolve()
     survivors = {}  # Contents -> (rowid, filename)
     extra = {}  # (filename, contents) -> rowids
     sharing = {}  # Recorded hash -> the different contents of its files
@@ -828,14 +829,11 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
         if len(different) > 1:
             kept.append(f"{', '.join(survivors[contents][1] for contents in different)} (different messages)")
 
-    going = {rowid for rowids in extra.values() for rowid in rowids}
-    # Entries that stay can name the file of an extra entry, perhaps in another case.
-    named = {
-        name.casefold() for rowid, name in conn.execute("SELECT rowid, filename FROM emails") if rowid not in going
-    }
     removed_entries = removed_files = 0
     for (filename, contents), rowids in extra.items():
-        if filename.casefold() not in named:
+        # An entry that stays can name the same file, perhaps in another case.
+        others = conn.execute("SELECT rowid FROM emails WHERE filename = ? COLLATE NOCASE", (filename,))
+        if {rowid for (rowid,) in others} <= set(rowids):
             try:
                 if not _delete_copy(archive_dir, filename, survivors[contents][1], contents):
                     kept.append(f"{filename} (changed during this check)")
@@ -859,7 +857,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
         for rowid in rowids:
             conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
             conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
-            conn.execute("DELETE FROM emails WHERE rowid = ?", (rowid,))
+            conn.execute("DELETE FROM emails WHERE rowid = ? AND filename = ?", (rowid, filename))
         conn.commit()
         removed_entries += len(rowids)
     return removed_entries, removed_files, kept
@@ -868,8 +866,8 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
 def _file_digest(archive_dir: Path, filename: str) -> bytes:
     """Hash an archived file, but not a link, which can lead elsewhere or to the only copy."""
     path = archive_dir / filename
-    if path.is_symlink() or not path.resolve().is_relative_to(archive_dir.resolve()):
-        raise OSError(None, "is a link")
+    if path.is_symlink() or not path.resolve().is_relative_to(archive_dir):
+        raise OSError(None, "is a link, or outside the archive")
     return hashlib.sha256(path.read_bytes()).digest()
 
 
@@ -893,9 +891,10 @@ def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: byte
         aside.unlink()
         return True
     finally:
-        if aside.exists() and not path.exists():
-            aside.rename(path)
-        if not aside.exists():
+        with suppress(OSError):
+            if aside.exists():
+                path.hardlink_to(aside)  # Unlike a rename, never replaces a new file
+                aside.unlink()
             folder.rmdir()
 
 

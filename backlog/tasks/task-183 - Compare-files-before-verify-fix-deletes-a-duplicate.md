@@ -41,5 +41,7 @@ The duplicate step was rewritten instead of patched, because it deleted files on
 - A file or folder that cannot be read is reported. Before, verify stopped, or on newer Python versions took the file for missing and removed its entry.
 - The advice for corrupted files no longer says to delete them unseen.
 
+- Not protected: a program that writes into a mail file in place during the comparison. ownmail writes a temporary file and renames it. Copies whose recorded hashes differ are not found, as before.
+
 Reviewed by gpt-6.3-astra and Claude Fable. Older problems that they found in other parts of verify are in TASK-184.
 <!-- SECTION:NOTES:END -->
