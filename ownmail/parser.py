@@ -544,9 +544,10 @@ class EmailParser:
             if raw_content:
                 try:
                     raw_decoded = EmailParser._extract_raw_header(raw_content, header_name, fallback_charset)
+                    if "=?" in raw_decoded and "?=" in raw_decoded:
+                        raw_decoded = EmailParser._decode_header_value(raw_decoded, fallback_charset)
                     if raw_decoded:
-                        decoded = EmailParser._decode_header_value(raw_decoded, fallback_charset)
-                        return EmailParser._sanitize_header(decoded)
+                        return EmailParser._sanitize_header(raw_decoded)
                 except Exception:
                     pass
             return ""
