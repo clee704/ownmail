@@ -261,6 +261,13 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 22 | TASK-111 | medium | JSON search output for scripts and assistants |
 | 23 | TASK-112 | medium | Read a message by ID as JSON; depends on TASK-111 |
 | 23a | TASK-161 | medium | Search must find mail Gmail or Apple Mail would find; synthetic recall corpus |
+| 23b | TASK-162 | high | Found by TASK-161: declared UTF-8 bodies in Greek, Arabic, Thai and other scripts are garbled in display and search |
+| 23c | TASK-163 | high | Found by TASK-161: HTML mail without whitespace between elements is indexed as one long word |
+| 23d | TASK-164 | medium | Found by TASK-161: the HTML part is not searchable when a plain-text stub exists; depends on TASK-163 |
+| 23e | TASK-165 | high | Found by TASK-161: words inside Chinese, Japanese, Korean and Thai text are not found; needs approval because it changes index contents |
+| 23f | TASK-166 | medium | Found by TASK-161: some accents and Unicode forms do not match; same index change and approval as TASK-165 |
+| 23g | TASK-168 | medium | Found by TASK-161: groups beside other terms and leading exclusions return nothing |
+| 23h | TASK-167 | medium | Found by TASK-161: prefixes that end inside a stemmed suffix miss; depends on TASK-168 |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
@@ -314,6 +321,10 @@ on 2026-10-15. The frame contains every reader-side TASK-140 effect, so
 building per-feature reader rules first would leave code the frame makes
 redundant. Before TASK-140 starts, narrow it and TASK-141 to the PDF path,
 which keeps direct embedding.
+
+TASK-162 through TASK-168 (filed 2026-12-22) follow TASK-161, which found
+them. TASK-162 to TASK-166 change the text that is indexed, so existing mail
+benefits only after a full index rebuild. Land them before one rebuild.
 
 ## Keeping this current
 
