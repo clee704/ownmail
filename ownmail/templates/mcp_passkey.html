@@ -41,7 +41,7 @@
     }[action];
     document.querySelector("h1").textContent = title;
     document.querySelector("#site").textContent = approval
-      ? `An app that calls itself “${approval.client}” asks to search and read every message in the archive at ${location.host}. ` +
+      ? `An app asks to search and read every message in the archive at ${location.host}. ` +
         "Approve only if you just started this connection. Otherwise, close this page."
       : location.host;
     button.textContent = label;

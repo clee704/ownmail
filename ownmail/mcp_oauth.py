@@ -142,14 +142,11 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         # issued here. Accept only a client that says the token is for this server.
         if (params.resource or "").removesuffix("/") != self.resource:
             raise AuthorizeError("invalid_target")
-        # The name is whatever the client claims. Drop control and direction characters that could disguise the page.
-        name = "".join(char for char in client.client_name or "" if char.isprintable())[:64]
         request = self.state.issue(
             "approval",
             APPROVAL_LIFETIME,
             {
                 "client_id": client.client_id,
-                "client_name": name.strip() or "unnamed",
                 "state": params.state,
                 "scope": " ".join(params.scopes or []),
                 "code_challenge": params.code_challenge,
@@ -167,13 +164,12 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         return approval
 
     def describe(self, request) -> dict:
-        """Say who asks and where the browser sends the code, for the approval page."""
+        """Say where the browser sends the code, for the approval page.
+
+        The client's name is left out. The client chooses it, so it could mislead the owner.
+        """
         approval = self.pending(request)
-        return {
-            "request": request,
-            "client": approval["client_name"],
-            "destination": urlsplit(approval["redirect_uri"]).netloc,
-        }
+        return {"request": request, "destination": urlsplit(approval["redirect_uri"]).netloc}
 
     def approve(self, request) -> str:
         """Record the owner's approval and return the client's redirect with a single-use code."""

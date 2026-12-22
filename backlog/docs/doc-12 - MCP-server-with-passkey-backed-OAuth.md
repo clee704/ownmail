@@ -77,10 +77,11 @@ storage and the consent step.
 2. `authorize()` refuses a request whose `resource` parameter (RFC 8707) does not
    name ownmail's `/mcp` address. It signs any other request and returns the URL
    of `/passkey/approve`, which carries it.
-3. The approval page shows the redirect host, because the client chooses its own
-   name, and runs a WebAuthn sign-in with a passkey enrolled on the host. On
-   success it issues a single-use authorization code (256 random bits, 60
-   seconds) and redirects to the client's registered `redirect_uri`.
+3. The approval page shows the redirect host. It leaves out the client's name,
+   because the client chooses it and could mislead the user with it. The page runs
+   a WebAuthn sign-in with a passkey enrolled on the host. On success it issues a
+   single-use authorization code (256 random bits, 60 seconds) and redirects to
+   the client's registered `redirect_uri`.
 4. Tokens are opaque random values. The store keeps only SHA-256 hashes.
    Access tokens live one hour. Refresh tokens rotate on every use, and each
    ends 30 days after it was issued. A code or refresh token presented twice

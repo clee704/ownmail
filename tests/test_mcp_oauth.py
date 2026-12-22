@@ -6,6 +6,7 @@ import sqlite3
 import time
 from base64 import urlsafe_b64encode
 from hashlib import sha256
+from html import unescape
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 
 import httpx2
@@ -390,12 +391,14 @@ def test_browser_clients_can_read_the_metadata(public_client, owner):
     assert response.status_code == 200 and response.headers["Access-Control-Allow-Origin"] == "*"
 
 
-def test_approval_page_names_the_destination_and_escapes_the_client_name(public_client, owner):
-    name = '</main><script>alert("x")</script>\u202e{{ nonce }}'
-    client_id = register(public_client, client_name=name).json()["client_id"]
-    response = public_client.get("/passkey/approve", params={"request": approval_request(public_client, client_id)})
-    assert response.status_code == 200 and "client.example" in response.text
-    assert "<script>alert" not in response.text and "\u202e" not in response.text and "\\u202e" not in response.text
+def test_approval_page_escapes_the_destination_and_leaves_out_the_client_name(public_client, owner):
+    callback = 'https://client".example/callback'
+    client_id = register(public_client, redirect_uris=[callback]).json()["client_id"]
+    request = approval_request(public_client, client_id, redirect_uri=callback)
+    response = public_client.get("/passkey/approve", params={"request": request})
+    assert response.status_code == 200
+    data = unescape(response.text.partition('data-approval="')[2].partition('"')[0])
+    assert json.loads(data) == {"request": request, "destination": 'client".example'}
     assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
     nonce = response.headers["Content-Security-Policy"].partition("'nonce-")[2].partition("'")[0]
     assert response.text.count(nonce) == 2

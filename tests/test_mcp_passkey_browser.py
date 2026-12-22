@@ -49,7 +49,8 @@ const read = async () => JSON.parse((await lines.next()).value);
         }
         await page.goto(approval);
         await page.getByRole('heading', {name: 'Let client.example read your mail?'}).waitFor();
-        assert.ok((await page.locator('#site').textContent()).includes('calls itself “<b>Claude</b>”'));
+        const text = await page.locator('#site').textContent();
+        assert.ok(text.startsWith('An app asks to search and read every message in the archive at mail.example.'));
         // Reloading keeps the request, and approving hands the code to the client.
         await page.reload();
         await page.getByRole('button', {name: 'Approve with passkey'}).click();
@@ -68,7 +69,7 @@ setTimeout(() => process.exit(2), 30000);
 def test_browser_creates_a_passkey_and_approves_a_client(browser_node, public_client, tmp_path):
     store = PasskeyStore(tmp_path, {})
     link = store.issue(test_mcp_passkeys.HOST, "Test device")
-    client_id = test_mcp_oauth.register(public_client, client_name="<b>Claude</b>").json()["client_id"]
+    client_id = test_mcp_oauth.register(public_client).json()["client_id"]
     approval = test_mcp_oauth.ask(public_client, client_id)
     # Relay browser requests to the ASGI app over pipes so the HTTPS origin never leaves the test.
     with subprocess.Popen(
