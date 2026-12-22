@@ -10,12 +10,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Lint, format, and dependency checks — Python-version independent, so run
-  # them once rather than per matrix entry.
+  # Lint, format, dependency, and secret checks — Python-version independent, so
+  # run them once rather than per matrix entry.
   lint:
     runs-on: ubuntu-latest
     steps:
+      # The secret scan reads every pushed commit.
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v6
         with:
@@ -34,6 +37,16 @@ jobs:
 
       - name: deptry
         run: deptry .
+
+      # Through pre-commit, so that CI and the local hooks share one Gitleaks pin.
+      - name: secrets and personal data
+        env:
+          FROM: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TO: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          pre-commit run scan-tests --hook-stage manual
+          pre-commit run scan-push --hook-stage pre-push --all-files
+          pre-commit run scan-push --hook-stage pre-push --from-ref "$FROM" --to-ref "$TO"
 
   # Test matrix over every Python version in pyproject.toml's classifiers.
   test:

@@ -196,7 +196,8 @@ Once signed off, these also go through a PR rather than straight to `master`
 
 ## Before you finish a turn
 
-- `pre-commit run -a --hook-stage pre-push` passes. (That's ruff, deptry, and
-  the full suite with the coverage gate — the same set CI runs.)
+- `pre-commit run -a --hook-stage pre-push` passes. (That's ruff, deptry,
+  the secret and personal data scan, and the full suite with the coverage gate —
+  the same set CI runs.)
 - The backlog task reflects reality — status, ACs, notes.
 - The working tree is clean.

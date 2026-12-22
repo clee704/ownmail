@@ -109,9 +109,9 @@ When adding new code, write tests to maintain or improve coverage. The build wil
 
 | Stage | Checks | Cost |
 |---|---|---|
-| **on commit** | File hygiene (trailing whitespace, final newline, LF endings), `ruff check --fix`, `ruff format`, `deptry` | ~0.5s |
-| **on commit message** | The header follows [Commit Messages](#commit-messages) | instant |
-| **on push** | The above, plus `pytest` with the coverage gate, in parallel | ~70s |
+| **on commit** | File hygiene (trailing whitespace, final newline, LF endings), `ruff check --fix`, `ruff format`, `deptry`, [secret and personal data scan](#secret-and-personal-data-checks) of the staged change | ~0.7s |
+| **on commit message** | The header follows [Commit Messages](#commit-messages); the same scan of the message | instant |
+| **on push** | The above, with the scan covering every outgoing commit and its message, plus `pytest` with the coverage gate, in parallel | ~70s |
 
 Tests run at push rather than at commit deliberately: it's once per push no
 matter how many commits it carries, and a push is the point where anything
@@ -143,12 +143,58 @@ versions you aren't. Local hooks are a fast filter; CI is the gate.
 > they're byte-exact test inputs, several deliberately malformed or truncated.
 > Don't "fix" them.
 
+### Secret and personal data checks
+
+This repository is public, and a pushed commit stays public. The hooks and CI
+run [Gitleaks](https://github.com/gitleaks/gitleaks) through
+`scripts/scan_outgoing.py`. `.gitleaks.toml` adds repository rules to the
+default credential rules: home directories, macOS temporary directories, email
+addresses, US and Korean mobile phone numbers, US and Korean national ID numbers,
+tunnel and tailnet host names, and Google OAuth client IDs.
+
+pre-commit builds the pinned Gitleaks version on first use and downloads Go if
+it is missing, which takes a few minutes. To run the script or its tests
+directly, install Gitleaks 8.30 or later, for example with
+`brew install gitleaks`. Without it, `pytest` skips those tests.
+
+```bash
+python scripts/scan_outgoing.py --tree                      # tracked files, as staged
+python scripts/scan_outgoing.py --range origin/master..HEAD # commits to push, with messages
+python scripts/scan_outgoing.py --range HEAD                # the whole history
+```
+
+Each command reads only Git objects and the index, so ignored archives, databases
+and `config.yaml` are never opened. A finding shows the file, line, rule and
+commit without the matched value.
+
+If a scan fails, remove the value. When it is in an earlier unpushed commit,
+rewrite that commit too, because the range scan reads every commit. Treat a
+credential that was already pushed as compromised and revoke it.
+
+Use `example.com`, `example.org`, `example.net`, or a `.test`, `.example` or
+`.invalid` domain for new fixtures. If a test needs another address, add the
+exact value to the fixture allowance in `.gitleaks.toml`, which applies only to
+the listed paths. `gitleaks:allow` comments have no effect.
+
+Limits:
+
+- Names, postal addresses, message text, account totals and other free-form
+  personal data have no rule. Read your diff.
+- Commit author and committer fields, binary files, and the lock files and
+  document or image types that Gitleaks excludes by default are not scanned.
+- Pull request titles, descriptions and comments are not scanned.
+- Hooks run only after `pre-commit install`. CI runs after the push, so it
+  reports a leak that is already public.
+- A scan of the whole history reports placeholder addresses in old versions of
+  files. They were reviewed when this check was added, and none is personal.
+
 ## Continuous Integration
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs on every push to
 `master` and every PR:
 
-- **lint** — `ruff check`, `ruff format --check`, `deptry` (once, on 3.12)
+- **lint** — `ruff check`, `ruff format --check`, `deptry`, and the secret and
+  personal data scan with its tests (once, on 3.12)
 - **test** — the full suite with coverage across Python 3.10, 3.11, and 3.12,
   with Node.js and `ownmail setup --web` so the HTML-sanitizer integration tests
   actually run instead of skipping

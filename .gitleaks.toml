@@ -1,0 +1,96 @@
+# Rules for scripts/scan_outgoing.py: the Gitleaks defaults for credentials,
+# plus targeted patterns for one person's data. CONTRIBUTING.md describes the
+# commands and limits.
+#
+# Each allowance names exact fixture values and the paths that may hold them.
+# For new fixtures, use example.com, example.org, example.net, or a .test,
+# .example or .invalid domain; those need no allowance.
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "home-path"
+description = "Home directory of a named user"
+regex = '''(?:/(?:Users|home)/|\b[A-Za-z]:\\{1,2}Users\\{1,2})([A-Za-z0-9][\w.-]*)'''
+secretGroup = 1
+keywords = ["/users/", "/home/", "\\users\\"]
+[[rules.allowlists]]
+description = "Placeholder user names"
+regexes = ['''^(?:example|user|username|you)$''']
+
+[[rules]]
+id = "macos-temp-path"
+description = "Per-user macOS temporary directory"
+regex = '''/var/folders/([\w+]{2}/[\w+]{20,})'''
+secretGroup = 1
+keywords = ["/var/folders/"]
+
+[[rules]]
+id = "email-address"
+description = "Email address outside the reserved example domains"
+regex = '''(?i)\b([a-z0-9][\w.%+-]*@(?:[a-z0-9-]+\.)+[a-z]{2,})\b'''
+secretGroup = 1
+keywords = ["@"]
+[[rules.allowlists]]
+description = "Reserved example domains (RFC 2606 and RFC 6761)"
+regexes = ['''(?i)[@.](?:example\.(?:com|net|org)|example|invalid|localhost|test)$''']
+[[rules.allowlists]]
+description = "Test fixtures that need a real provider or an ordinary domain"
+condition = "AND"
+paths = ['''^tests/''']
+regexes = [
+    '''^(?:alice|bob|carol|me|nobody|personal|test|user|work)@gmail\.com$''',
+    '''^(?:alice|boss|me|nobody|test|user|work)@company\.com$''',
+    '''^[a-z]+(?:-test)?[0-9]*@test\.com$''',
+    '''^(?:[a-z]@[a-z]|john@a|jane@b)\.com$''',
+    '''^(?:bob@work|boss@work|imported@elsewhere|orders@amazon|spam@spam)\.com$''',
+    '''^sender@daum\.net$''',
+]
+[[rules.allowlists]]
+description = "Examples in the sample configuration, docstrings and search help"
+condition = "AND"
+paths = [
+    '''^config\.example\.yaml$''',
+    '''^ownmail/(?:database|keychain|providers/gmail|providers/imap)\.py$''',
+    '''^ownmail/templates/help\.html$''',
+]
+regexes = [
+    '''^(?:alice|user|you)@gmail\.com$''',
+    '''^(?:a@b|c@d|boss@work|spam@spam|you@company)\.com$''',
+]
+[[rules.allowlists]]
+description = "Attribution trailers in commit messages"
+condition = "AND"
+paths = ['''^commit-message/''']
+regexTarget = "line"
+regexes = ['''(?i)^\s*Co-Authored-By: [^<>@]+ <(?:noreply@anthropic\.com|[0-9]+\+[\w-]+@users\.noreply\.github\.com)>\s*$''']
+
+[[rules]]
+id = "phone-number"
+description = "US or Korean mobile phone number"
+regex = '''(?:^|[^\w.-])((?:\+?1[-. ])?(?:\([2-9]\d{2}\) ?|[2-9]\d{2}[-. ])[2-9]\d{2}[-. ]\d{4}|(?:\+82[- ]?|0)1[016789][- ]\d{3,4}[- ]\d{4})(?:[^\w-]|$)'''
+secretGroup = 1
+[[rules.allowlists]]
+description = "US numbers reserved for fiction"
+regexes = ['''555[-. ]01\d{2}$''']
+
+[[rules]]
+id = "national-id"
+description = "US Social Security or Korean resident registration number"
+regex = '''(?:^|[^\w-])(\d{3}-\d{2}-\d{4}|\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])-[1-8]\d{6})(?:[^\w-]|$)'''
+secretGroup = 1
+
+[[rules]]
+id = "private-host"
+description = "Host name of a personal tunnel or tailnet"
+regex = '''(?i)\b([a-z0-9-]+(?:\.[a-z0-9-]+)*\.(?:ts\.net|trycloudflare\.com|ngrok\.io|ngrok(?:-free)?\.app))\b'''
+secretGroup = 1
+keywords = ["ts.net", "trycloudflare.com", "ngrok"]
+
+[[rules]]
+id = "google-client-id"
+description = "Google OAuth client ID, which identifies one Google Cloud project"
+regex = '''\b([0-9]{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com)\b'''
+secretGroup = 1
+keywords = ["apps.googleusercontent.com"]

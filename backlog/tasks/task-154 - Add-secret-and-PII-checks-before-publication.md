@@ -1,9 +1,10 @@
 ---
 id: TASK-154
 title: Add secret and PII checks before publication
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-10-23 07:11'
+updated_date: '2026-12-22 12:25'
 labels:
   - security
 dependencies: []
@@ -20,10 +21,19 @@ GitHub secret scanning and push protection are enabled, but local hooks and CI h
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Local hooks and CI scan outgoing content for supported credential patterns and targeted PII patterns, including personal home paths and account details.
-- [ ] #2 Scanner diagnostics identify locations with sensitive values redacted; any allowlist is narrow, documented, and preserves detection outside its intended fixture.
-- [ ] #3 Synthetic positive and negative cases prove the checks reject prohibited content and accept reserved example data and intended public project attribution.
-- [ ] #4 Document the checks, their limits, prerequisites, and commands for scanning tracked content and an outgoing commit range without reading ignored archives or configuration.
+- [x] #2 Scanner diagnostics identify locations with sensitive values redacted; any allowlist is narrow, documented, and preserves detection outside its intended fixture.
+- [x] #3 Synthetic positive and negative cases prove the checks reject prohibited content and accept reserved example data and intended public project attribution.
+- [x] #4 Document the checks, their limits, prerequisites, and commands for scanning tracked content and an outgoing commit range without reading ignored archives or configuration.
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Run Gitleaks with its default rules plus a small repository rule set for home paths, addresses and account details, through pre-commit so one pinned version serves local hooks and CI.
+2. Add a wrapper that scans the staged diff, a commit message, a commit range with its messages, or the tracked tree, and prints only the rule and location.
+3. Keep fixture allowances tied to exact values and paths. Prove both directions with synthetic cases.
+4. Run it on the tree and the full public history, then document the commands and limits.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
