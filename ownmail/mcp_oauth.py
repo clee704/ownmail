@@ -3,9 +3,10 @@
 The MCP SDK serves the OAuth endpoints and checks PKCE, client credentials and redirect URIs. This provider
 stores what they need and issues a code only after the passkey page reports an approval.
 
-Every redirect to a client names this server in iss (RFC 9207), and the client compares it with the server it
+The redirect to a client names this server in iss (RFC 9207), and the client compares it with the server it
 meant to use. Without it, a malicious server in the same client could send the owner here and receive the code.
-The SDK does not send iss, so routes() replaces its metadata and authorization routes.
+The SDK does not announce iss, and it redirects errors to addresses that anyone can register, so routes()
+replaces its metadata and authorization routes.
 """
 
 import secrets
@@ -31,7 +32,7 @@ from mcp.server.auth.settings import AuthSettings
 from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, RequestBodyLimitMiddleware
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
-from starlette.responses import Response
+from starlette.responses import PlainTextResponse, Response
 from starlette.routing import Route, request_response
 
 from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
@@ -56,15 +57,22 @@ def _issue(db: sqlite3.Connection, grant_id: int, kind: str, lifetime: int) -> s
     return token
 
 
-class IssuerAuthorizationHandler(AuthorizationHandler):
-    """Add iss to the redirects that report an error to the client."""
+class ApprovalRedirectHandler(AuthorizationHandler):
+    """Redirect only to the approval page, and show errors here.
+
+    The SDK sends an error to the client's redirect URI. Anyone can register one, so a link to this server could
+    open any site (RFC 9700 section 4.11.2).
+    """
 
     async def handle(self, request: Request) -> Response:
         response = await super().handle(request)
-        location = response.headers.get("location", "")
-        if "error" in parse_qs(urlsplit(location).query):
-            response.headers["location"] = construct_redirect_uri(location, iss=self.provider.issuer)
-        return response
+        location = response.headers.get("location")
+        if location is None or location.startswith(self.provider.approval_url):
+            return response
+        # The SDK adds its error last. Its description can quote the request, so show only the code.
+        error = parse_qs(urlsplit(location).query)["error"][-1]
+        message = f"ownmail did not accept this authorization request: {error}."
+        return PlainTextResponse(message, status_code=400, headers={"Cache-Control": "no-store"})
 
 
 class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
@@ -73,6 +81,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         self.host = host
         self.issuer = f"https://{host}"
         self.resource = f"{self.issuer}/mcp"
+        self.approval_url = f"{self.issuer}/passkey/approve?request="
         self.state = SignedState()
 
     def routes(self, settings: AuthSettings) -> list[Route]:
@@ -84,7 +93,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             settings.revocation_options,
         )
         metadata.authorization_response_iss_parameter_supported = True
-        authorize = request_response(IssuerAuthorizationHandler(self).handle)
+        authorize = request_response(ApprovalRedirectHandler(self).handle)
         return [
             Route(
                 "/.well-known/oauth-authorization-server",
@@ -146,7 +155,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 "redirect_uri_explicit": params.redirect_uri_provided_explicitly,
             },
         )
-        return f"{self.issuer}/passkey/approve?request={request}"
+        return self.approval_url + request
 
     def pending(self, request) -> dict:
         """Return the authorization request that authorize() signed."""

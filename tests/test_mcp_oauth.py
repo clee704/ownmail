@@ -366,17 +366,22 @@ def test_approval_returns_the_code_and_state_to_the_registered_client(public_cli
     assert response.headers["Cache-Control"] == "no-store"
 
 
-def test_redirects_to_the_client_name_the_advertised_issuer(public_client, owner):
+def test_redirect_to_the_client_names_the_advertised_issuer(public_client, owner):
     """A client compares the two, so that it does not send a code from here to another server (RFC 9207)."""
     metadata = public_client.get("/.well-known/oauth-authorization-server").json()
     assert metadata["authorization_response_iss_parameter_supported"] is True
     client_id = register(public_client).json()["client_id"]
-    approved = approve(public_client, owner, approval_request(public_client, client_id)).json()["redirect"]
-    refused = ask(public_client, client_id, resource="https://other.example/mcp")
-    posted = public_client.post("/authorize", data={"client_id": client_id}).headers["Location"]
-    for location in (approved, refused, posted):
-        assert location.startswith(CALLBACK)
-        assert parse_qs(urlsplit(location).query)["iss"] == [metadata["issuer"]]
+    redirect = approve(public_client, owner, approval_request(public_client, client_id)).json()["redirect"]
+    assert parse_qs(urlsplit(redirect).query)["iss"] == [metadata["issuer"]]
+
+
+def test_authorize_shows_an_error_without_redirecting_or_quoting_the_request(public_client, owner):
+    """Anyone can register a client, so a redirect would let a link to this server open any site."""
+    callback = f"{CALLBACK}?error=visit-other.example"
+    client_id = register(public_client, redirect_uris=[callback]).json()["client_id"]
+    response = public_client.get(authorize_url(client_id, redirect_uri=callback, scope="visit-other.example"))
+    assert response.status_code == 400 and "Location" not in response.headers
+    assert "invalid_scope" in response.text and "other.example" not in response.text
 
 
 def test_browser_clients_can_read_the_metadata(public_client, owner):
@@ -509,8 +514,8 @@ def test_registration_bounds_stored_metadata(public_client, owner):
 
 def test_authorize_refuses_another_resource(public_client, owner):
     client_id = register(public_client).json()["client_id"]
-    location = ask(public_client, client_id, resource="https://other.example/mcp")
-    assert location.startswith(CALLBACK) and parse_qs(urlsplit(location).query)["error"] == ["invalid_target"]
+    response = public_client.get(authorize_url(client_id, resource="https://other.example/mcp"))
+    assert response.status_code == 400 and "invalid_target" in response.text
 
 
 def test_authorize_bounds_the_request_body(public_client, owner):

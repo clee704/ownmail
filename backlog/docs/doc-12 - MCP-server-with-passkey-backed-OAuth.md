@@ -88,7 +88,7 @@ storage and the consent step.
 5. Every `/mcp` request without a valid access token gets 401 with
    `WWW-Authenticate: Bearer resource_metadata=...`.
 
-Every redirect to a client names ownmail in the `iss` parameter (RFC 9207), and
+The redirect to a client names ownmail in the `iss` parameter (RFC 9207), and
 the server metadata announces it. Without `iss`, a malicious MCP server that the
 user also adds to Claude could send the browser to ownmail's approval page.
 After the approval, Claude could mistake ownmail's code for one from the
@@ -96,7 +96,13 @@ malicious server and send it there. With `iss`, a client that checks it sees
 where the code came from and stops. The MCP specification requires clients to
 check it from version 2026-07-28. Claude's documentation mentions the check only
 for MCP tunnels, and a client that skips it is still exposed. The SDK does not
-send `iss`, so ownmail replaces its metadata and authorization routes.
+announce `iss`, so ownmail replaces its metadata route.
+
+`/authorize` redirects only to the approval page. For most invalid requests the
+SDK would redirect to the client's registered address with an error code. Anyone
+can register an address, so a link to ownmail's domain could open any site
+(RFC 9700 section 4.11.2). ownmail shows the code on its own page instead. The
+client does not learn about the error, as when the user closes the approval page.
 
 Pending approvals and passkey ceremonies live in values the browser holds, signed
 with a key that lasts as long as the server process. A server-side table would
