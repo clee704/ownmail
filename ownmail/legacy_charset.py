@@ -39,6 +39,9 @@ NOT_WESTERN_RE = re.compile(
     )[\x80-\xff]""",
     re.VERBOSE,
 )
+# Letters that the Western European languages do not use, except œ, Œ and Ÿ.
+LATIN_EXTENDED_RE = re.compile(r"[\u0100-\u024f]")
+NOT_KOREAN_WORDS_RE = re.compile(r"[^\x00-\x7f가-힣]|[A-Za-z][가-힣]|[가-힣][A-Za-z]")
 # Enough text to judge a long body, counted from its first non-ASCII character.
 SAMPLE_BYTES = 8192
 CONTROL_BYTES = bytes([*range(0x09), 0x0B, 0x0C, *range(0x0E, 0x20), 0x7F])
@@ -83,6 +86,21 @@ def _decode(sample: bytes, encoding: str, errors: str = "strict") -> str | None:
 
 def _count(characters: frozenset[str], text: str) -> int:
     return sum(char in characters for char in text)
+
+
+def reads_as_korean_words(payload: bytes, utf8_text: str) -> bool:
+    """Whether valid UTF-8 is more likely EUC-KR words, such as 치킨 for ġŲ.
+
+    A body whose accented letters are all Western European stays UTF-8, because
+    책 has the bytes of the Swedish word å.
+    """
+    if utf8_text.isascii() or not LATIN_EXTENDED_RE.search(utf8_text):
+        return False
+    try:
+        korean = payload.decode("euc-kr")
+    except UnicodeDecodeError:
+        return False
+    return not NOT_KOREAN_WORDS_RE.search(korean) and _count(COMMON_HANGUL, korean) > 0
 
 
 def reads_as_western(payload: bytes) -> bool:

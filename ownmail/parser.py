@@ -12,7 +12,7 @@ from pathlib import Path
 
 from lxml import html as lxml_html
 
-from ownmail.legacy_charset import detect_undeclared_legacy, reads_as_western
+from ownmail.legacy_charset import detect_undeclared_legacy, reads_as_korean_words, reads_as_western
 from ownmail.threads import derive_thread_inputs
 
 # Regex to extract charset from HTML meta tag
@@ -331,7 +331,7 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
             return result
 
     result = _try_undeclared_utf8(payload)
-    if result is not None:
+    if result is not None and not reads_as_korean_words(payload, result):
         return result
     charset = detect_undeclared_legacy(payload)
     if charset is not None:
