@@ -4,7 +4,8 @@ import json
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, suppress
+from email.utils import parsedate_to_datetime
 from unittest.mock import patch
 
 import pytest
@@ -102,6 +103,8 @@ def test_prefix_alternatives_combine_with_other_terms(tmp_path):
     assert found(db, "pay* (received OR sent)") == {"both", "sent"}
     assert found(db, "received -pay*") == {"word"}
     assert found(db, "pay* -sent") == {"both", "prefix"}
+    add(db, "tone", subject="ข้า payment")
+    assert found(db, "subject:\u0e49 pay*") == {"tone"}
 
 
 def test_star_in_an_excluded_phrase_is_literal(tmp_path):
@@ -113,8 +116,8 @@ def test_star_in_an_excluded_phrase_is_literal(tmp_path):
 
 def test_long_prefix_is_parsed_in_linear_time():
     started = time.process_time()
-    parse_query("a" * 200_000 + "*")
-    assert time.process_time() - started < 5
+    parse_query("a" * 40_000 + "*")
+    assert time.process_time() - started < 1
 
 
 def test_lists_keep_the_original_spelling(tmp_path):
@@ -191,6 +194,24 @@ def test_rebuild_retries_a_message_that_failed_partway(old_archive, capsys):
     assert len(found(old_archive.db, "資料")) == 2
 
 
+def test_rebuild_survives_a_write_by_another_process(old_archive):
+    """Without sidecars, a rebuild reads labels from the database before it writes."""
+
+    def write_elsewhere(date):
+        with closing(sqlite3.connect(old_archive.db.db_path, timeout=0)) as conn, suppress(sqlite3.OperationalError):
+            conn.execute("INSERT OR REPLACE INTO sync_state VALUES ('other', 'process')")
+            conn.commit()  # Fails at once while the rebuild holds the write lock
+        return parsedate_to_datetime(date)
+
+    with (
+        patch("ownmail.commands.sidecar.read_labels", return_value=None),
+        patch("ownmail.commands.parsedate_to_datetime", side_effect=write_elsewhere) as parsed_dates,
+    ):
+        cmd_rebuild(old_archive)
+    assert parsed_dates.call_count == 2
+    assert len(found(old_archive.db, "資料")) == 2
+
+
 def test_missing_index_is_created_and_refilled(old_archive, capsys):
     with closing(sqlite3.connect(old_archive.db.db_path)) as conn, conn:
         conn.execute("DROP TABLE emails_fts")
@@ -201,13 +222,26 @@ def test_missing_index_is_created_and_refilled(old_archive, capsys):
     assert len(found(archive.db, "資料")) == 2
 
 
-def test_index_without_mail_is_never_outdated(tmp_path):
+def test_older_index_without_mail_is_renewed(tmp_path):
     db = ArchiveDatabase(tmp_path)
     with closing(sqlite3.connect(db.db_path)) as conn, conn:
         conn.execute("DELETE FROM sync_state")
+        conn.execute("INSERT INTO emails_fts(rowid, body) VALUES (1, 'deleted')")
     db = ArchiveDatabase(tmp_path)
     add(db, "message")
     assert not db.has_outdated_index()
+    assert found(db, "deleted") == set()
+
+
+def test_rebuild_of_one_file_marks_it_indexed(old_archive, capsys):
+    cmd_rebuild(old_archive)
+    with closing(sqlite3.connect(old_archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject = 'first'")
+        filename = conn.execute("SELECT filename FROM emails WHERE subject = 'first'").fetchone()[0]
+    cmd_rebuild(old_archive, file_path=old_archive.archive_dir / filename)
+    capsys.readouterr()
+    cmd_verify(old_archive)
+    assert "All checks passed" in capsys.readouterr().out
 
 
 def test_active_cache_renews_its_index(tmp_path):

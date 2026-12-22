@@ -37,7 +37,7 @@ from datetime import datetime, timezone
 from enum import Enum, auto
 
 from ownmail import roles
-from ownmail.search_text import search_text
+from ownmail.search_text import has_words, search_text
 
 
 class TokenType(Enum):
@@ -469,7 +469,7 @@ class _Alternative:
             self.groups.append(fts)
         else:
             self.terms.append(fts)
-            self.searchable |= any(char.isalnum() for char in search_text(value))
+            self.searchable |= has_words(value)
 
     def render(self) -> tuple[str, bool]:
         """Return FTS5 text, and whether the alternative matches all messages except that text's."""

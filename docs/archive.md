@@ -525,8 +525,8 @@ web interface and JSON search results then say that an older version wrote the
 index. Until it is rebuilt, searches with accents, in the scripts above, or with
 `*` can miss older mail. Run `ownmail rebuild` once to index all mail again.
 Ctrl-C pauses it, and the next `ownmail rebuild` continues. While it runs,
-searches find only the mail indexed so far, except that a search of nothing but
-exclusions, such as `-invoice`, also lists mail that is still waiting.
+searches find only the mail indexed so far, except that a search that an exclusion
+alone can satisfy, such as `-invoice`, also lists mail that is still waiting.
 
 ## Integrity verification
 

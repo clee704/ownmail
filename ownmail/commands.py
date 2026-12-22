@@ -641,7 +641,9 @@ def _index_single_email(
 ) -> bool:
     """Index a single email file."""
     try:
-        parsed = EmailParser.parse_file(filepath=filepath)
+        content = filepath.read_bytes()
+        content_hash = hashlib.sha256(content).hexdigest()
+        parsed = EmailParser.parse_file(content=content)
 
         # Compute email_date from parsed date_str
         email_date_iso = None
@@ -654,19 +656,25 @@ def _index_single_email(
             except Exception:
                 pass
 
-        archive.db.index_email(
-            email_id=email_id,
-            subject=parsed["subject"],
-            sender=parsed["sender"],
-            recipients=parsed["recipients"],
-            date_str=parsed["date_str"],
-            body=parsed["body"],
-            snippet=parsed["snippet"],
-            attachments=parsed["attachments"],
-            labels=sidecar.read_labels(filepath),
-            email_date=email_date_iso,
-            thread_inputs=parsed["thread_inputs"],
-        )
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+            archive.db.index_email(
+                email_id=email_id,
+                subject=parsed["subject"],
+                sender=parsed["sender"],
+                recipients=parsed["recipients"],
+                date_str=parsed["date_str"],
+                body=parsed["body"],
+                snippet=parsed["snippet"],
+                attachments=parsed["attachments"],
+                labels=sidecar.read_labels(filepath),
+                conn=conn,
+                email_date=email_date_iso,
+                thread_inputs=parsed["thread_inputs"],
+            )
+            conn.execute(
+                "UPDATE emails SET indexed_hash = ?, content_hash = COALESCE(content_hash, ?) WHERE email_id = ?",
+                (content_hash, content_hash, email_id),
+            )
         return True
     except Exception as e:
         print(f"\n  Error indexing {filepath.name}: {e}")
@@ -681,10 +689,15 @@ def _index_email_for_rebuild(
     debug: bool = False,
 ) -> bool:
     """Index email during rebuild (uses batch connection)."""
-    # A message that fails partway must not count as indexed, or later rebuilds skip it.
-    if not conn.in_transaction:
-        conn.execute("BEGIN")
-    conn.execute("SAVEPOINT message")
+    try:
+        if not conn.in_transaction:
+            # A transaction that starts by reading fails once another process writes.
+            conn.execute("BEGIN IMMEDIATE")
+        # A message that fails partway must not count as indexed, or later rebuilds skip it.
+        conn.execute("SAVEPOINT message")
+    except sqlite3.OperationalError as e:
+        print(f"\n  Error indexing {filepath.name}: {e}")
+        return False
     try:
         # Read file once for both parsing and hashing
         with open(filepath, "rb") as f:

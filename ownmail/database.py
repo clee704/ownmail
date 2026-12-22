@@ -30,20 +30,36 @@ def record_index_format(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('search_index', ?)", (INDEX_FORMAT,))
 
 
+def _needs_new_search_index(conn: sqlite3.Connection) -> bool:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'emails_fts'").fetchone():
+        return True
+    # An older version can leave text of deleted mail behind, for rows that new mail reuses.
+    return not conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM emails) OR EXISTS (SELECT 1 FROM sync_state WHERE key = 'search_index' AND value = ?)",
+        (INDEX_FORMAT,),
+    ).fetchone()[0]
+
+
 def _create_search_index(conn: sqlite3.Connection) -> None:
-    """Create the full-text index if it is missing, and record the form of its text.
+    """Create the full-text index if it is missing, or renew an older one that holds no mail."""
+    if _needs_new_search_index(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        if _needs_new_search_index(conn):  # Another process may have created it meanwhile
+            reset_search_index(conn)
+
+
+def reset_search_index(conn: sqlite3.Connection) -> None:
+    """Empty the full-text index, so that a rebuild indexes every message again.
 
     The table is contentless, because message bodies are too large to store twice.
+    It cannot delete rows without their original text, so it is replaced.
     """
-    if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'emails_fts'").fetchone():
-        if conn.execute("SELECT 1 FROM emails LIMIT 1").fetchone():
-            return
-    else:
-        # The update also opens a transaction, so the new table never lands
-        # while messages still count as indexed.
-        conn.execute("UPDATE emails SET indexed_hash = NULL")
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute("UPDATE emails SET indexed_hash = NULL")
+    conn.execute("DROP TABLE IF EXISTS emails_fts")
     conn.execute("""
-        CREATE VIRTUAL TABLE IF NOT EXISTS emails_fts USING fts5(
+        CREATE VIRTUAL TABLE emails_fts USING fts5(
             subject,
             sender,
             recipients,
@@ -54,17 +70,6 @@ def _create_search_index(conn: sqlite3.Connection) -> None:
         )
     """)
     record_index_format(conn)
-
-
-def reset_search_index(conn: sqlite3.Connection) -> None:
-    """Empty the full-text index, so that a rebuild indexes every message again.
-
-    A contentless table cannot delete rows without their original text.
-    """
-    if not conn.in_transaction:
-        conn.execute("BEGIN IMMEDIATE")
-    conn.execute("DROP TABLE IF EXISTS emails_fts")
-    _create_search_index(conn)
 
 
 def insert_search_text(conn: sqlite3.Connection, rowid: int, *columns: str | None) -> None:

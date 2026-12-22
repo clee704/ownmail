@@ -31,7 +31,7 @@ _ACCENTS = re.compile("(?<=\u0435)\u0308|(?<![\u0400-\u052f])[\u0300-\u036f]+")
 # but attaches particles to its words.
 _UNSPACED = re.compile(
     "[\u0e00-\u0eff\u1000-\u109f\u1100-\u11ff\u1780-\u17ff\u3005-\u3007\u3040-\u30ff\u3100-\u312f\u31f0-\u31ff"
-    "\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\U00020000-\U0003ffff]+"
+    "\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7a3\uf900-\ufaff\U00020000-\U0003ffff]{1,4096}"  # Bounded to save memory
 )
 
 # FTS5 drops the vowel and tone marks of Thai, Lao, Burmese and Khmer, which tell
@@ -77,6 +77,11 @@ def search_text(value: str) -> str:
     finds it anywhere in a sentence.
     """
     return _UNSPACED.sub(lambda run: f" {' '.join(run[0].translate(_VOWELS_AND_TONES))} ", _fold(value)).strip()
+
+
+def has_words(value: str) -> bool:
+    """Return whether FTS5 finds a word in a search value, rather than only punctuation."""
+    return any(char.isalnum() or _PRIVATE.match(char) for char in search_text(value))
 
 
 def index_text(text: str | None) -> str:
