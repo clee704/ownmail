@@ -276,6 +276,8 @@ def test_exchange_discards_expired_tokens(public_client, owner, tmp_path):
     connect(public_client, owner)
     with PasskeyStore(tmp_path, {}).connect() as db:
         assert {row[0] for row in db.execute("SELECT grant_id FROM tokens")} == {2}
+        # The grant row marks the client as approved, which keeps it registered.
+        assert db.execute("SELECT count(*) FROM grants").fetchone()[0] == 2
 
 
 def test_registered_scope_survives_refresh(public_client, owner):
@@ -300,7 +302,7 @@ def test_refresh_reports_the_scope_the_access_token_has(public_client, owner, pu
     assert renewed["scope"].split() == access.scopes
 
 
-def test_client_can_revoke_its_own_grant(public_client, owner):
+def test_client_can_revoke_its_own_tokens_and_stays_approved(public_client, owner, tmp_path):
     client = register(public_client, token_endpoint_auth_method="client_secret_post").json()
     credentials = {"client_id": client["client_id"], "client_secret": client["client_secret"]}
     code = approved_code(public_client, owner, client["client_id"])
@@ -309,6 +311,8 @@ def test_client_can_revoke_its_own_grant(public_client, owner):
     tokens = public_client.post("/token", data={**exchange, **credentials}).json()
     assert public_client.post("/revoke", data={**credentials, "token": tokens["refresh_token"]}).status_code == 200
     assert call(public_client, tokens["access_token"], "list_recent").status_code == 401
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        assert db.execute("SELECT count(*) FROM grants").fetchone()[0] == 1
 
 
 def test_revoke_command_ends_tokens_codes_clients_and_waiting_approvals(
