@@ -4,7 +4,6 @@ This module coordinates between providers, database, and filesystem
 to backup, index, and search emails.
 """
 
-import email
 import hashlib
 import os
 import signal
@@ -16,6 +15,7 @@ import time
 from collections.abc import Iterable
 from contextlib import closing
 from datetime import datetime, timezone
+from email.parser import BytesHeaderParser
 from email.utils import parseaddr
 from email.utils import parsedate_to_datetime as _parsedate_to_datetime
 from pathlib import Path
@@ -724,7 +724,7 @@ class EmailArchive:
             return "duplicate"
 
         content_hash = hashlib.sha256(raw_data).hexdigest()
-        email_msg = email.message_from_bytes(raw_data)
+        email_msg = BytesHeaderParser().parsebytes(raw_data)
         msg_date_utc = self._parse_email_datetime(email_msg)
         email_date = msg_date_utc.strftime("%Y-%m-%dT%H:%M:%S+00:00") if msg_date_utc else fallback_date
 
@@ -792,7 +792,7 @@ class EmailArchive:
             print(f"\n  Error reading {filepath}: {e}")
             return "error"
 
-        email_msg = email.message_from_bytes(raw_data)
+        email_msg = BytesHeaderParser().parsebytes(raw_data)
         provider_id = self._local_provider_id(email_msg, raw_data)
         if not account:
             account = self._derive_account_from_from_header(email_msg)
@@ -868,7 +868,7 @@ class EmailArchive:
         if provenance:
             provider_id, account, fallback_date = provenance
         else:
-            email_msg = email.message_from_bytes(raw_data)
+            email_msg = BytesHeaderParser().parsebytes(raw_data)
             provider_id = self._local_provider_id(email_msg, raw_data)
             if not account:
                 account = self._derive_account_from_from_header(email_msg)
@@ -1057,7 +1057,7 @@ class EmailArchive:
             Tuple of (filepath, email_date_iso) or (None, None) on error
         """
         try:
-            email_msg = email.message_from_bytes(raw_data)
+            email_msg = BytesHeaderParser().parsebytes(raw_data)
             msg_date_utc = self._parse_email_datetime(email_msg)
             email_date_iso = None
 

@@ -1,6 +1,5 @@
 """Refresh server-owned mail and capture completed copies without replacing owned files."""
 
-import email
 import hashlib
 import os
 import re
@@ -10,6 +9,7 @@ import time
 from contextlib import closing
 from dataclasses import replace
 from datetime import datetime, timezone
+from email.parser import BytesHeaderParser
 
 from ownmail import sidecar
 from ownmail.active_search import OwnedLookup, capture_id, owned_match
@@ -71,7 +71,7 @@ def _capture(archive, provider, message, lookup) -> bool:
     if archive.db.get_email_by_id(email_id):
         # Missing or changed owned content needs operator repair, never replacement.
         raise ValueError("An owned copy already exists but could not be verified")
-    parsed_message = email.message_from_bytes(message.raw)
+    parsed_message = BytesHeaderParser().parsebytes(message.raw)
     date = archive._parse_email_datetime(parsed_message)
     source = archive.get_emails_dir(provider.source_name)
     directory = source / (date.strftime("%Y/%m") if date else "unknown")
@@ -123,7 +123,7 @@ def _capture(archive, provider, message, lookup) -> bool:
 def _within_dates(archive, raw, since, until) -> bool:
     if not since and not until:
         return True
-    date = archive._parse_email_datetime(email.message_from_bytes(raw))
+    date = archive._parse_email_datetime(BytesHeaderParser().parsebytes(raw))
     if date is None:
         return False
     day = date.strftime("%Y-%m-%d")

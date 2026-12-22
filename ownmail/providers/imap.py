@@ -11,6 +11,7 @@ import imaplib
 import json
 import re
 import time
+from email.parser import BytesHeaderParser
 
 from ownmail import capture, roles
 from ownmail.providers import live_imap
@@ -888,7 +889,7 @@ class ImapProvider(EmailProvider):
         msg_id_to_folders = getattr(self, "_message_id_to_folders", None)
         if msg_id_to_folders:
             try:
-                msg = email.message_from_bytes(raw_data)
+                msg = BytesHeaderParser().parsebytes(raw_data)
                 message_id = msg.get("Message-ID", "").strip()
                 if message_id and message_id in msg_id_to_folders:
                     return self._archive_labels([folder] + msg_id_to_folders[message_id])

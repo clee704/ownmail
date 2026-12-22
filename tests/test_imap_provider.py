@@ -1699,6 +1699,14 @@ class TestImapLabelResolution:
 
         assert provider._get_labels_for_downloaded("INBOX:10", raw, "INBOX") == ["INBOX"]
 
+    def test_labels_do_not_depend_on_the_body_structure(self):
+        """A boundary in a charset that Python rejects should not lose labels."""
+        provider = _imap_provider(MagicMock())
+        provider._message_id_to_folders = {"<abc@example.com>": ["Work"]}
+        raw = b"Message-ID: <abc@example.com>\r\nContent-Type: multipart/mixed; boundary*=a\0b''x\r\n\r\nbody\r\n"
+
+        assert provider._get_labels_for_downloaded("INBOX:10", raw, "INBOX") == ["INBOX", "Work"]
+
     def test_unparseable_raw_falls_back_to_folder(self):
         """Raw bytes that fail to parse should not break label resolution."""
         from unittest.mock import patch
@@ -1706,7 +1714,7 @@ class TestImapLabelResolution:
         provider = _imap_provider(MagicMock())
         provider._message_id_to_folders = {"<abc@example.com>": ["Work"]}
 
-        with patch("email.message_from_bytes", side_effect=ValueError("bad")):
+        with patch("ownmail.providers.imap.BytesHeaderParser", side_effect=ValueError("bad")):
             assert provider._get_labels_for_downloaded("INBOX:10", b"junk", "INBOX") == ["INBOX"]
 
 

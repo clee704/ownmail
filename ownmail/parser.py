@@ -1,17 +1,17 @@
 """Email parser for extracting searchable content from .eml files."""
 
 import base64
-import codecs
 import email
 import email.utils
 import html
 import re
-from email.message import Message
+from email.message import EmailMessage, Message
 from email.policy import default as email_policy
 from pathlib import Path
 
 from lxml import html as lxml_html
 
+from ownmail.charsets import codec_name, decode_bytes
 from ownmail.legacy_charset import detect_undeclared_legacy, reads_as_korean_words, reads_as_western
 from ownmail.threads import derive_thread_inputs
 
@@ -103,8 +103,25 @@ def _parse_header(name: str, value: str) -> str:
         return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
+class _ReadableMessage(EmailMessage):
+    """A message whose RFC 2231 parameters may name any charset."""
+
+    def get_param(self, param, failobj=None, header="content-type", unquote=True):
+        """Return a parameter as text when Python cannot decode it.
+
+        Python decodes the boundary, charset and file name that this returns,
+        and handles only a LookupError.
+        """
+        value = super().get_param(param, failobj, header, unquote)
+        if isinstance(value, tuple):
+            charset, _, text = value
+            if decode_bytes(text.encode("raw-unicode-escape"), charset or "us-ascii", "replace") is None:
+                return text
+        return value
+
+
 # The policy for every message that is read for display or indexing
-MESSAGE_POLICY = email_policy.clone(header_factory=_parse_header)
+MESSAGE_POLICY = email_policy.clone(header_factory=_parse_header, message_factory=_ReadableMessage)
 
 
 def _detect_charset(raw_bytes: bytes, declared_charset: str = None) -> str:
@@ -136,13 +153,10 @@ def _detect_charset(raw_bytes: bytes, declared_charset: str = None) -> str:
 
     # Try each encoding, return first that decodes cleanly
     for enc in encodings_to_try:
-        try:
-            decoded = raw_bytes.decode(enc)
-            # Check for replacement characters (decoding failed)
-            if "\ufffd" not in decoded:
-                return enc
-        except (UnicodeDecodeError, LookupError):
-            continue
+        decoded = decode_bytes(raw_bytes, enc)
+        # Check for replacement characters (decoding failed)
+        if decoded is not None and "\ufffd" not in decoded:
+            return enc
 
     # Fallback to UTF-8 with replacement
     return "utf-8"
@@ -202,13 +216,10 @@ def _decode_grouped_rfc2047_parts(parts: list, fallback_charset: str = None) -> 
 
             decoded = None
             for enc in encodings_to_try:
-                try:
-                    decoded = content.decode(enc)
-                    if "\ufffd" not in decoded:
-                        break
-                    decoded = None
-                except (LookupError, UnicodeDecodeError):
-                    continue
+                decoded = decode_bytes(content, enc)
+                if decoded is not None and "\ufffd" not in decoded:
+                    break
+                decoded = None
 
             if decoded is None:
                 decoded = content.decode("utf-8", errors="replace")
@@ -291,30 +302,29 @@ def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str
     Returns decoded text if successful and valid, None otherwise. Latin-1 is
     read as Windows-1252, as browsers do, unless a byte has no meaning there.
     """
-    try:
-        decoded = payload.decode(encoding)
-        name = codecs.lookup(encoding).name
-        if declared and name == "utf-8":
-            # Text in another charset rarely decodes as strict UTF-8, so a
-            # declaration that does is right in any script. Only control
-            # characters still count as unreadable.
-            sample = decoded[:1000]
-            return decoded if len(CONTROL_CHARACTER_RE.findall(sample)) <= 0.3 * len(sample) else None
-        # Strict UTF-8 proves U+FFFD came from the source bytes. Count it as
-        # readable while still rejecting surrounding control-character garbage.
-        validation_text = decoded
-        if name == "utf-8":
-            validation_text = decoded.replace("\ufffd", " ")
-        if _validate_decoded_text(validation_text):
-            if name == "iso8859-1":
-                try:
-                    return payload.decode("cp1252")
-                except UnicodeDecodeError:
-                    pass
-            return replace_surrogates(decoded)
-    except (UnicodeDecodeError, LookupError):
-        pass
-    return None
+    decoded = decode_bytes(payload, encoding)
+    if decoded is None:
+        return None
+    name = codec_name(encoding)
+    if declared and name == "utf-8":
+        # Text in another charset rarely decodes as strict UTF-8, so a
+        # declaration that does is right in any script. Only control
+        # characters still count as unreadable.
+        sample = decoded[:1000]
+        return decoded if len(CONTROL_CHARACTER_RE.findall(sample)) <= 0.3 * len(sample) else None
+    # Strict UTF-8 proves U+FFFD came from the source bytes. Count it as
+    # readable while still rejecting surrounding control-character garbage.
+    validation_text = decoded
+    if name == "utf-8":
+        validation_text = decoded.replace("\ufffd", " ")
+    if not _validate_decoded_text(validation_text):
+        return None
+    if name == "iso8859-1":
+        try:
+            return payload.decode("cp1252")
+        except UnicodeDecodeError:
+            pass
+    return replace_surrogates(decoded)
 
 
 def _try_undeclared_utf8(payload: bytes) -> str | None:
@@ -353,13 +363,10 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
 
     for declaration in declarations:
         charset = CHARSET_ALIASES.get(declaration.lower(), declaration)
-        try:
-            if codecs.lookup(charset).name == "iso8859-1":
-                result = _try_undeclared_utf8(payload)
-                if result is not None:
-                    return result
-        except LookupError:
-            continue
+        if codec_name(charset) == "iso8859-1":
+            result = _try_undeclared_utf8(payload)
+            if result is not None:
+                return result
         result = _try_decode(payload, charset, declared=True)
         if result is not None:
             return result
@@ -454,13 +461,10 @@ class EmailParser:
                 charsets.insert(0, mapped)
 
         for enc in charsets:
-            try:
-                decoded = raw_value.decode(enc)
-                # Check if it decoded cleanly (no replacement chars)
-                if "\ufffd" not in decoded:
-                    return decoded
-            except (UnicodeDecodeError, LookupError):
-                continue
+            decoded = decode_bytes(raw_value, enc)
+            # Check if it decoded cleanly (no replacement chars)
+            if decoded is not None and "\ufffd" not in decoded:
+                return decoded
 
         return raw_value.decode("utf-8", errors="replace")
 
@@ -495,10 +499,7 @@ class EmailParser:
         # Try direct decoding with common charsets
         if isinstance(raw_value, bytes):
             best_charset = _detect_charset(raw_value, fallback_charset)
-            try:
-                return raw_value.decode(best_charset)
-            except (UnicodeDecodeError, LookupError):
-                return raw_value.decode("utf-8", errors="replace")
+            return raw_value.decode(best_charset, errors="replace")
 
         # For strings with encoding issues, try re-encoding and decoding
         if isinstance(raw_value, str) and ("\ufffd" in raw_value or "�" in raw_value):
@@ -506,12 +507,9 @@ class EmailParser:
             try:
                 raw_bytes = raw_value.encode("latin-1", errors="replace")
                 best_charset = _detect_charset(raw_bytes, fallback_charset)
-                try:
-                    decoded = raw_bytes.decode(best_charset)
-                    if "\ufffd" not in decoded:
-                        return decoded
-                except (UnicodeDecodeError, LookupError):
-                    pass
+                decoded = decode_bytes(raw_bytes, best_charset)
+                if decoded is not None and "\ufffd" not in decoded:
+                    return decoded
             except Exception:
                 pass
 
@@ -819,7 +817,7 @@ class EmailParser:
                     # Preserve valid declared Unicode (including emoji-only
                     # bodies); indexing's readability heuristic is not a decoder.
                     try:
-                        if codecs.lookup(part.get_content_charset() or "").name != "utf-8":
+                        if codec_name(part.get_content_charset() or "") != "utf-8":
                             raise LookupError
                         text = part.get_content(errors="strict")
                     except (LookupError, UnicodeError):
@@ -1051,9 +1049,10 @@ def _decode_attachment_filename(part) -> str:
 
                             # Decode with charset
                             cs = charset_name.lower()
-                            if cs == "unknown":
-                                cs = "utf-8"
-                            decoded_parts.append(decoded_bytes.decode(cs, errors="replace"))
+                            decoded = decode_bytes(decoded_bytes, cs, "replace")
+                            if decoded is None:
+                                decoded = decoded_bytes.decode("utf-8", errors="replace")
+                            decoded_parts.append(decoded)
                         except Exception:
                             continue
 
@@ -1103,21 +1102,24 @@ def _decode_attachment_filename(part) -> str:
 
             # Try the specified charset first, then fallbacks
             for enc in [charset, "euc-kr", "cp949", "utf-8", "gb2312", "shift_jis"]:
-                try:
-                    decoded = combined.decode(enc)
-                    # Validate it has readable CJK content
-                    if any(
-                        "\uac00" <= c <= "\ud7af"  # Hangul
-                        or "\u4e00" <= c <= "\u9fff"  # CJK
-                        or "\u3040" <= c <= "\u30ff"  # Japanese
-                        for c in decoded
-                    ):
-                        return decoded
-                    # If no CJK but decoded without errors, use it
-                    if enc in ["utf-8", charset]:
-                        return decoded
-                except (UnicodeDecodeError, LookupError):
+                decoded = decode_bytes(combined, enc)
+                if decoded is None:
                     continue
+                # Validate it has readable CJK content
+                if any(
+                    "\uac00" <= c <= "\ud7af"  # Hangul
+                    or "\u4e00" <= c <= "\u9fff"  # CJK
+                    or "\u3040" <= c <= "\u30ff"  # Japanese
+                    for c in decoded
+                ):
+                    return decoded
+                # If no CJK but decoded without errors, use it
+                if enc in ["utf-8", charset]:
+                    return decoded
+
+            # idna cannot replace the bytes it rejects, which leaves no name to show
+            if codec_name(charset) and decode_bytes(combined, charset, "replace") is None:
+                return "attachment"
 
         # THIRD: Read the plain filename= parameter out of the raw header.
         # Two things land here: raw non-ASCII bytes with no encoding declared
@@ -1156,11 +1158,7 @@ def _decode_attachment_filename(part) -> str:
         pass
 
     # Fall back to standard get_filename() with mojibake fix
-    try:
-        filename = part.get_filename()
-    except UnicodeError:
-        # Some codecs, such as idna, raise even when asked to replace errors
-        filename = None
+    filename = part.get_filename()
     if filename:
         # MIME-encoded filenames first: Python doesn't decode RFC 2047
         # encoded-words in parameter values, and an encoded-word says what its

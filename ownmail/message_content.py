@@ -1,12 +1,12 @@
 """MIME body and sanitized HTML helpers shared by OwnMail readers."""
 
 import base64
-import codecs
 import email.header
 import re
 from html.parser import HTMLParser
 from urllib.parse import quote
 
+from ownmail.charsets import codec_name, decode_bytes
 from ownmail.parser import MESSAGE_POLICY, _decode_body, extract_attachment_filename, is_attachment, replace_surrogates
 
 # Shown in place of a blocked <img> so it keeps its authored size instead of
@@ -216,14 +216,12 @@ def decode_header(value) -> str:
                 )
                 decoded = None
                 for cs in charsets_to_try:
-                    if cs:
-                        try:
-                            decoded = data.decode(cs)
-                            # Validate it doesn't have too many replacement chars
-                            if "\ufffd" not in decoded:
-                                break
-                        except (UnicodeDecodeError, LookupError):
-                            continue
+                    candidate = decode_bytes(data, cs)
+                    if candidate is not None:
+                        decoded = candidate
+                        # Validate it doesn't have too many replacement chars
+                        if "\ufffd" not in decoded:
+                            break
                 if decoded is None:
                     decoded = data.decode("utf-8", errors="replace")
                 result.append(decoded)
@@ -258,7 +256,9 @@ def decode_header(value) -> str:
                 combined += "=" * padding
                 try:
                     decoded_bytes = base64.b64decode(combined)
-                    return replace_surrogates(decoded_bytes.decode(charset_used, errors="replace"))
+                    decoded = decode_bytes(decoded_bytes, charset_used, "replace")
+                    if decoded is not None:
+                        return replace_surrogates(decoded)
                 except Exception:
                     pass
 
@@ -508,19 +508,14 @@ def _inline_content_type(part) -> str | None:
 
     if content_type == "text/plain":
         # Keep the declared charset so CJK text reads correctly. It has to look
-        # like a charset name before it can go in a header, and codecs has to
-        # recognize it; anything else is served as UTF-8. Note the declared
-        # spelling is what ships — codecs' canonical name uses underscores
+        # like a charset name before it can go in a header, and Python has
+        # to recognize it; anything else is served as UTF-8. Note the declared
+        # spelling is what ships — Python's own name uses underscores
         # ("euc_kr"), which is not a charset any browser knows.
         charset = part.get_content_charset() or ""
-        if CHARSET_NAME_RE.fullmatch(charset):
-            try:
-                codecs.lookup(charset)
-            except LookupError:
-                charset = ""
-        else:
-            charset = ""
-        return f"text/plain; charset={charset or 'utf-8'}"
+        if not CHARSET_NAME_RE.fullmatch(charset) or codec_name(charset) is None:
+            charset = "utf-8"
+        return f"text/plain; charset={charset}"
 
     return content_type
 
