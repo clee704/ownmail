@@ -74,8 +74,9 @@ storage and the consent step.
    browser. Redirect URIs must use HTTPS, or HTTP on a loopback host, and must
    not contain an `iss` parameter. At most 10,000 clients that were never
    approved are kept.
-2. `authorize()` signs the pending request and returns the URL of
-   `/passkey/approve`, which carries it.
+2. `authorize()` refuses a request whose `resource` parameter (RFC 8707) does not
+   name ownmail's `/mcp` address. It signs any other request and returns the URL
+   of `/passkey/approve`, which carries it.
 3. The approval page shows the redirect host, because the client chooses its own
    name, and runs a WebAuthn sign-in with a passkey enrolled on the host. On
    success it issues a single-use authorization code (256 random bits, 60
@@ -97,6 +98,12 @@ where the code came from and stops. The MCP specification requires clients to
 check it from version 2026-07-28. Claude's documentation mentions the check only
 for MCP tunnels, and a client that skips it is still exposed. The SDK does not
 announce `iss`, so ownmail replaces its metadata route.
+
+The `resource` check covers a malicious MCP server that names ownmail as its
+authorization server. A client that omits `resource` would get a token for
+ownmail and send it to that server. MCP requires clients to send `resource`, and
+[Claude's documentation](https://claude.com/docs/connectors/building/troubleshooting)
+says that Claude does.
 
 `/authorize` redirects only to the approval page. For most invalid requests the
 SDK would redirect to the client's registered address with an error code. Anyone

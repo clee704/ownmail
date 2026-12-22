@@ -71,7 +71,7 @@ def authorize_url(client_id, **changes):
         "resource": RESOURCE,
         **changes,
     }
-    return f"{ORIGIN}/authorize?{urlencode(query)}"
+    return f"{ORIGIN}/authorize?{urlencode({key: value for key, value in query.items() if value is not None})}"
 
 
 def ask(client, client_id, **changes):
@@ -512,9 +512,11 @@ def test_registration_bounds_stored_metadata(public_client, owner):
     assert response.status_code == 400 and response.json()["error"] == "invalid_client_metadata"
 
 
-def test_authorize_refuses_another_resource(public_client, owner):
+@pytest.mark.parametrize("resource", ["https://other.example/mcp", None])
+def test_authorize_refuses_a_client_that_does_not_name_this_server(public_client, owner, resource):
+    """Such a client may send the token to another server."""
     client_id = register(public_client).json()["client_id"]
-    response = public_client.get(authorize_url(client_id, resource="https://other.example/mcp"))
+    response = public_client.get(authorize_url(client_id, resource=resource))
     assert response.status_code == 400 and "invalid_target" in response.text
 
 

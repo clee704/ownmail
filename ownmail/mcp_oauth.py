@@ -138,8 +138,10 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             )
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
-        if params.resource is not None and params.resource.removesuffix("/") != self.resource:
-            raise AuthorizeError("invalid_target", f"This server only authorizes {self.resource}")
+        # Another MCP server can name this one as its authorization server, and a client of it would send it the token
+        # issued here. Accept only a client that says the token is for this server.
+        if (params.resource or "").removesuffix("/") != self.resource:
+            raise AuthorizeError("invalid_target")
         # The name is whatever the client claims. Drop control and direction characters that could disguise the page.
         name = "".join(char for char in client.client_name or "" if char.isprintable())[:64]
         request = self.state.issue(
