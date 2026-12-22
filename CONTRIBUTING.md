@@ -149,7 +149,7 @@ This repository is public, and a pushed commit stays public. The hooks and CI
 run [Gitleaks](https://github.com/gitleaks/gitleaks) through
 `scripts/scan_outgoing.py`. `.gitleaks.toml` adds repository rules to the
 default credential rules: home directories, macOS temporary directories, email
-addresses, US and Korean mobile phone numbers, US and Korean national ID numbers,
+addresses, US phone numbers, Korean mobile numbers, US and Korean national ID numbers,
 tunnel and tailnet host names, and Google OAuth client IDs.
 
 pre-commit builds the pinned Gitleaks version on first use and downloads Go if

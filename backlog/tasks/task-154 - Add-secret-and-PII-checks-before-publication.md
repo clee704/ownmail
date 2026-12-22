@@ -1,10 +1,10 @@
 ---
 id: TASK-154
 title: Add secret and PII checks before publication
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-10-23 07:11'
-updated_date: '2026-12-22 12:25'
+updated_date: '2026-12-22 12:39'
 labels:
   - security
 dependencies: []
@@ -20,7 +20,7 @@ GitHub secret scanning and push protection are enabled, but local hooks and CI h
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Local hooks and CI scan outgoing content for supported credential patterns and targeted PII patterns, including personal home paths and account details.
+- [x] #1 Local hooks and CI scan outgoing content for supported credential patterns and targeted PII patterns, including personal home paths and account details.
 - [x] #2 Scanner diagnostics identify locations with sensitive values redacted; any allowlist is narrow, documented, and preserves detection outside its intended fixture.
 - [x] #3 Synthetic positive and negative cases prove the checks reject prohibited content and accept reserved example data and intended public project attribution.
 - [x] #4 Document the checks, their limits, prerequisites, and commands for scanning tracked content and an outgoing commit range without reading ignored archives or configuration.
@@ -38,5 +38,13 @@ GitHub secret scanning and push protection are enabled, but local hooks and CI h
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Audit at 10c2f60: Gitleaks 8.30.1 reported no secrets in the tracked HEAD snapshot or master history (818 commits scanned). GitHub reported no open or resolved secret-scanning alerts. A separate targeted scan of tracked text, decoded email fixtures, recent patches, and commit messages found no unexpected personal paths, phone or SSN patterns, or private tunnel hosts. Reviewed address candidates were examples or synthetic test data. Public author attribution and Git identity metadata remain visible. These checks establish no comprehensive guarantee for free-form personal data. Local hooks currently cover hygiene, Ruff, dependency usage, tests and commit headers; CI covers lint, tests and commit headers. GitHub non-provider secret patterns are disabled. No history rewrite or remote security-setting change was made.
+Gitleaks 8.30.1 runs through pre-commit on the staged change, the commit message and the outgoing commits with their messages. The CI lint job runs the same hooks on the tracked tree and the pushed or pull request range, and runs the scan tests. CI run 51057229713 passed with them.
+
+scripts/scan_outgoing.py prints the rule, file, line and commit of a finding and never the value. Inline gitleaks:allow comments are ignored. The fixture addresses in .gitleaks.toml are exact values or narrow patterns limited to tests/ and to the product files that show examples. Project attribution needs no allowance in pyproject.toml or LICENSE, because no rule matches names; commit messages may carry only Co-Authored-By trailers with the project or a GitHub noreply address.
+
+Synthetic cases cover each rule and each allowance. In a scratch copy, printing values, skipping messages, widening the fixture paths, loosening the trailer rule, honoring inline comments and ignoring a scanner failure each made a test fail.
+
+Results: the tracked tree is clean. The full history (879 commits) has 53 findings, all placeholder addresses in old versions of files or in one old message. No secret or personal data was found.
+
+Limits are listed in CONTRIBUTING.md. The main ones: free-form personal data and commit author fields are not checked, and CI reports only after the push.
 <!-- SECTION:NOTES:END -->
