@@ -101,7 +101,7 @@ removed before saving. Other system labels may be grouped in navigation.
 
 The sidecar is saved atomically before the search index is updated. If the
 editor reports that labels were saved but search could not be updated, save
-again to retry indexing. `ownmail rebuild --only sidecars` also restores the
+again to retry indexing. `ownmail rebuild --sidecars-only` also restores the
 index from saved sidecars. Downloads, `update-labels`, and rebuilds preserve
 edited labels, including an empty set. An unreadable existing sidecar blocks
 editing so its other metadata cannot be discarded.
@@ -542,5 +542,5 @@ Labels retain commas and whitespace during capture, indexing, and rebuilding.
 For example, `label:"Receipts, 2026"` searches for one label. Rebuilding uses
 sidecar labels when available and preserves indexed labels otherwise. Labels
 already split by older code can be restored from an intact sidecar with
-`ownmail rebuild --only sidecars`. Without the original sidecar, the intended
+`ownmail rebuild --sidecars-only`. Without the original sidecar, the intended
 label boundaries cannot be recovered reliably from the index alone.

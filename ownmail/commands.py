@@ -396,7 +396,7 @@ def _populate_dates_only(
     print("\n" + "-" * 50)
     if interrupted:
         print("Populate Dates Paused!")
-        print("\n  Run 'ownmail rebuild --only dates' again to resume.")
+        print("\n  Run 'ownmail rebuild --date-only' again to resume.")
     else:
         print("Populate Dates Complete!")
     print(f"  Updated: {success_count} emails in {elapsed_total:.1f}s")
@@ -537,7 +537,7 @@ def _reconcile_label_sidecars(
       from both, so old archives converge on what a fresh sync produces.
 
     This makes the DB a fully rebuildable cache of the sidecar files: if
-    the DB were lost, `rebuild --only sidecars` on a fresh DB (after a
+    the DB were lost, `rebuild --sidecars-only` on a fresh DB (after a
     plain `rebuild`) would restore all label state from disk.
     """
     print("\n" + "=" * 50)

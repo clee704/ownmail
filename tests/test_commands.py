@@ -1,7 +1,10 @@
 """Tests for maintenance commands."""
 
 import hashlib
+import re
+import shlex
 import sqlite3
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -9,6 +12,7 @@ import pytest
 
 from ownmail import commands, sidecar
 from ownmail.archive import EmailArchive
+from ownmail.cli import main
 from ownmail.commands import (
     _print_file_list,
     _reconcile_label_sidecars,
@@ -1138,7 +1142,7 @@ class TestCmdUpdateLabels:
         provider_id holds only the folder the message was downloaded from;
         the other folders the dedup scan found live in the sidecar. Deriving
         from provider_id and overwriting would destroy them — and the
-        sidecar is the source of truth, so `rebuild --only sidecars` would
+        sidecar is the source of truth, so `rebuild --sidecars-only` would
         then propagate the loss rather than repair it.
         """
         archive = self._archive(temp_dir, [{"name": "work", "type": "imap", "account": "a@example.com"}])
@@ -2006,7 +2010,7 @@ def _make_email(archive, temp_dir, n, account="test@gmail.com"):
 
 
 class TestReconcileLabelSidecars:
-    """Tests for _reconcile_label_sidecars (rebuild --only sidecars)."""
+    """Tests for _reconcile_label_sidecars (rebuild --sidecars-only)."""
 
     def test_backfills_sidecar_from_db_when_missing(self, temp_dir, capsys):
         """An email with DB labels but no sidecar gets one written (migration)."""
@@ -2762,8 +2766,8 @@ class TestPopulateDatesOnly:
 
         assert "All emails already have dates." in capsys.readouterr().out
 
-    def test_interrupt_stops_and_reports_resumable(self, temp_dir, capsys):
-        """SIGINT during the loop should pause and leave progress committed."""
+    def test_interrupt_stops_and_prints_working_resume_command(self, temp_dir, capsys, monkeypatch):
+        """SIGINT keeps finished rows, and the printed command completes the rest."""
         import signal as signal_module
 
         archive = EmailArchive(temp_dir, {})
@@ -2787,10 +2791,17 @@ class TestPopulateDatesOnly:
 
         captured = capsys.readouterr()
         assert "Populate Dates Paused!" in captured.out
-        assert "again to resume" in captured.out
         # The rows processed before the interrupt are persisted.
         populated = [v for v in self._dates(archive).values() if v is not None]
         assert 0 < len(populated) < 5
+
+        resume = re.search(r"Run '(ownmail [^']+)' again to resume", captured.out)
+        monkeypatch.chdir(temp_dir)
+        (temp_dir / "config.yaml").write_text(f"archive_root: {temp_dir}\n")
+        monkeypatch.setattr(sys, "argv", shlex.split(resume[1]))
+        main()
+        assert all(self._dates(archive).values())
+        assert "Populate Dates Complete!" in capsys.readouterr().out
 
     def test_original_sigint_handler_is_restored(self, temp_dir):
         """The command must not leave its SIGINT handler installed."""
