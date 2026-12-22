@@ -1,10 +1,10 @@
 ---
 id: TASK-158
 title: Move browser tests to a Playwright release that supports Ubuntu 26.04
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-11-28 05:40'
-updated_date: '2026-11-29 04:48'
+updated_date: '2026-12-22 12:11'
 labels: []
 dependencies: []
 priority: low
@@ -23,6 +23,12 @@ GitHub's ubuntu-latest image moved to Ubuntu 26.04. The sanitizer's Playwright d
 - [ ] #2 The required browser tests pass on that release
 - [ ] #3 CI's test job runs on ubuntu-latest
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Confirm that the current Playwright release supports Ubuntu 26.04 in its source. 2. Raise the devDependency and install it without changing the runtime sanitizer packages. 3. Run the browser suites on Chromium and WebKit and the real-renderer PDF tests. 4. Move the test job to ubuntu-latest and read the CI run.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 

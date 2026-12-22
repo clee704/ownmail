@@ -36,10 +36,8 @@ jobs:
         run: deptry .
 
   # Test matrix over every Python version in pyproject.toml's classifiers.
-  # Pinned to 24.04: the sanitizer's Playwright cannot install Chromium on
-  # 26.04, which ubuntu-latest now selects. TASK-158 moves back to latest.
   test:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
@@ -76,11 +74,13 @@ jobs:
           npx playwright install --with-deps chromium
 
       # The PDF renderer launches Chromium with its sandbox on, which Ubuntu
-      # 24.04 blocks by restricting unprivileged user namespaces through
+      # 23.10 and later block by restricting unprivileged user namespaces through
       # AppArmor. Lift the restriction on the runner; ownmail keeps the sandbox.
       - name: Allow the Chromium sandbox
         if: matrix.python-version == '3.12'
-        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+        run: |
+          sysctl kernel.apparmor_restrict_unprivileged_userns
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
       - name: pytest
         env:
