@@ -369,8 +369,9 @@ ownmail mcp passkey remove ID    # stop a lost device from approving clients
 ownmail mcp passkey reset --yes  # remove all passkeys and pending links
 ```
 
-Removing a passkey leaves existing connections working; use `revoke` to end
-them. Both take effect without a restart.
+Removing a passkey leaves existing connections working, and so can disconnecting
+in the client: Claude and other clients without a secret cannot end their access
+on the server. Use `revoke` for that. All of these take effect without a restart.
 
 Enrollment creates `ownmail-mcp-auth.db` beside `ownmail.db`. It holds passkeys,
 clients and token digests and cannot be rebuilt from the archive. If you lose it,

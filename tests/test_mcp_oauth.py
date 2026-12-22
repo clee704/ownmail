@@ -269,14 +269,13 @@ def test_refresh_token_ends_after_thirty_days(public_client, owner, tmp_path):
     assert refresh(public_client, client_id, tokens).json()["error"] == "invalid_grant"
 
 
-def test_exchange_discards_expired_tokens_and_their_grants(public_client, owner, tmp_path):
+def test_exchange_discards_expired_tokens(public_client, owner, tmp_path):
     connect(public_client, owner)
     with PasskeyStore(tmp_path, {}).connect() as db:
         db.execute("UPDATE tokens SET expires = 0")
     connect(public_client, owner)
     with PasskeyStore(tmp_path, {}).connect() as db:
-        assert [row[0] for row in db.execute("SELECT id FROM grants")] == [2]
-        assert db.execute("SELECT count(*) FROM tokens WHERE grant_id = 1").fetchone()[0] == 0
+        assert {row[0] for row in db.execute("SELECT grant_id FROM tokens")} == {2}
 
 
 def test_registered_scope_survives_refresh(public_client, owner):
@@ -287,6 +286,18 @@ def test_registered_scope_survives_refresh(public_client, owner):
     assert tokens["scope"] == "mail"
     renewed = redeem(public_client, client_id, "refresh_token", refresh_token=tokens["refresh_token"], scope="mail")
     assert renewed.json()["scope"] == "mail"
+
+
+def test_refresh_reports_the_scope_the_access_token_has(public_client, owner, public_server):
+    client_id = register(public_client, scope="mail other").json()["client_id"]
+    approved = approve(public_client, owner, approval_request(public_client, client_id, scope="mail other"))
+    code = parse_qs(urlsplit(approved.json()["redirect"]).query)["code"][0]
+    tokens = redeem_code(public_client, client_id, code).json()
+    renewed = redeem(
+        public_client, client_id, "refresh_token", refresh_token=tokens["refresh_token"], scope="mail"
+    ).json()
+    access = asyncio.run(public_server.oauth.load_access_token(renewed["access_token"]))
+    assert renewed["scope"].split() == access.scopes
 
 
 def test_client_can_revoke_its_own_grant(public_client, owner):
@@ -367,7 +378,10 @@ def test_approval_page_explains_an_invalid_request_and_a_missing_passkey(public_
     for invalid in ({}, {"request": "é"}, {"request": request[:-1]}, {"request": "a" + request}):
         response = public_client.get("/passkey/approve", params=invalid)
         assert response.status_code == 400 and "Connect again" in response.text
-    PasskeyStore(tmp_path, {}).reset()
+    store = PasskeyStore(tmp_path, {})
+    store.reset()
+    # A link that nobody has opened yet is not a passkey.
+    store.issue(HOST, "Phone")
     response = public_client.get("/passkey/approve", params={"request": request})
     assert response.status_code == 403 and "passkey enroll" in response.text
 
@@ -427,6 +441,11 @@ def test_unused_registrations_are_bounded_without_dropping_connected_clients(pub
 
     assert [known(identifier) for identifier in unused] == [False, True, True]
     assert refresh(public_client, client_id, tokens).status_code == 200
+    # Reuse ends the access, but the owner can approve the same client again.
+    assert refresh(public_client, client_id, tokens).status_code == 400
+    for _ in range(3):
+        register(public_client)
+    assert known(client_id)
 
 
 @pytest.mark.parametrize(

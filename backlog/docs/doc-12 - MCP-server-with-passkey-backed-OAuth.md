@@ -72,7 +72,7 @@ storage and the consent step.
 
 1. Claude registers a client through DCR and opens `/authorize` in the user's
    browser. Redirect URIs must use HTTPS, or HTTP on a loopback host. At most
-   10,000 clients without a grant are kept.
+   10,000 clients that were never approved are kept.
 2. `authorize()` signs the pending request and returns the URL of
    `/passkey/approve`, which carries it.
 3. The approval page shows the redirect host, because the client chooses its own
@@ -82,7 +82,8 @@ storage and the consent step.
 4. Tokens are opaque random values. The store keeps only SHA-256 hashes.
    Access tokens live one hour. Refresh tokens rotate on every use, and each
    ends 30 days after it was issued. A code or refresh token presented twice
-   ends its grant, as RFC 9700 section 4.14.2 recommends for public clients.
+   ends every token of its grant, as RFC 9700 section 4.14.2 recommends for
+   public clients.
 5. Every `/mcp` request without a valid access token gets 401 with
    `WWW-Authenticate: Bearer resource_metadata=...`.
 

@@ -4,7 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-22 10:43'
+updated_date: '2026-12-22 10:59'
 labels: []
 dependencies:
   - TASK-159.2
@@ -49,4 +49,6 @@ Ceremony eviction: ceremonies and pending approvals are signed browser-held valu
 The auth store moves to user_version 2 on first open. It adds clients, grants and tokens and keeps enrolled passkeys. ownmail.db is unchanged.
 
 Watch during the real connector test (AC #5): reuse of a refresh token ends the grant, and Claude's docs do not say whether it can refresh the same token twice at once. If connections drop about an hour after use, check this first. Also unverified against real services: whether Tailscale Funnel passes the original Host header (a 421 in the log means it does not), and whether Claude sends an Origin header (a 403 on /mcp means it does).
+
+Review of b8be9be (gpt-6.3-astra, Fable; Gemini Neon pending) found no way to read mail without an approval. Fixed: approved clients are never evicted by strangers' registrations, refresh responses report the scope the token has, and the approval page no longer counts an unopened enrollment link as a passkey. Dismissed with reasons: the SDK ignores resource at /token, but tokens only work for this server; the SDK needs client_id in the form with Basic auth, and Claude registers without a secret; a refresh token issued to a code-only client is unusable; two server processes on one store are not a supported setup. The SDK requires client_secret at /revoke, so public clients cannot revoke; the README says to use ownmail mcp revoke.
 <!-- SECTION:NOTES:END -->

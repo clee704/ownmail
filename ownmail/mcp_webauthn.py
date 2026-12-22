@@ -128,7 +128,7 @@ class PasskeyRoutes:
         except Refused:
             message = "This approval request has expired or is not valid. Connect again from your app."
             return PlainTextResponse(message, status_code=400, headers=HEADERS)
-        if not self.store.known_host(self.oauth.host):
+        if not any(key["host"] == self.oauth.host for key in self.store.list_keys()):
             message = "No passkey is enrolled. Run ownmail mcp passkey enroll on the host, then connect again."
             return PlainTextResponse(message, status_code=403, headers=HEADERS)
         return _page(approval)

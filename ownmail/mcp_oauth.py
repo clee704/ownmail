@@ -29,8 +29,8 @@ APPROVAL_LIFETIME = 600
 CODE_LIFETIME = 60
 ACCESS_LIFETIME = 3600
 REFRESH_LIFETIME = 30 * 24 * 3600
-# Anyone can register a client. These bounds cap the store at tens of megabytes, and pushing out the
-# owner's new client before its approval would take thousands of requests within that minute.
+# Anyone can register a client. These bounds cap the store at tens of megabytes. A client the owner approved
+# keeps its grant row and stays; pushing out a new one before its approval would take thousands of requests.
 MAX_UNUSED_CLIENTS = 10000
 MAX_CLIENT_INFO = 4096
 
@@ -151,7 +151,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             ).fetchone()
             if row and row["used"] is not None:
                 # Two holders have this code or refresh token and one may be a thief, so end the access of both.
-                db.execute("DELETE FROM grants WHERE id = ?", (row["id"],))
+                db.execute("DELETE FROM tokens WHERE grant_id = ?", (row["id"],))
                 return None
         if not row:
             return None
@@ -165,25 +165,28 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             "redirect_uri_provided_explicitly": bool(row["redirect_uri_explicit"]),
         }
 
-    def _exchange(self, token: str, scopes: list[str]) -> OAuthToken:
+    def _exchange(self, token: str) -> OAuthToken:
         """Use up a code or refresh token and issue the next pair."""
         digest = token_digest(token)
         now = int(time.time())
         with self.store.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            row = db.execute("SELECT grant_id FROM tokens WHERE digest = ? AND used IS NULL", (digest,)).fetchone()
+            row = db.execute(
+                """SELECT grant_id, scope FROM tokens JOIN grants ON grants.id = tokens.grant_id
+                   WHERE digest = ? AND used IS NULL""",
+                (digest,),
+            ).fetchone()
             if row:
                 db.execute("UPDATE tokens SET used = ? WHERE digest = ?", (now, digest))
                 # Earlier access tokens keep their hour. Ending them now would fail the client's requests in flight.
                 access = _issue(db, row["grant_id"], "access", ACCESS_LIFETIME)
                 refresh = _issue(db, row["grant_id"], "refresh", REFRESH_LIFETIME)
                 db.execute("DELETE FROM tokens WHERE expires <= ?", (now,))
-                db.execute("DELETE FROM grants WHERE id NOT IN (SELECT grant_id FROM tokens)")
         if not row:
             # TokenError is frozen, so raising it through the connect() context manager would fail.
             raise TokenError("invalid_grant", "The grant was revoked")
         return OAuthToken(
-            access_token=access, expires_in=ACCESS_LIFETIME, refresh_token=refresh, scope=" ".join(scopes) or None
+            access_token=access, expires_in=ACCESS_LIFETIME, refresh_token=refresh, scope=row["scope"] or None
         )
 
     async def load_authorization_code(
@@ -195,7 +198,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
     async def exchange_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
-        return self._exchange(authorization_code.code, authorization_code.scopes)
+        return self._exchange(authorization_code.code)
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
         fields = self._load("refresh", refresh_token, client.client_id)
@@ -204,7 +207,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
     async def exchange_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
-        return self._exchange(refresh_token.token, scopes)
+        return self._exchange(refresh_token.token)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         fields = self._load("access", token)
@@ -213,6 +216,6 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
         with self.store.connect() as db:
             db.execute(
-                "DELETE FROM grants WHERE id = (SELECT grant_id FROM tokens WHERE digest = ?)",
+                "DELETE FROM tokens WHERE grant_id = (SELECT grant_id FROM tokens WHERE digest = ?)",
                 (token_digest(token.token),),
             )
