@@ -269,6 +269,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23g | TASK-168 | medium | Found by TASK-161: groups beside other terms and leading exclusions return nothing |
 | 23h | TASK-167 | medium | Found by TASK-161: prefixes that end inside a stemmed suffix miss; depends on TASK-168 |
 | 23i | TASK-169 | medium | Found by TASK-162: UTF-8 bodies in the same scripts are garbled when they declare no charset, US-ASCII or Latin-1 |
+| 23j | TASK-170 | low | Found by TASK-169: undeclared Cyrillic, Chinese and Japanese legacy bodies are garbled; the choice of charset is a guess |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
