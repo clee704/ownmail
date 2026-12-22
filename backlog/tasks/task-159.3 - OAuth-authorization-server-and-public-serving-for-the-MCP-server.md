@@ -4,7 +4,7 @@ title: OAuth authorization server and public serving for the MCP server
 status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-22 11:07'
+updated_date: '2026-12-22 19:00'
 labels: []
 dependencies:
   - TASK-159.2
@@ -54,7 +54,17 @@ Review of b8be9be (gpt-6.3-astra, Fable; Gemini Neon pending) found no way to re
 
 Second review round on 18ca855 (gpt-6.3-astra, Fable) found no new defect; both asked for two test assertions and a softer README sentence, now in. Dismissed: grants keeps one row per approval, and each row needs the owner's passkey. Correction to the note above: a public client can revoke if it sends an empty client_secret field; whether Claude does is unknown.
 
-Pending decision for PR #6: a third review, by a Gemini model, has not run and cannot before 2026-12-26. Options: merge on the two finished reviews (recommended), or wait for it.
+Missing issuer, found in a security review of a7d16c2 and fixed: the redirect with the code did not say which server issued it. A malicious MCP server added to the same client could register at ownmail with that client's callback, send the owner to the approval page and receive the code. A script built on the SDK client got a token this way and called a mail tool. Redirects now carry iss (RFC 9207), the metadata announces it, and a redirect URI with its own iss is refused, because a client may read that value first. The SDK client now stops the scripted attack, on SDK 2.3.0 and 2.4.0. Side effect: an app built on the SDK client must pass iss on from its callback, or the SDK refuses the connection.
+
+Unknown: whether Claude checks iss on custom connectors. Its documentation mentions the check only for MCP tunnels. The connector test (AC #5) can settle it: return a wrong iss once and see whether Claude refuses. A client that skips the check is still exposed, so approve the page only while connecting ownmail itself.
+
+Reviews of the fix: two reviewers found no way past it while the client checks iss. They asked for a simpler way to recognize error redirects and for three test additions, now in. Dismissed with reasons: clients that earlier commits stored with an iss query, because this branch was never deployed; names such as iss[] or ISS, because RFC 9207 defines the exact name and no parser is known that folds them and also takes the first value; a mixed-case host passed to build_server(), because its only caller normalizes the host. A second look at the result found one difference from the SDK besides iss: an error redirect drops a state that the client sent empty. Dismissed, because RFC 6749 section 3.1 treats a parameter without a value as omitted.
+
+Pending decision on requests without resource: ownmail accepts an /authorize request that does not name the MCP server it is for, and issues a working token. If a malicious MCP server names ownmail as its authorization server and the client omits resource, the client sends that token to the malicious server. MCP requires clients to send resource. Options: refuse such requests (recommended; a client that omits it could no longer connect), or accept the risk.
+
+Smaller findings from the security review, not changed. Some /authorize errors redirect the browser to an address that anyone can register; this is the SDK's behavior (recommended: accept). A client-chosen name can add misleading words to the approval sentence, where it stands in quotation marks below a heading with the real destination (recommended: accept). A code presented again after its 60 seconds is refused but the connection stays open, although the README says that a second use ends it (recommended: correct the README).
+
+Pending decision for PR #6: a third review, by a Gemini model, was tried again on 2026-12-22 and cannot run before 2026-12-26. Options: merge on the two finished reviews (recommended), or wait for it.
 
 After the merge: run a second server process with --public-url, add the tunnel route, then the maintainer enrolls a passkey and adds the connector in Claude (AC #5).
 <!-- SECTION:NOTES:END -->
