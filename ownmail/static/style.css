@@ -225,7 +225,7 @@ a:hover { text-decoration: underline; }
 .ownmail-email-row.ownmail-loading { background: var(--ownmail-hover); }
 .ownmail-email-row.ownmail-loading :is(.ownmail-email-sender, .ownmail-email-subject) { color: var(--ownmail-secondary); }
 .ownmail-email-row:has(input:checked) { background: var(--ownmail-selected); }
-.ownmail-email-checkbox { display: flex; align-items: center; justify-content: center; grid-column: 1; grid-row: 1; cursor: pointer; }
+.ownmail-email-checkbox { display: flex; align-items: center; justify-content: center; grid-column: 1; grid-row: 1; cursor: pointer; -webkit-user-select: none; user-select: none; }
 .ownmail-email-row-link { display: grid; grid-template-columns: minmax(100px, calc(180px - var(--ownmail-space-3))) minmax(0, 1fr) auto; grid-column: 2 / -1; grid-row: 1; gap: var(--ownmail-space-3); align-items: center; min-width: 0; min-height: 35px; padding: 7px var(--ownmail-space-4) 7px 0; color: var(--ownmail-text); text-decoration: none; line-height: 20px; }
 .ownmail-email-row-link::before { content: ''; }
 .ownmail-email-row-link:hover { text-decoration: none; }

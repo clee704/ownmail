@@ -4,7 +4,7 @@
 {% for result in results %}
     <li class="ownmail-email-row{% if result.active %} ownmail-email-row-active{% endif %}">
         <label class="ownmail-email-checkbox" onclick="event.stopPropagation()">
-            <input type="checkbox" aria-label="{% if result.active and result.active.cached_view %}Manage this Active message in your mail client{% else %}Select {{ result.subject or '(No subject)' }}{% endif %}" value="{{ result.email_id }}" onchange="onCheckboxChange(event, this)"{% if result.active and result.active.cached_view %} disabled{% endif %}>
+            <input type="checkbox" aria-label="{% if result.active and result.active.cached_view %}Manage this Active message in your mail client{% else %}Select {{ result.subject or '(No subject)' }}{% endif %}" value="{{ result.email_id }}" onclick="onCheckboxChange(event, this)"{% if result.active and result.active.cached_view %} disabled{% endif %}>
         </label>
         {% if result.sender_search_url %}
         <a href="{{ result.sender_search_url }}" class="ownmail-email-sender" id="sender-{{ loop.index }}" title="Find messages from {{ result.sender_name or result.sender }}" onclick="showLoading(event)">{{ result.sender_name or result.sender }}</a>
