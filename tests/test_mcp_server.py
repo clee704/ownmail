@@ -318,7 +318,7 @@ def test_serve_refuses_a_non_loopback_bind(monkeypatch, capsys, host):
         host = "localhost"
     status, err = run_mcp(monkeypatch, capsys, "serve", "--host", host)
     assert status == 1
-    assert "loopback-only" in err and "TASK-159.3" in err
+    assert "loopback-only" in err and "--public-url" in err
 
 
 def serve_kwargs(monkeypatch, capsys, host, *options):

@@ -1,4 +1,4 @@
-"""Host-managed passkeys and enrollment links for the MCP server."""
+"""Host-managed MCP auth store: passkeys, enrollment links and OAuth tables."""
 
 import hashlib
 import os
@@ -37,6 +37,33 @@ CREATE TABLE enrollments (
     expires INTEGER NOT NULL
 );
 PRAGMA user_version = 1;
+COMMIT;
+"""
+
+# Two processes can upgrade the same store, so repeating this is harmless.
+OAUTH_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS clients (
+    id TEXT PRIMARY KEY NOT NULL,
+    info TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grants (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    client_id TEXT NOT NULL REFERENCES clients(id) ON DELETE CASCADE,
+    resource TEXT NOT NULL,
+    scope TEXT NOT NULL,
+    code_challenge TEXT NOT NULL,
+    redirect_uri TEXT NOT NULL,
+    redirect_uri_explicit INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tokens (
+    digest BLOB PRIMARY KEY NOT NULL,
+    grant_id INTEGER NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    expires INTEGER NOT NULL,
+    used INTEGER
+);
+PRAGMA user_version = 2;
 COMMIT;
 """
 
@@ -111,12 +138,20 @@ class PasskeyStore:
                 if create and not db.execute("SELECT 1 FROM sqlite_master").fetchone():
                     os.chmod(self.path, 0o600)
                     db.executescript(SCHEMA)
-                if db.execute("PRAGMA user_version").fetchone()[0] != 1:
+                if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+                    db.executescript(OAUTH_SCHEMA)
+                if db.execute("PRAGMA user_version").fetchone()[0] != 2:
                     raise StoreUnavailable
                 db.execute(
                     "SELECT id, host, label, credential_id, public_key, user_handle, sign_count, created, last_used FROM passkeys LIMIT 1"
                 )
                 db.execute("SELECT digest, host, label, expires FROM enrollments LIMIT 1")
+                db.execute("SELECT id, info FROM clients LIMIT 1")
+                db.execute(
+                    "SELECT id, client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit FROM grants LIMIT 1"
+                )
+                db.execute("SELECT digest, grant_id, kind, expires, used FROM tokens LIMIT 1")
+                db.execute("PRAGMA foreign_keys = ON")
                 yield db
         except (OSError, sqlite3.Error) as error:
             raise StoreUnavailable from error
@@ -217,16 +252,24 @@ class PasskeyStore:
             db.execute("DELETE FROM passkeys")
             db.execute("DELETE FROM enrollments")
 
+    def revoke_clients(self) -> None:
+        """End every code, token and registered client."""
+        with self.connect() as db:
+            db.execute("DELETE FROM clients")
+
 
 def _timestamp(value: int | None) -> str:
     return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else "never"
 
 
-def run_passkey(args) -> int:
-    """Manage passkeys locally without opening the mail index."""
+def run_store_command(args) -> int:
+    """Manage passkeys and OAuth access locally without opening the mail index."""
     try:
         store = PasskeyStore(*read_config(args.config, args.archive_root))
-        if args.passkey_command == "enroll":
+        if args.mcp_command == "revoke":
+            store.revoke_clients()
+            print("Revoked every MCP client and token. Clients must connect and be approved again.")
+        elif args.passkey_command == "enroll":
             if not sys.stdout.isatty():
                 raise ValueError("Run enroll in a terminal so the link stays out of logs.")
             link = store.issue(args.host, args.label)

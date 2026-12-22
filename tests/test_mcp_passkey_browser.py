@@ -1,4 +1,4 @@
-"""Exercise the passkey page with a disposable Chromium authenticator."""
+"""Exercise the passkey and approval pages with a disposable Chromium authenticator."""
 
 import json
 import os
@@ -7,10 +7,11 @@ import subprocess
 import pytest
 
 from ownmail.mcp_passkeys import PasskeyStore
-from tests import test_mcp_passkeys
+from tests import test_mcp_oauth, test_mcp_passkeys
 from tests.test_email_contrast import SANITIZER_DIR
 
-passkey_client = test_mcp_passkeys.passkey_client
+public_server = test_mcp_oauth.public_server
+public_client = test_mcp_oauth.public_client
 
 BROWSER_SCRIPT = r"""
 const assert = require('node:assert/strict');
@@ -18,16 +19,18 @@ const playwright = require(process.env.PLAYWRIGHT_NODE_MODULE || 'playwright');
 const lines = require('node:readline').createInterface({input: process.stdin})[Symbol.asyncIterator]();
 const read = async () => JSON.parse((await lines.next()).value);
 (async () => {
-    const link = await read();
+    const [link, approval] = await read();
     const browser = await playwright.chromium.connect(process.env.OWNMAIL_BROWSER_WS_ENDPOINT);
     try {
         const context = await browser.newContext();
         await context.route('**/*', async route => {
             const request = route.request();
             const url = new URL(request.url());
-            if (url.origin !== 'https://mail.example' || !url.pathname.startsWith('/passkey')) return route.abort();
-            assert.ok(!url.search && !url.hash);
-            process.stdout.write(JSON.stringify({url: url.pathname, method: request.method(),
+            if (url.origin === 'https://client.example') return route.fulfill({body: 'connected'});
+            if (url.origin !== 'https://mail.example') return route.abort();
+            assert.ok(!url.hash);
+            assert.ok(!url.search || url.pathname === '/passkey/approve');
+            process.stdout.write(JSON.stringify({url: url.pathname + url.search, method: request.method(),
                 headers: await request.allHeaders(), content: request.postData()}) + '\n');
             await route.fulfill(await read());
         });
@@ -44,6 +47,15 @@ const read = async () => JSON.parse((await lines.next()).value);
             await page.getByRole('button').click();
             await page.getByRole('status').filter({hasText: message}).waitFor();
         }
+        await page.goto(approval);
+        await page.getByRole('heading', {name: 'Let client.example read your mail?'}).waitFor();
+        assert.ok((await page.locator('#site').textContent()).includes('calls itself “<b>Claude</b>”'));
+        // Reloading keeps the request, and approving hands the code to the client.
+        await page.reload();
+        await page.getByRole('button', {name: 'Approve with passkey'}).click();
+        await page.waitForURL(url => url.origin === 'https://client.example');
+        const query = new URL(page.url()).searchParams;
+        assert.ok(query.get('state') === 'client-state' && query.get('code').length === 43);
     } finally {
         await browser.close();
     }
@@ -53,8 +65,11 @@ setTimeout(() => process.exit(2), 30000);
 
 
 @pytest.mark.skipif(os.environ.get("OWNMAIL_BROWSER_ENGINE", "chromium") != "chromium", reason="Requires Chromium CDP")
-def test_browser_creates_and_uses_a_passkey(browser_node, passkey_client, tmp_path):
+def test_browser_creates_a_passkey_and_approves_a_client(browser_node, public_client, tmp_path):
     store = PasskeyStore(tmp_path, {})
+    link = store.issue(test_mcp_passkeys.HOST, "Test device")
+    client_id = test_mcp_oauth.register(public_client, client_name="<b>Claude</b>").json()["client_id"]
+    approval = test_mcp_oauth.ask(public_client, client_id)
     # Relay browser requests to the ASGI app over pipes so the HTTPS origin never leaves the test.
     with subprocess.Popen(
         [browser_node, "-e", BROWSER_SCRIPT],
@@ -63,11 +78,11 @@ def test_browser_creates_and_uses_a_passkey(browser_node, passkey_client, tmp_pa
         stdout=subprocess.PIPE,
         text=True,
     ) as node:
-        print(json.dumps(store.issue(test_mcp_passkeys.HOST, "Test device")), file=node.stdin, flush=True)
-        passkey_client.headers.pop("origin")
+        print(json.dumps([link, approval]), file=node.stdin, flush=True)
+        public_client.headers.pop("origin")
         for line in node.stdout:
-            passkey_client.cookies.clear()
-            response = passkey_client.request(**json.loads(line))
+            public_client.cookies.clear()
+            response = public_client.request(**json.loads(line))
             assert response.status_code == 200, response.url.path
             reply = {"headers": dict(response.headers), "body": response.text}
             print(json.dumps(reply), file=node.stdin, flush=True)

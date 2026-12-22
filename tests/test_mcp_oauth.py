@@ -1,0 +1,577 @@
+"""Connect OAuth clients to the public MCP server with a disposable passkey."""
+
+import asyncio
+import json
+import sqlite3
+import time
+from base64 import urlsafe_b64encode
+from hashlib import sha256
+from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
+
+import httpx2
+import pytest
+from mcp.client.auth.oauth2 import OAuthClientProvider
+from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
+from starlette.testclient import TestClient
+
+from ownmail import json_reads, mcp_oauth, mcp_passkeys, mcp_server
+from ownmail.mcp_passkeys import PasskeyStore, StoreUnavailable
+from ownmail.mcp_state import SignedState
+from tests import test_mcp_passkeys
+from tests.test_mcp_passkeys import COOKIE, HOST, ORIGIN, Authenticator, begin, finish
+from tests.test_mcp_server import run_mcp
+from tests.test_read_json import store_message
+
+issue_link = test_mcp_passkeys.issue_link
+
+RESOURCE = f"{ORIGIN}/mcp"
+CALLBACK = "https://client.example/callback"
+VERIFIER = "v" * 43
+CHALLENGE = urlsafe_b64encode(sha256(VERIFIER.encode()).digest()).rstrip(b"=").decode()
+RPC_HEADERS = {"Accept": "application/json, text/event-stream"}
+
+
+@pytest.fixture
+def public_server(tmp_path, monkeypatch):
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    return mcp_server.build_server(None, tmp_path, HOST)
+
+
+@pytest.fixture
+def public_client(public_server):
+    app = public_server.streamable_http_app(
+        stateless_http=True, json_response=True, transport_security=mcp_server.transport_security("127.0.0.1", HOST)
+    )
+    with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}, follow_redirects=False) as client:
+        yield client
+
+
+@pytest.fixture
+def owner(public_client, issue_link):
+    device = Authenticator()
+    token = issue_link()
+    assert finish(public_client, device.register(begin(public_client, token)), token).status_code == 200
+    return device
+
+
+def register(client, **changes):
+    metadata = {"client_name": "Claude", "redirect_uris": [CALLBACK], "token_endpoint_auth_method": "none", **changes}
+    return client.post("/register", json=metadata)
+
+
+def authorize_url(client_id, **changes):
+    query = {
+        "client_id": client_id,
+        "redirect_uri": CALLBACK,
+        "response_type": "code",
+        "code_challenge": CHALLENGE,
+        "code_challenge_method": "S256",
+        "state": "client-state",
+        "resource": RESOURCE,
+        **changes,
+    }
+    return f"{ORIGIN}/authorize?{urlencode(query)}"
+
+
+def ask(client, client_id, **changes):
+    """Open /authorize and return its redirect."""
+    response = client.get(authorize_url(client_id, **changes))
+    assert response.status_code == 302
+    return response.headers["Location"]
+
+
+def approval_request(client, client_id, **changes):
+    page = urlsplit(ask(client, client_id, **changes))
+    assert f"{page.scheme}://{page.netloc}{page.path}" == f"{ORIGIN}/passkey/approve"
+    return parse_qs(page.query)["request"][0]
+
+
+def approve(client, owner, request):
+    options = client.post("/passkey/approve/options", json={"request": request})
+    assert options.status_code == 200
+    return client.post("/passkey/approve", json={"request": request, "credential": owner.authenticate(options.json())})
+
+
+def redeem(client, client_id, grant_type="authorization_code", **fields):
+    return client.post("/token", data={"client_id": client_id, "grant_type": grant_type, **fields})
+
+
+def redeem_code(client, client_id, code, verifier=VERIFIER):
+    return redeem(client, client_id, code=code, redirect_uri=CALLBACK, code_verifier=verifier)
+
+
+def refresh(client, client_id, tokens):
+    return redeem(client, client_id, "refresh_token", refresh_token=tokens["refresh_token"])
+
+
+def approved_code(client, owner, client_id):
+    response = approve(client, owner, approval_request(client, client_id))
+    assert response.status_code == 200
+    return parse_qs(urlsplit(response.json()["redirect"]).query)["code"][0]
+
+
+def connect(client, owner):
+    client_id = register(client).json()["client_id"]
+    tokens = redeem_code(client, client_id, approved_code(client, owner, client_id))
+    assert tokens.status_code == 200
+    return client_id, tokens.json()
+
+
+def call(client, access_token, tool, **arguments):
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}}
+    return client.post("/mcp", json=body, headers={**RPC_HEADERS, "Authorization": f"Bearer {access_token}"})
+
+
+class MemoryStorage:
+    tokens = client_info = None
+
+    async def get_tokens(self):
+        return self.tokens
+
+    async def set_tokens(self, tokens):
+        self.tokens = tokens
+
+    async def get_client_info(self):
+        return self.client_info
+
+    async def set_client_info(self, client_info):
+        self.client_info = client_info
+
+
+def test_sdk_client_discovers_registers_gets_approval_and_refreshes(public_server, tmp_path, public_client, owner):
+    """The SDK client follows the 401 through metadata, registration, PKCE and the token endpoint by itself."""
+    paths = []
+    callback = {}
+    storage = MemoryStorage()
+
+    async def open_browser(url):
+        location = public_client.get(url).headers["Location"]
+        request = parse_qs(urlsplit(location).query)["request"][0]
+        redirect = approve(public_client, owner, request).json()["redirect"]
+        assert redirect.startswith("http://localhost:3030/callback?")
+        callback.update(parse_qsl(urlsplit(redirect).query))
+
+    async def wait_for_callback():
+        return AuthorizationCodeResult(code=callback["code"], state=callback["state"])
+
+    def serve(request):
+        # The running app belongs to the test client, so relay to it instead of starting a second one.
+        paths.append(request.url.path)
+        headers = {key: value for key, value in request.headers.items() if key not in ("host", "content-length")}
+        response = public_client.request(request.method, str(request.url), content=request.content, headers=headers)
+        return httpx2.Response(response.status_code, headers=dict(response.headers), content=response.content)
+
+    async def session():
+        metadata = OAuthClientMetadata(client_name="SDK", redirect_uris=["http://localhost:3030/callback"])
+        auth = OAuthClientProvider(RESOURCE, metadata, storage, open_browser, wait_for_callback)
+        async with httpx2.AsyncClient(transport=httpx2.MockTransport(serve), auth=auth) as client:
+            body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+            first = await client.post(RESOURCE, json=body, headers=RPC_HEADERS)
+            issued = storage.tokens
+            auth.context.token_expiry_time = time.time() - 1
+            second = await client.post(RESOURCE, json=body, headers=RPC_HEADERS)
+            return first, issued, second
+
+    first, issued, second = asyncio.run(session())
+    for response in (first, second):
+        assert response.status_code == 200
+        assert "search_messages" in {tool["name"] for tool in response.json()["result"]["tools"]}
+    assert "/.well-known/oauth-protected-resource/mcp" in paths
+    assert "/.well-known/oauth-authorization-server" in paths
+    assert paths.count("/register") == 1 and paths.count("/token") == 2
+    assert issued.expires_in == 3600
+    assert storage.tokens.access_token != issued.access_token and storage.tokens.refresh_token != issued.refresh_token
+
+
+def test_every_mcp_request_needs_a_live_access_token(public_client, owner, tmp_path):
+    _, tokens = connect(public_client, owner)
+    _, foreign = connect(public_client, owner)
+    _, expired = connect(public_client, owner)
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        db.execute("UPDATE grants SET resource = 'https://old.example/mcp' WHERE id = 2")
+        db.execute("UPDATE tokens SET expires = ? WHERE grant_id = 3", (int(time.time()),))
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    refused = ["", "x", "é", "a" * 43, tokens["refresh_token"], foreign["access_token"], expired["access_token"]]
+    headers = [{}, {"Authorization": "Basic eDp4"}]
+    headers += [{"Authorization": f"Bearer {token}".encode()} for token in refused]
+    for method in ("GET", "POST", "DELETE", "OPTIONS"):
+        for header in headers:
+            response = public_client.request(method, "/mcp", headers=header)
+            assert response.status_code == 401
+            metadata = f'resource_metadata="{ORIGIN}/.well-known/oauth-protected-resource/mcp"'
+            assert metadata in response.headers["WWW-Authenticate"]
+
+
+def test_public_mcp_accepts_only_the_public_host_and_origin(public_client, owner):
+    _, tokens = connect(public_client, owner)
+    headers = {**RPC_HEADERS, "Authorization": f"Bearer {tokens['access_token']}"}
+    body = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
+    assert public_client.post("/mcp", json=body, headers=headers).status_code == 200
+    for change, status in [({"Host": "localhost:8081"}, 421), ({"Origin": "https://other.example"}, 403)]:
+        assert public_client.post("/mcp", json=body, headers={**headers, **change}).status_code == status
+
+
+def test_code_needs_its_verifier_and_client(public_client, owner):
+    client_id = register(public_client).json()["client_id"]
+    other_id = register(public_client).json()["client_id"]
+    code = approved_code(public_client, owner, client_id)
+    assert redeem_code(public_client, client_id, code, "w" * 43).json()["error"] == "invalid_grant"
+    assert redeem_code(public_client, other_id, code).json()["error"] == "invalid_grant"
+    assert redeem_code(public_client, client_id, code).status_code == 200
+
+
+def test_expired_code_is_refused(public_client, owner, tmp_path):
+    client_id = register(public_client).json()["client_id"]
+    code = approved_code(public_client, owner, client_id)
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        assert 0 < db.execute("SELECT expires FROM tokens").fetchone()[0] - time.time() <= 60
+        db.execute("UPDATE tokens SET expires = ?", (int(time.time()),))
+    assert redeem_code(public_client, client_id, code).json()["error"] == "invalid_grant"
+
+
+def test_reusing_a_code_ends_the_access_it_gave(public_client, owner):
+    client_id = register(public_client).json()["client_id"]
+    code = approved_code(public_client, owner, client_id)
+    tokens = redeem_code(public_client, client_id, code).json()
+    assert redeem_code(public_client, client_id, code).json()["error"] == "invalid_grant"
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 401
+
+
+def test_refresh_rotates_and_reuse_ends_only_that_grant(public_client, owner):
+    client_id, first = connect(public_client, owner)
+    _, unrelated = connect(public_client, owner)
+    second = refresh(public_client, client_id, first).json()
+    assert second["refresh_token"] != first["refresh_token"]
+    # A request sent before the refresh still succeeds.
+    assert call(public_client, first["access_token"], "list_recent").status_code == 200
+    assert refresh(public_client, client_id, first).json()["error"] == "invalid_grant"
+    assert call(public_client, second["access_token"], "list_recent").status_code == 401
+    assert refresh(public_client, client_id, second).json()["error"] == "invalid_grant"
+    assert call(public_client, unrelated["access_token"], "list_recent").status_code == 200
+
+
+def test_another_client_cannot_use_or_end_a_refresh_token(public_client, owner):
+    client_id, tokens = connect(public_client, owner)
+    other_id = register(public_client).json()["client_id"]
+    current = refresh(public_client, client_id, tokens).json()
+    for stolen in (tokens, current):
+        assert refresh(public_client, other_id, stolen).json()["error"] == "invalid_grant"
+    assert call(public_client, current["access_token"], "list_recent").status_code == 200
+
+
+def test_refresh_token_ends_after_thirty_days(public_client, owner, tmp_path):
+    client_id, tokens = connect(public_client, owner)
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        expires = db.execute("SELECT expires FROM tokens WHERE kind = 'refresh'").fetchone()[0]
+        assert 0 <= time.time() + 30 * 24 * 3600 - expires < 60
+        db.execute("UPDATE tokens SET expires = ? WHERE kind = 'refresh'", (int(time.time()),))
+    assert refresh(public_client, client_id, tokens).json()["error"] == "invalid_grant"
+
+
+def test_exchange_discards_expired_tokens_and_their_grants(public_client, owner, tmp_path):
+    connect(public_client, owner)
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        db.execute("UPDATE tokens SET expires = 0")
+    connect(public_client, owner)
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        assert [row[0] for row in db.execute("SELECT id FROM grants")] == [2]
+        assert db.execute("SELECT count(*) FROM tokens WHERE grant_id = 1").fetchone()[0] == 0
+
+
+def test_registered_scope_survives_refresh(public_client, owner):
+    client_id = register(public_client, scope="mail other").json()["client_id"]
+    approved = approve(public_client, owner, approval_request(public_client, client_id, scope="mail"))
+    code = parse_qs(urlsplit(approved.json()["redirect"]).query)["code"][0]
+    tokens = redeem_code(public_client, client_id, code).json()
+    assert tokens["scope"] == "mail"
+    renewed = redeem(public_client, client_id, "refresh_token", refresh_token=tokens["refresh_token"], scope="mail")
+    assert renewed.json()["scope"] == "mail"
+
+
+def test_client_can_revoke_its_own_grant(public_client, owner):
+    client = register(public_client, token_endpoint_auth_method="client_secret_post").json()
+    credentials = {"client_id": client["client_id"], "client_secret": client["client_secret"]}
+    code = approved_code(public_client, owner, client["client_id"])
+    exchange = {"grant_type": "authorization_code", "code": code, "code_verifier": VERIFIER, "redirect_uri": CALLBACK}
+    assert public_client.post("/token", data={**exchange, "client_id": client["client_id"]}).status_code == 401
+    tokens = public_client.post("/token", data={**exchange, **credentials}).json()
+    assert public_client.post("/revoke", data={**credentials, "token": tokens["refresh_token"]}).status_code == 200
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 401
+
+
+def test_revoke_command_ends_tokens_codes_clients_and_waiting_approvals(
+    public_client, owner, tmp_path, monkeypatch, capsys
+):
+    client_id, tokens = connect(public_client, owner)
+    code = approved_code(public_client, owner, client_id)
+    waiting = approval_request(public_client, client_id)
+    status, output = run_mcp(monkeypatch, capsys, "revoke", global_options=("--archive-root", str(tmp_path)))
+    assert status == 0 and "Revoked" in output
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 401
+    assert refresh(public_client, client_id, tokens).status_code == 401
+    assert redeem_code(public_client, client_id, code).status_code == 401
+    assert approve(public_client, owner, waiting).status_code == 403
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        assert [db.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("clients", "grants", "tokens")] == [
+            0
+        ] * 3
+    # Passkeys stay, so the owner can approve a new connection.
+    assert call(public_client, connect(public_client, owner)[1]["access_token"], "list_recent").status_code == 200
+
+
+def test_revoke_during_an_exchange_issues_nothing(public_server, public_client, owner):
+    client_id = register(public_client).json()["client_id"]
+    code = approved_code(public_client, owner, client_id)
+
+    async def exchange():
+        client = await public_server.oauth.get_client(client_id)
+        loaded = await public_server.oauth.load_authorization_code(client, code)
+        public_server.store.revoke_clients()
+        await public_server.oauth.exchange_authorization_code(client, loaded)
+
+    with pytest.raises(mcp_oauth.TokenError):
+        asyncio.run(exchange())
+
+
+def test_store_holds_only_digests_of_codes_and_tokens(public_client, owner, tmp_path):
+    client_id, tokens = connect(public_client, owner)
+    code = approved_code(public_client, owner, client_id)
+    stored = PasskeyStore(tmp_path, {}).path.read_bytes()
+    for secret in (tokens["access_token"], tokens["refresh_token"], code):
+        assert secret.encode() not in stored and sha256(secret.encode()).digest() in stored
+
+
+def test_approval_returns_the_code_and_state_to_the_registered_client(public_client, owner):
+    client_id = register(public_client).json()["client_id"]
+    response = approve(public_client, owner, approval_request(public_client, client_id))
+    location, _, query = response.json()["redirect"].partition("?")
+    assert location == CALLBACK and parse_qs(query)["state"] == ["client-state"]
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+def test_approval_page_names_the_destination_and_escapes_the_client_name(public_client, owner):
+    name = '</main><script>alert("x")</script>\u202e{{ nonce }}'
+    client_id = register(public_client, client_name=name).json()["client_id"]
+    response = public_client.get("/passkey/approve", params={"request": approval_request(public_client, client_id)})
+    assert response.status_code == 200 and "client.example" in response.text
+    assert "<script>alert" not in response.text and "\u202e" not in response.text and "\\u202e" not in response.text
+    assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
+    nonce = response.headers["Content-Security-Policy"].partition("'nonce-")[2].partition("'")[0]
+    assert response.text.count(nonce) == 2
+
+
+def test_approval_page_explains_an_invalid_request_and_a_missing_passkey(public_client, owner, tmp_path):
+    client_id = register(public_client).json()["client_id"]
+    request = approval_request(public_client, client_id)
+    for invalid in ({}, {"request": "é"}, {"request": request[:-1]}, {"request": "a" + request}):
+        response = public_client.get("/passkey/approve", params=invalid)
+        assert response.status_code == 400 and "Connect again" in response.text
+    PasskeyStore(tmp_path, {}).reset()
+    response = public_client.get("/passkey/approve", params={"request": request})
+    assert response.status_code == 403 and "passkey enroll" in response.text
+
+
+def test_a_passkey_answer_approves_only_the_request_it_was_made_for(public_client, owner):
+    client_id = register(public_client).json()["client_id"]
+    shown = approval_request(public_client, client_id)
+    other = approval_request(public_client, client_id, state="other")
+    signed_in = owner.authenticate(begin(public_client))
+    assert public_client.post("/passkey/approve", json={"request": shown, "credential": signed_in}).status_code == 401
+    options = public_client.post("/passkey/approve/options", json={"request": shown}).json()
+    answer = owner.authenticate(options)
+    cookie = public_client.cookies[COOKIE]
+
+    def submit(request):
+        public_client.cookies.clear()
+        public_client.cookies.set(COOKIE, cookie)
+        return public_client.post("/passkey/approve", json={"request": request, "credential": answer}).status_code
+
+    assert [submit(other), submit(shown), submit(shown)] == [403, 200, 401]
+
+
+def test_an_unknown_passkey_cannot_approve(public_client, owner):
+    stranger = Authenticator()
+    stranger.handle = owner.handle
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    assert approve(public_client, stranger, request).status_code == 401
+
+
+def test_approval_expires(public_client, owner, monkeypatch):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + 601)
+    assert public_client.post("/passkey/approve/options", json={"request": request}).status_code == 403
+
+
+def test_strangers_cannot_push_out_the_owners_ceremony_or_approval(public_client, owner):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    cookie = public_client.cookies[COOKIE]
+    for _ in range(150):
+        begin(public_client)
+        public_client.post("/passkey/approve/options", json={"request": request})
+    public_client.cookies.clear()
+    public_client.cookies.set(COOKIE, cookie)
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    assert public_client.post("/passkey/approve", json=answer).status_code == 200
+
+
+def test_unused_registrations_are_bounded_without_dropping_connected_clients(public_client, owner, monkeypatch):
+    monkeypatch.setattr(mcp_oauth, "MAX_UNUSED_CLIENTS", 2)
+    client_id, tokens = connect(public_client, owner)
+    unused = [register(public_client).json()["client_id"] for _ in range(3)]
+
+    def known(identifier):
+        return public_client.get(authorize_url(identifier)).status_code == 302
+
+    assert [known(identifier) for identifier in unused] == [False, True, True]
+    assert refresh(public_client, client_id, tokens).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "javascript:alert(1)//",
+        "http://client.example/callback",
+        "myapp://callback",
+        "https://claude.ai@client.example/callback",
+        "https://client.example/callback#fragment",
+    ],
+)
+def test_registration_refuses_unsafe_redirects(public_client, owner, uri):
+    response = register(public_client, redirect_uris=[CALLBACK, uri])
+    assert response.status_code == 400 and response.json()["error"] == "invalid_redirect_uri"
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1", "[::1]"])
+def test_registration_accepts_loopback_redirects(public_client, owner, host):
+    assert register(public_client, redirect_uris=[f"http://{host}:3030/callback"]).status_code == 201
+
+
+def test_registration_bounds_stored_metadata(public_client, owner):
+    response = register(public_client, contacts=["x" * 5000])
+    assert response.status_code == 400 and response.json()["error"] == "invalid_client_metadata"
+
+
+def test_authorize_refuses_another_resource(public_client, owner):
+    client_id = register(public_client).json()["client_id"]
+    location = ask(public_client, client_id, resource="https://other.example/mcp")
+    assert location.startswith(CALLBACK) and parse_qs(urlsplit(location).query)["error"] == ["invalid_target"]
+
+
+def test_public_server_refuses_everything_until_a_store_exists(public_client):
+    for method, path in [("POST", "/mcp"), ("POST", "/register"), ("GET", "/passkey"), ("GET", "/authorize")]:
+        assert public_client.request(method, path).status_code == 503
+
+
+def test_store_failure_during_a_request_is_refused(public_client, owner, public_server, monkeypatch):
+    _, tokens = connect(public_client, owner)
+
+    def fail(*_args):
+        raise StoreUnavailable
+
+    monkeypatch.setattr(public_server.oauth, "_load", fail)
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 503
+
+
+def test_passkey_pages_refuse_other_hosts_in_public_mode(public_client, owner, tmp_path):
+    PasskeyStore(tmp_path, {}).issue("second.example", "Other")
+    assert public_client.get("/passkey").status_code == 200
+    assert public_client.get("/passkey", headers={"Host": "second.example"}).status_code == 403
+
+
+def test_loopback_server_has_no_oauth_or_approval_routes(tmp_path, monkeypatch, issue_link):
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    issue_link()
+    app = mcp_server.build_server(None, tmp_path).streamable_http_app(stateless_http=True, json_response=True)
+    with TestClient(app, base_url=ORIGIN) as client:
+        assert client.get("/passkey").status_code == 200
+        for path in (
+            "/passkey/approve",
+            "/authorize",
+            "/register",
+            "/token",
+            "/.well-known/oauth-authorization-server",
+        ):
+            assert client.get(path).status_code == 404
+
+
+def test_remote_results_omit_host_paths(tmp_path, monkeypatch, capsys):
+    archive, identifier, path = store_message(tmp_path, b"Subject: Hello\nMessage-ID: <a@example.test>\n\nReadable\n")
+    root = archive.archive_dir
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    local, remote = (mcp_server.build_server(None, root, host) for host in (None, HOST))
+
+    def text(server, tool):
+        result = asyncio.run(server.call_tool(tool, {"message_id": identifier, "body_limit": 5000}))
+        return result.is_error, result.content[0].text
+
+    expected = json.loads(text(local, "read_message")[1])
+    assert expected.pop("original")["uri"].startswith("file:")
+    assert text(remote, "read_message") == (False, json.dumps(expected, ensure_ascii=False))
+    assert json.loads(text(remote, "read_thread")[1])["messages"] == [expected]
+    next(root.rglob("*.eml")).unlink()
+    capsys.readouterr()
+    for tool in ("read_message", "read_thread"):
+        assert str(tmp_path) in text(local, tool)[1]
+        _, document = text(remote, tool)
+        assert '"unavailable"' in document and str(tmp_path) not in document
+        assert str(tmp_path) in capsys.readouterr().err
+
+
+def test_remote_errors_about_the_request_keep_their_message(tmp_path, monkeypatch):
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    result = asyncio.run(mcp_server.build_server(None, tmp_path, HOST).call_tool("search_messages", {"query": "from:"}))
+    error = json.loads(result.content[0].text)["error"]
+    assert result.is_error and error["code"] == "invalid_query" and "server's log" not in error["message"]
+
+
+def test_first_release_store_gains_oauth_tables_and_keeps_its_passkeys(tmp_path):
+    store = PasskeyStore(tmp_path, {})
+    with sqlite3.connect(store.path) as db:
+        db.executescript(mcp_passkeys.SCHEMA)
+        db.execute("INSERT INTO passkeys VALUES (1, ?, 'Phone', x'01', x'02', x'03', 0, 0, NULL)", (HOST,))
+    db.close()
+    assert [key["label"] for key in store.list_keys()] == ["Phone"]
+    store.revoke_clients()
+    with store.connect() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+
+
+def test_signed_state_is_bound_to_its_purpose_process_and_lifetime(monkeypatch):
+    state = SignedState()
+    value = state.issue("approval", 60, {"a": 1})
+    assert state.read("approval", value) == {"a": 1}
+    assert state.read("sign-in", value) is None
+    assert SignedState().read("approval", value) is None
+    for invalid in (None, 1, "", ".", "é", "\ud800", value.partition(".")[0], value + "x"):
+        assert state.read("approval", invalid) is None
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + 61)
+    assert state.read("approval", value) is None
+
+
+def serve_public(monkeypatch, capsys, tmp_path, *options):
+    calls = []
+    monkeypatch.setattr(mcp_server.MCPServer, "run", lambda _self, *args, **kwargs: calls.append(kwargs))
+    status, output = run_mcp(monkeypatch, capsys, "serve", *options, global_options=("--archive-root", str(tmp_path)))
+    return status, output, calls
+
+
+@pytest.mark.parametrize(
+    "url", ["mail.example", "http://mail.example", "https://mail.example/mcp", "https://127.0.0.1", "https://", ""]
+)
+def test_public_url_must_be_an_https_origin(monkeypatch, capsys, tmp_path, url):
+    status, output, calls = serve_public(monkeypatch, capsys, tmp_path, "--public-url", url)
+    assert status == 1 and not calls and "https://mail.example" in output
+
+
+@pytest.mark.parametrize("url", ["https://mail.example", "HTTPS://Mail.Example:443/"])
+def test_public_serving_may_bind_any_address_and_asks_for_a_passkey(monkeypatch, capsys, tmp_path, url, issue_link):
+    options = ("--public-url", url, "--host", "0.0.0.0")
+    status, output, calls = serve_public(monkeypatch, capsys, tmp_path, *options)
+    assert status == 0 and "https://mail.example/mcp at http://0.0.0.0:8081" in output
+    assert "ownmail mcp passkey enroll --host mail.example" in output
+    assert calls[0]["host"] == "0.0.0.0" and calls[0]["transport_security"].allowed_hosts == [HOST]
+    issue_link()
+    assert "passkey enroll" not in serve_public(monkeypatch, capsys, tmp_path, *options)[1]

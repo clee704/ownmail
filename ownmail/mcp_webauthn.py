@@ -1,15 +1,17 @@
-"""WebAuthn enrollment and sign-in for the MCP server."""
+"""WebAuthn enrollment, sign-in and OAuth approval for the MCP server."""
 
+import html
 import json
 import secrets
 import time
-from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 
 import webauthn
 from starlette.requests import Request
-from starlette.responses import HTMLResponse, JSONResponse
+from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from webauthn.helpers import (
+    bytes_to_base64url,
     options_to_json_dict,
     parse_authentication_credential_json,
     parse_client_data_json,
@@ -17,7 +19,9 @@ from webauthn.helpers import (
 )
 from webauthn.helpers.structs import AuthenticatorSelectionCriteria, ResidentKeyRequirement, UserVerificationRequirement
 
+from ownmail.mcp_oauth import OAuthProvider
 from ownmail.mcp_passkeys import PasskeyStore, Refused, StoreUnavailable, passkey_host, token_digest
+from ownmail.mcp_state import SignedState
 
 COOKIE = "__Host-ownmail_ceremony"
 LIFETIME = 300
@@ -31,7 +35,7 @@ def _error(status: int) -> JSONResponse:
 
 
 class StoreGuard:
-    """Allow existing loopback-only installations to run without initializing auth state."""
+    """Refuse every request while auth state is unavailable, unless a loopback-only server never had any."""
 
     def __init__(self, app, store: PasskeyStore, required: bool):
         self.app = app
@@ -45,32 +49,32 @@ class StoreGuard:
                 if self.required or scope["path"].startswith("/passkey"):
                     with self.store.connect():
                         pass
+                await self.app(scope, receive, send)
             except StoreUnavailable:
                 await _error(503)(scope, receive, send)
-                return
+            return
         await self.app(scope, receive, send)
 
 
-@dataclass
-class Ceremony:
-    host: str
-    challenge: bytes
-    expires: float
-    enrollment: bytes | None
-    handle: bytes | None
-
-
 class PasskeyRoutes:
-    def __init__(self, store: PasskeyStore):
+    """Serve the passkey pages; oauth adds the approval step of a public server."""
+
+    def __init__(self, store: PasskeyStore, oauth: OAuthProvider | None):
         self.store = store
-        self.pending: dict[str, Ceremony] = {}
+        self.oauth = oauth
+        self.state = SignedState()
+        self.used: dict[str, float] = {}
 
     def mount(self, app) -> None:
-        app.add_middleware(StoreGuard, store=self.store, required=self.store.present())
+        app.add_middleware(StoreGuard, store=self.store, required=self.oauth is not None or self.store.present())
         app.add_route("/passkey", self.handle, methods=["GET"])
-        for path in ("enroll", "sign-in"):
-            app.add_route(f"/passkey/{path}/options", self.handle, methods=["POST"])
-            app.add_route(f"/passkey/{path}", self.handle, methods=["POST"])
+        actions = ["enroll", "sign-in"]
+        if self.oauth:
+            actions.append("approve")
+            app.add_route("/passkey/approve", self.handle, methods=["GET"])
+        for action in actions:
+            app.add_route(f"/passkey/{action}/options", self.handle, methods=["POST"])
+            app.add_route(f"/passkey/{action}", self.handle, methods=["POST"])
 
     async def handle(self, request: Request):
         try:
@@ -79,8 +83,13 @@ class PasskeyRoutes:
             host = passkey_host(request.headers["host"])
         except ValueError:
             return _error(403)
+        if self.oauth and host != self.oauth.host:
+            return _error(403)
+        path = request.url.path
         try:
             if request.method in ("GET", "HEAD"):
+                if path == "/passkey/approve":
+                    return self.approval_page(request.query_params.get("request"))
                 if not self.store.known_host(host):
                     return _error(403)
                 return _page()
@@ -104,23 +113,41 @@ class PasskeyRoutes:
                 return _error(400)
             if not isinstance(data, dict):
                 return _error(400)
-            path = request.url.path
-            enroll = path.startswith("/passkey/enroll")
+            action = path.removeprefix("/passkey/").removesuffix("/options")
             if path.endswith("/options"):
-                return self.begin(host, enroll, data)
-            pending = self.pending.pop(request.cookies.get(COOKIE, ""), None)
-            return self.finish(host, enroll, data, pending)
+                return self.begin(host, action, data)
+            return self.finish(host, action, data, self.state.read(action, request.cookies.get(COOKIE)))
         except StoreUnavailable:
             return _error(503)
         except Refused:
             return _error(403)
 
-    def begin(self, host: str, enroll: bool, data: dict):
+    def approval_page(self, request: str | None):
+        try:
+            approval = self.oauth.describe(request)
+        except Refused:
+            message = "This approval request has expired or is not valid. Connect again from your app."
+            return PlainTextResponse(message, status_code=400, headers=HEADERS)
+        if not self.store.known_host(self.oauth.host):
+            message = "No passkey is enrolled. Run ownmail mcp passkey enroll on the host, then connect again."
+            return PlainTextResponse(message, status_code=403, headers=HEADERS)
+        return _page(approval)
+
+    def subject(self, action: str, data: dict) -> str | None:
+        """Identify what the owner is confirming, so an answer cannot be used for anything else."""
+        if action == "enroll":
+            return token_digest(data.get("token")).hex()
+        if action == "approve":
+            self.oauth.pending(data.get("request"))
+            return sha256(data["request"].encode("ascii")).hexdigest()
+        return None
+
+    def begin(self, host: str, action: str, data: dict):
         rp_id = host.partition(":")[0]
-        digest = handle = None
-        if enroll:
-            digest = token_digest(data.get("token"))
-            label = self.store.enrollment(host, digest)
+        subject = self.subject(action, data)
+        handle = None
+        if action == "enroll":
+            label = self.store.enrollment(host, bytes.fromhex(subject))
             handle = secrets.token_bytes(32)
             options = webauthn.generate_registration_options(
                 rp_id=rp_id,
@@ -137,29 +164,46 @@ class PasskeyRoutes:
             if not self.store.known_host(host):
                 raise Refused
             options = webauthn.generate_authentication_options(rp_id=rp_id, user_verification=REQUIRED)
-        if len(self.pending) >= 100:
-            del self.pending[next(iter(self.pending))]
-        identifier = secrets.token_urlsafe(32)
-        self.pending[identifier] = Ceremony(host, options.challenge, time.monotonic() + LIFETIME, digest, handle)
+        ceremony = {
+            "host": host,
+            "challenge": bytes_to_base64url(options.challenge),
+            "subject": subject,
+            "handle": handle and bytes_to_base64url(handle),
+        }
         response = JSONResponse(options_to_json_dict(options), headers=HEADERS)
-        response.set_cookie(COOKIE, identifier, secure=True, httponly=True, samesite="strict", max_age=LIFETIME)
+        response.set_cookie(
+            COOKIE,
+            self.state.issue(action, LIFETIME, ceremony),
+            secure=True,
+            httponly=True,
+            samesite="strict",
+            max_age=LIFETIME,
+        )
         return response
 
-    def finish(self, host: str, enroll: bool, data: dict, pending: Ceremony | None):
-        if not pending or pending.host != host or pending.expires <= time.monotonic():
-            return _error(400 if enroll else 401)
-        if enroll != (pending.enrollment is not None):
+    def consume(self, challenge: str) -> None:
+        """Accept each challenge once.
+
+        Callers must first name an enrolled passkey, so strangers cannot fill this table.
+        """
+        now = time.monotonic()
+        self.used = {known: expires for known, expires in self.used.items() if expires > now}
+        if challenge in self.used:
+            raise Refused
+        self.used[challenge] = now + LIFETIME
+
+    def finish(self, host: str, action: str, data: dict, ceremony: dict | None):
+        if not ceremony or ceremony["host"] != host:
+            return _error(400 if action == "enroll" else 401)
+        if self.subject(action, data) != ceremony["subject"]:
             raise Refused
         expected = {
             "expected_origin": f"https://{host}",
             "expected_rp_id": host.partition(":")[0],
-            "expected_challenge": pending.challenge,
+            "expected_challenge": webauthn.base64url_to_bytes(ceremony["challenge"]),
             "require_user_verification": True,
         }
-        if enroll:
-            digest = token_digest(data.get("token"))
-            if digest != pending.enrollment:
-                raise Refused
+        if action == "enroll":
             try:
                 credential = parse_registration_credential_json(data.get("credential"))
                 if parse_client_data_json(credential.response.client_data_json).cross_origin:
@@ -170,13 +214,15 @@ class PasskeyRoutes:
             except Exception:
                 # The verifier also raises decoder and cryptography errors on malformed input.
                 return _error(400)
-            self.store.register(host, digest, pending.handle, registration)
+            handle = webauthn.base64url_to_bytes(ceremony["handle"])
+            self.store.register(host, bytes.fromhex(ceremony["subject"]), handle, registration)
         else:
             try:
                 assertion = parse_authentication_credential_json(data.get("credential"))
                 if parse_client_data_json(assertion.response.client_data_json).cross_origin:
                     return _error(401)
                 key = self.store.credential(host, assertion.raw_id, assertion.response.user_handle)
+                self.consume(ceremony["challenge"])
                 verified = webauthn.verify_authentication_response(
                     credential=assertion,
                     credential_public_key=key["public_key"],
@@ -188,11 +234,14 @@ class PasskeyRoutes:
                 raise
             except Exception:
                 return _error(401)
+            if action == "approve":
+                return JSONResponse({"redirect": self.oauth.approve(data["request"])}, headers=HEADERS)
         return JSONResponse({"ok": True}, headers=HEADERS)
 
 
-def _page() -> HTMLResponse:
+def _page(approval: dict | None = None) -> HTMLResponse:
     nonce = secrets.token_urlsafe(24)
     page = Path(__file__).with_name("templates").joinpath("mcp_passkey.html").read_text(encoding="utf-8")
     policy = f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'nonce-{nonce}'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
-    return HTMLResponse(page.replace("{{ nonce }}", nonce), headers={**HEADERS, "Content-Security-Policy": policy})
+    page = page.replace("{{ nonce }}", nonce).replace("{{ approval }}", html.escape(json.dumps(approval)))
+    return HTMLResponse(page, headers={**HEADERS, "Content-Security-Policy": policy})

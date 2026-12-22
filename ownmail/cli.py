@@ -1297,10 +1297,18 @@ Examples:
         "mcp", help="Read-only MCP server for AI clients (needs ownmail[mcp])", description="Serve read-only MCP tools."
     )
     mcp_sub = mcp_parser.add_subparsers(dest="mcp_command")
-    mcp_serve_parser = mcp_sub.add_parser("serve", help="Serve /mcp over Streamable HTTP on loopback")
-    mcp_serve_parser.add_argument("--host", default="127.0.0.1", help="Loopback host to bind to (default: 127.0.0.1)")
+    mcp_serve_parser = mcp_sub.add_parser("serve", help="Serve /mcp over Streamable HTTP")
+    mcp_serve_parser.add_argument(
+        "--host", default="127.0.0.1", help="Host to bind to; only loopback without --public-url (default: 127.0.0.1)"
+    )
     mcp_serve_parser.add_argument("--port", type=int, default=8081, help="Port to listen on (default: 8081)")
+    mcp_serve_parser.add_argument(
+        "--public-url",
+        metavar="URL",
+        help="Require OAuth and accept clients at this HTTPS address, such as https://mail.example",
+    )
     _add_global_opts(mcp_serve_parser)
+    mcp_sub.add_parser("revoke", help="End every OAuth token and registered client")
     passkey_parser = mcp_sub.add_parser("passkey", help="Manage MCP passkeys on this host")
     passkeys = passkey_parser.add_subparsers(dest="passkey_command", required=True)
     enroll = passkeys.add_parser("enroll", help="Show a single-use link in the terminal")
@@ -1377,12 +1385,12 @@ Examples:
                 raise
             print("The MCP server needs an optional extra: pip install 'ownmail[mcp]'", file=sys.stderr)
             sys.exit(1)
-        if args.mcp_command == "passkey":
-            from ownmail.mcp_passkeys import run_passkey
+        if args.mcp_command in ("passkey", "revoke"):
+            from ownmail.mcp_passkeys import run_store_command
 
-            status = run_passkey(args)
+            status = run_store_command(args)
         elif args.mcp_command == "serve":
-            status = mcp_server.serve(args.host, args.port, args.config, args.archive_root)
+            status = mcp_server.serve(args.host, args.port, args.config, args.archive_root, args.public_url)
         else:
             mcp_parser.print_help()
             sys.exit(1)

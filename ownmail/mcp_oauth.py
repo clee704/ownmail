@@ -1,0 +1,218 @@
+"""OAuth clients, approvals and tokens for the public MCP server.
+
+The MCP SDK serves the OAuth endpoints and checks PKCE, client credentials and redirect URIs. This provider
+stores what they need and issues a code only after the passkey page reports an approval.
+"""
+
+import secrets
+import sqlite3
+import time
+from urllib.parse import urlsplit
+
+from mcp.server.auth.provider import (
+    AccessToken,
+    AuthorizationCode,
+    AuthorizationParams,
+    AuthorizeError,
+    OAuthAuthorizationServerProvider,
+    RefreshToken,
+    RegistrationError,
+    TokenError,
+    construct_redirect_uri,
+)
+from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+
+from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
+from ownmail.mcp_state import SignedState
+
+APPROVAL_LIFETIME = 600
+CODE_LIFETIME = 60
+ACCESS_LIFETIME = 3600
+REFRESH_LIFETIME = 30 * 24 * 3600
+# Anyone can register a client. These bounds cap the store at tens of megabytes, and pushing out the
+# owner's new client before its approval would take thousands of requests within that minute.
+MAX_UNUSED_CLIENTS = 10000
+MAX_CLIENT_INFO = 4096
+
+
+def _issue(db: sqlite3.Connection, grant_id: int, kind: str, lifetime: int) -> str:
+    token = secrets.token_urlsafe(32)
+    db.execute(
+        "INSERT INTO tokens (digest, grant_id, kind, expires) VALUES (?, ?, ?, ?)",
+        (token_digest(token), grant_id, kind, int(time.time()) + lifetime),
+    )
+    return token
+
+
+class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
+    def __init__(self, store: PasskeyStore, host: str):
+        self.store = store
+        self.host = host
+        self.issuer = f"https://{host}"
+        self.resource = f"{self.issuer}/mcp"
+        self.state = SignedState()
+
+    async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        with self.store.connect() as db:
+            row = db.execute("SELECT info FROM clients WHERE id = ?", (client_id,)).fetchone()
+        return OAuthClientInformationFull.model_validate_json(row["info"]) if row else None
+
+    async def register_client(self, client_info: OAuthClientInformationFull) -> None:
+        for uri in client_info.redirect_uris or []:
+            # MCP allows only these. The approval page navigates to the URI, so a javascript: URI must not pass.
+            allowed = uri.scheme == "https" or (
+                uri.scheme == "http" and uri.host in ("localhost", "127.0.0.1", "[::1]")
+            )
+            if not allowed or not uri.host or uri.username or uri.password or uri.fragment is not None:
+                raise RegistrationError(
+                    "invalid_redirect_uri", "Use https, or http on a loopback host, without credentials or a fragment"
+                )
+        info = client_info.model_dump_json(exclude_none=True)
+        if len(info) > MAX_CLIENT_INFO:
+            raise RegistrationError("invalid_client_metadata", "Client metadata is too large")
+        with self.store.connect() as db:
+            db.execute("INSERT INTO clients (id, info) VALUES (?, ?)", (client_info.client_id, info))
+            db.execute(
+                """DELETE FROM clients WHERE rowid IN (
+                       SELECT rowid FROM clients WHERE id NOT IN (SELECT client_id FROM grants)
+                       ORDER BY rowid DESC LIMIT -1 OFFSET ?)""",
+                (MAX_UNUSED_CLIENTS,),
+            )
+
+    async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+        if params.resource is not None and params.resource.removesuffix("/") != self.resource:
+            raise AuthorizeError("invalid_target", f"This server only authorizes {self.resource}")
+        # The name is whatever the client claims. Drop control and direction characters that could disguise the page.
+        name = "".join(char for char in client.client_name or "" if char.isprintable())[:64]
+        request = self.state.issue(
+            "approval",
+            APPROVAL_LIFETIME,
+            {
+                "client_id": client.client_id,
+                "client_name": name.strip() or "unnamed",
+                "state": params.state,
+                "scope": " ".join(params.scopes or []),
+                "code_challenge": params.code_challenge,
+                "redirect_uri": str(params.redirect_uri),
+                "redirect_uri_explicit": params.redirect_uri_provided_explicitly,
+            },
+        )
+        return f"{self.issuer}/passkey/approve?request={request}"
+
+    def pending(self, request) -> dict:
+        """Return the authorization request that authorize() signed."""
+        approval = self.state.read("approval", request)
+        if not approval:
+            raise Refused
+        return approval
+
+    def describe(self, request) -> dict:
+        """Say who asks and where the browser sends the code, for the approval page."""
+        approval = self.pending(request)
+        return {
+            "request": request,
+            "client": approval["client_name"],
+            "destination": urlsplit(approval["redirect_uri"]).netloc,
+        }
+
+    def approve(self, request) -> str:
+        """Record the owner's approval and return the client's redirect with a single-use code."""
+        approval = self.pending(request)
+        with self.store.connect() as db:
+            try:
+                grant_id = db.execute(
+                    """INSERT INTO grants (client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        approval["client_id"],
+                        self.resource,
+                        approval["scope"],
+                        approval["code_challenge"],
+                        approval["redirect_uri"],
+                        approval["redirect_uri_explicit"],
+                    ),
+                ).lastrowid
+            except sqlite3.IntegrityError as error:
+                # The owner revoked the client after it asked.
+                raise Refused from error
+            code = _issue(db, grant_id, "code", CODE_LIFETIME)
+        return construct_redirect_uri(approval["redirect_uri"], code=code, state=approval["state"])
+
+    def _load(self, kind: str, token: str, client_id: str | None = None) -> dict | None:
+        try:
+            digest = token_digest(token)
+        except Refused:
+            return None
+        with self.store.connect() as db:
+            row = db.execute(
+                """SELECT grants.*, tokens.expires, tokens.used FROM tokens JOIN grants ON grants.id = tokens.grant_id
+                   WHERE digest = ? AND kind = ? AND expires > ? AND client_id = coalesce(?, client_id)""",
+                (digest, kind, int(time.time()), client_id),
+            ).fetchone()
+            if row and row["used"] is not None:
+                # Two holders have this code or refresh token and one may be a thief, so end the access of both.
+                db.execute("DELETE FROM grants WHERE id = ?", (row["id"],))
+                return None
+        if not row:
+            return None
+        return {
+            "client_id": row["client_id"],
+            "scopes": row["scope"].split(),
+            "expires_at": row["expires"],
+            "resource": row["resource"],
+            "code_challenge": row["code_challenge"],
+            "redirect_uri": row["redirect_uri"],
+            "redirect_uri_provided_explicitly": bool(row["redirect_uri_explicit"]),
+        }
+
+    def _exchange(self, token: str, scopes: list[str]) -> OAuthToken:
+        """Use up a code or refresh token and issue the next pair."""
+        digest = token_digest(token)
+        now = int(time.time())
+        with self.store.connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT grant_id FROM tokens WHERE digest = ? AND used IS NULL", (digest,)).fetchone()
+            if row:
+                db.execute("UPDATE tokens SET used = ? WHERE digest = ?", (now, digest))
+                # Earlier access tokens keep their hour. Ending them now would fail the client's requests in flight.
+                access = _issue(db, row["grant_id"], "access", ACCESS_LIFETIME)
+                refresh = _issue(db, row["grant_id"], "refresh", REFRESH_LIFETIME)
+                db.execute("DELETE FROM tokens WHERE expires <= ?", (now,))
+                db.execute("DELETE FROM grants WHERE id NOT IN (SELECT grant_id FROM tokens)")
+        if not row:
+            # TokenError is frozen, so raising it through the connect() context manager would fail.
+            raise TokenError("invalid_grant", "The grant was revoked")
+        return OAuthToken(
+            access_token=access, expires_in=ACCESS_LIFETIME, refresh_token=refresh, scope=" ".join(scopes) or None
+        )
+
+    async def load_authorization_code(
+        self, client: OAuthClientInformationFull, authorization_code: str
+    ) -> AuthorizationCode | None:
+        fields = self._load("code", authorization_code, client.client_id)
+        return AuthorizationCode(code=authorization_code, **fields) if fields else None
+
+    async def exchange_authorization_code(
+        self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
+    ) -> OAuthToken:
+        return self._exchange(authorization_code.code, authorization_code.scopes)
+
+    async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
+        fields = self._load("refresh", refresh_token, client.client_id)
+        return RefreshToken(token=refresh_token, **fields) if fields else None
+
+    async def exchange_refresh_token(
+        self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
+    ) -> OAuthToken:
+        return self._exchange(refresh_token.token, scopes)
+
+    async def load_access_token(self, token: str) -> AccessToken | None:
+        fields = self._load("access", token)
+        return AccessToken(token=token, **fields) if fields else None
+
+    async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+        with self.store.connect() as db:
+            db.execute(
+                "DELETE FROM grants WHERE id = (SELECT grant_id FROM tokens WHERE digest = ?)",
+                (token_digest(token.token),),
+            )

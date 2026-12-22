@@ -1,10 +1,10 @@
 ---
 id: TASK-159.3
 title: OAuth authorization server and public serving for the MCP server
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-15 06:32'
+updated_date: '2026-12-22 10:29'
 labels: []
 dependencies:
   - TASK-159.2
@@ -26,6 +26,18 @@ Implement the SDK OAuth provider with passkey consent, hashed rotating tokens, t
 - [ ] #4 Setup docs cover HTTPS exposure, the connector, and the untrusted-content warning
 - [ ] #5 Maintainer connected a real Claude custom connector end to end
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+Review base: aef5321.
+
+1. Signed browser-held state replaces the shared ceremony table, so requests from strangers cannot evict the owner's ceremony. Pending approvals use the same mechanism.
+2. Extend the auth store (user_version 2) with clients, grants and tokens. Codes, access and refresh tokens are stored as SHA-256 digests. A code or refresh token presented twice ends its grant.
+3. OAuth provider for the SDK, a passkey approval page at /passkey/approve that names the redirect host, and ownmail mcp revoke.
+4. serve --public-url: bearer gate on /mcp, public Host only, and no host paths in tool results. Loopback mode keeps the CLI JSON unchanged.
+5. Tests against the SDK client and Chromium, README setup, then a PR. AC #5 needs the maintainer.
+<!-- SECTION:PLAN:END -->
 
 ## Implementation Notes
 
