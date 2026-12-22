@@ -16,8 +16,9 @@ from ownmail.config import (
     load_config,
     parse_secret_ref,
     validate_config,
+    validate_credential_store,
 )
-from ownmail.credential_file import use_credential_file
+from ownmail.credential_file import STORE_ERRORS, use_credential_file
 from ownmail.download_lock import DownloadInProgress, DownloadLock
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
@@ -694,6 +695,8 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
     except LiveLookupError as error:
         print(f"Error: {error}")
         return False
+    except STORE_ERRORS:
+        raise
     except Exception:
         print("Error: Cleanup authorization failed. Check the connection and retry authorize-cleanup.")
         return False
@@ -732,6 +735,8 @@ def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bo
         except LiveLookupError as error:
             print(f"Error: {error}")
             return False
+        except STORE_ERRORS:
+            raise
         except Exception:
             print("Error: Cleanup authentication failed. Check the connection and stored authorization, then retry.")
             return False
@@ -1430,16 +1435,15 @@ Examples:
         # Load config
         config = load_config(args.config, SCRIPT_DIR)
 
-        # Validate config (skip for setup, which may create it)
-        if args.command != "setup":
-            errors = validate_config(config)
-            if errors:
-                print("❌ Configuration errors:")
-                for error in errors:
-                    print(f"   - {error}")
-                if progress:
-                    progress.fail("config")
-                sys.exit(1)
+        # Setup may still complete the rest of the config
+        errors = validate_credential_store(config) if args.command == "setup" else validate_config(config)
+        if errors:
+            print("❌ Configuration errors:")
+            for error in errors:
+                print(f"   - {error}")
+            if progress:
+                progress.fail("config")
+            sys.exit(1)
 
         if config.get("credential_store") == "file":
             use_credential_file()

@@ -12,7 +12,7 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 
-from ownmail.credential_file import CredentialFileError
+from ownmail.credential_file import STORE_ERRORS
 from ownmail.live import LiveLookupError
 
 CLEANUP_SCOPES = ("https://www.googleapis.com/auth/gmail.modify",)
@@ -122,7 +122,7 @@ def authorize(provider) -> None:
             provider._keychain.save_gmail_cleanup_token(provider.account, creds)
             provider._service = service
             provider._cleanup_credentials = creds
-        except (LiveLookupError, CredentialFileError):
+        except (LiveLookupError, *STORE_ERRORS):
             raise
         except Exception:
             raise _reauthorize(provider, "Cleanup authorization could not be verified or saved") from None
@@ -135,7 +135,7 @@ def authenticate(provider) -> None:
         try:
             creds = provider._keychain.load_gmail_cleanup_token(provider.account)
             _validate_credentials(creds)
-        except CredentialFileError:
+        except STORE_ERRORS:
             raise
         except Exception:
             raise _reauthorize(provider, "A valid saved cleanup authorization is required") from None
@@ -160,7 +160,7 @@ def authenticate(provider) -> None:
                 provider._keychain.save_gmail_cleanup_token(provider.account, creds)
             provider._service = service
             provider._cleanup_credentials = creds
-        except (LiveLookupError, CredentialFileError):
+        except (LiveLookupError, *STORE_ERRORS):
             raise
         except Exception:
             raise LiveLookupError(

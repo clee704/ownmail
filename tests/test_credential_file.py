@@ -1,12 +1,14 @@
 """The encrypted credential file: what it stores, protects and refuses."""
 
 import base64
+import getpass
 import json
 import os
 import stat
 import subprocess
 import sys
 import threading
+import warnings
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, patch
@@ -15,6 +17,7 @@ import keyring
 import pytest
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from google.oauth2.credentials import Credentials
 from keyring.backend import KeyringBackend
 from keyring.backends.fail import Keyring as NoKeyring
@@ -25,6 +28,7 @@ from ownmail.keychain import KeychainStorage
 from ownmail.providers import cleanup_auth
 
 ACCOUNT = "reader@example.org"
+PRODUCTION_SCRYPT = dict(credential_file.SCRYPT)
 DAMAGED = "^[^,]* is damaged"  # Without the hint that the passphrase may be wrong
 
 
@@ -63,20 +67,25 @@ def test_every_kind_of_secret_survives_a_restart(path):
     storage.save_gmail_token(ACCOUNT, token)
     storage.save_gmail_cleanup_token(ACCOUNT, cleanup)
     storage.save_imap_password(ACCOUNT, "app password")
+    stored = path.read_text()
+    for secret in ("access", "refresh", "client_id", "app password", ACCOUNT, "correct horse"):
+        assert secret not in stored
 
     credential_file.use_credential_file()  # Forgets the key, as a new process does
     assert storage.load_client_credentials("gmail") == client
-    assert storage.load_gmail_token(ACCOUNT).refresh_token == "refresh"
-    assert storage.load_gmail_cleanup_token(ACCOUNT).token == "cleanup-access"
+    fields = ("token", "refresh_token", "token_uri", "client_id", "client_secret")
+    for saved, loaded in (
+        (token, storage.load_gmail_token(ACCOUNT)),
+        (cleanup, storage.load_gmail_cleanup_token(ACCOUNT)),
+    ):
+        assert [getattr(loaded, name) for name in fields] == [getattr(saved, name) for name in fields]
+    assert (loaded.expiry, loaded.granted_scopes) == (cleanup.expiry, ["scope"])
     assert storage.load_imap_password(ACCOUNT) == "app password"
     storage.delete_imap_password(ACCOUNT)
     storage.delete_imap_password(ACCOUNT)
     assert storage.load_imap_password(ACCOUNT) is None
     assert storage.load_client_credentials("gmail") == client
 
-    stored = path.read_text()
-    for secret in ("access", "refresh", "client_id", "app password", ACCOUNT, "correct horse"):
-        assert secret not in stored
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
 
@@ -141,13 +150,35 @@ def test_a_directory_in_its_place_is_refused(path):
             use(CredentialFile(path))
 
 
-def test_the_settings_in_the_file_are_authenticated(path):
-    store = CredentialFile(path)
-    store.set_password("s", "u", "secret")
+def test_the_file_has_the_documented_format(path, monkeypatch):
+    """doc-13: AES-256-GCM, scrypt with N=2^15, r=8 and p=3, and authenticated settings."""
+    monkeypatch.setattr(credential_file, "SCRYPT", PRODUCTION_SCRYPT)
+    CredentialFile(path).set_password("s", "u", "secret")
     document = json.loads(path.read_text())
-    nonce, data = (base64.b64decode(document[name]) for name in ("nonce", "data"))
+    salt, nonce, data = (base64.b64decode(document.pop(name)) for name in ("salt", "nonce", "data"))
+    assert document == {"version": 1, "n": 2**15, "r": 8, "p": 3}
+    assert (len(salt), len(nonce)) == (16, 12)
+    key = Scrypt(salt=salt, length=32, n=2**15, r=8, p=3).derive(b"correct horse")
+    settings = json.dumps(document | {"salt": base64.b64encode(salt).decode()}, sort_keys=True).encode()
+    assert json.loads(AESGCM(key).decrypt(nonce, data, settings)) == {"s": {"u": "secret"}}
     with pytest.raises(InvalidTag):
-        AESGCM(store._key(credential_file._header(document))).decrypt(nonce, data, None)
+        AESGCM(key).decrypt(nonce, data, None)
+
+
+def test_a_pipe_in_its_place_does_not_block(path):
+    path.parent.mkdir(parents=True)
+    os.mkfifo(path, 0o600)
+    with pytest.raises(CredentialFileError, match=DAMAGED):
+        CredentialFile(path).get_password("s", "u")
+
+
+def test_a_strict_umask_leaves_the_file_readable(path):
+    before = os.umask(0o477)
+    try:
+        CredentialFile(path).set_password("s", "u", "secret")
+    finally:
+        os.umask(before)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_an_existing_directory_becomes_private(path):
@@ -226,6 +257,28 @@ class TestPassphrase:
         with patch("getpass.getpass", side_effect=["one", "two"]), pytest.raises(CredentialFileError, match="differ"):
             self.read(new=True)
 
+    def test_a_terminal_that_shows_the_passphrase_is_refused(self, monkeypatch):
+        monkeypatch.delenv(credential_file.PASSPHRASE)
+        monkeypatch.setattr(sys, "stdin", MagicMock(isatty=lambda: True))
+
+        def visible(_):
+            warnings.warn("Can not control echo", getpass.GetPassWarning, stacklevel=1)
+            return "seen"
+
+        with patch("getpass.getpass", visible), pytest.raises(CredentialFileError, match="cannot hide"):
+            self.read()
+
+    def test_an_empty_path_does_not_fall_back(self, monkeypatch):
+        monkeypatch.setenv(credential_file.PASSPHRASE_FILE, "")
+        with pytest.raises(CredentialFileError, match=credential_file.PASSPHRASE_FILE):
+            self.read()
+
+    def test_a_closed_input_names_the_choices(self, monkeypatch):
+        monkeypatch.delenv(credential_file.PASSPHRASE)
+        monkeypatch.setattr(sys, "stdin", None)
+        with pytest.raises(CredentialFileError, match="No passphrase"):
+            self.read()
+
     def test_an_empty_passphrase_is_refused(self, monkeypatch):
         monkeypatch.setenv(credential_file.PASSPHRASE, "")
         with pytest.raises(CredentialFileError, match="The passphrase is empty"):
@@ -293,9 +346,10 @@ def test_config_turns_the_file_on(tmp_path, monkeypatch):
     assert keyring.get_keyring().path == tmp_path / "config" / "ownmail" / "credentials"
 
 
-def test_config_refuses_an_unknown_store(tmp_path, monkeypatch, capsys):
-    with pytest.raises(SystemExit):
-        run_cli(tmp_path, monkeypatch, "archive_root: archive\ncredential_store: plain\n", "sources", "list")
+@pytest.mark.parametrize("command", [("sources", "list"), ("setup",)], ids=["sources", "setup"])
+def test_config_refuses_an_unknown_store(tmp_path, monkeypatch, capsys, command):
+    with patch("builtins.input", side_effect=AssertionError("asked before checking")), pytest.raises(SystemExit):
+        run_cli(tmp_path, monkeypatch, "archive_root: archive\ncredential_store: plain\n", *command)
     assert "credential_store must be one of: keychain, file" in capsys.readouterr().out
 
 
@@ -307,6 +361,27 @@ def test_setup_without_a_keychain_names_the_setting(tmp_path, monkeypatch, capsy
         run_cli(tmp_path, monkeypatch, "archive_root: archive\n", "setup")
     assert exit.value.code == 1
     assert "credential_store: file" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("store,hint", [("file", "OWNMAIL_PASSPHRASE_FILE"), ("keychain", "credential_store: file")])
+@pytest.mark.parametrize("command", ["authorize-cleanup", "cleanup", "cleanup --apply"])
+def test_cleanup_commands_say_how_to_make_credentials_available(
+    path, tmp_path, monkeypatch, capsys, store, hint, command
+):
+    CredentialFile(path).set_password("s", "u", "x")
+    monkeypatch.delenv(credential_file.PASSPHRASE)
+    (tmp_path / "archive").mkdir()
+    config = f"""
+archive_root: archive
+credential_store: {store}
+sources:
+  - {{name: work, type: gmail_api, account: {ACCOUNT}, auth: {{secret_ref: "keychain:oauth-token/{ACCOUNT}"}}}}
+"""
+    name, *options = command.split()
+    with pytest.raises(SystemExit) as exit:
+        run_cli(tmp_path, monkeypatch, config, name, "--source", "work", *options)
+    assert exit.value.code == 1
+    assert hint in capsys.readouterr().out
 
 
 def test_cleanup_reports_a_missing_passphrase(path, monkeypatch):

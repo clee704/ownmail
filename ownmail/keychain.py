@@ -5,8 +5,9 @@ from datetime import datetime, timezone
 
 import keyring
 from google.oauth2.credentials import Credentials
+from keyring.backends.fail import Keyring as NoKeyring
 
-from ownmail.credential_file import CredentialFileError
+from ownmail.credential_file import STORE_ERRORS
 
 # Service name for all ownmail credentials
 SERVICE = "ownmail"
@@ -70,7 +71,9 @@ class KeychainStorage:
 
     def check_available(self) -> None:
         """Raise NoKeyringError when this system has no place to store credentials."""
-        keyring.get_password(self.service, "client-credentials/gmail")
+        backend = keyring.get_keyring()
+        if isinstance(backend, NoKeyring):
+            backend.get_password(self.service, "")  # Raises, and explains
 
     # -------------------------------------------------------------------------
     # Client Credentials (per provider)
@@ -206,7 +209,7 @@ class KeychainStorage:
             raise ValueError("Invalid cleanup authorization") from None
         try:
             keyring.set_password(self.service, f"oauth-token-cleanup/{account}", token_json)
-        except CredentialFileError:
+        except STORE_ERRORS:
             raise
         except Exception:
             raise RuntimeError("Could not save cleanup authorization") from None
@@ -220,7 +223,7 @@ class KeychainStorage:
             if not token_json:
                 return None
             return _cleanup_credentials(json.loads(token_json))
-        except CredentialFileError:
+        except STORE_ERRORS:
             raise  # Says what to do, and never contains a secret
         except Exception:
             return None

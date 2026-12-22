@@ -227,6 +227,12 @@ def active_entry_status(config: dict[str, Any], entry: dict) -> str | None:
 CREDENTIAL_STORES = ("keychain", "file")
 
 
+def validate_credential_store(config: dict[str, Any]) -> list[str]:
+    if config.get("credential_store", "keychain") in CREDENTIAL_STORES:
+        return []
+    return [f"credential_store must be one of: {', '.join(CREDENTIAL_STORES)}"]
+
+
 def validate_config(config: dict[str, Any]) -> list[str]:
     """Validate configuration and return list of errors.
 
@@ -243,8 +249,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
     ):
         errors.append("active_cache_dir must be a nonempty directory path")
 
-    if config.get("credential_store", "keychain") not in CREDENTIAL_STORES:
-        errors.append(f"credential_store must be one of: {', '.join(CREDENTIAL_STORES)}")
+    errors += validate_credential_store(config)
 
     # Validate sources
     sources = get_sources(config)

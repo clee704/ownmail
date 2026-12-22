@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import warnings
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -23,7 +24,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 from keyring.backend import KeyringBackend
-from keyring.errors import KeyringError, PasswordDeleteError
+from keyring.errors import KeyringError, NoKeyringError, PasswordDeleteError
 
 from ownmail.download_lock import LockHeld, ProcessLock
 
@@ -35,11 +36,16 @@ SCRYPT = {"n": 2**15, "r": 8, "p": 3}
 # Upper bounds for a file's own parameters, so a damaged one cannot exhaust memory
 MAX_SCRYPT = {"n": 2**17, "r": 8, "p": 16}
 LOCK_SECONDS = 10
-_NO_FOLLOW = getattr(os, "O_NOFOLLOW", 0)
+# Refuse a link, and do not wait for the other end of a pipe
+_OPEN_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
 
 
 class CredentialFileError(KeyringError):
     """The credential file cannot be used. Messages never contain a secret."""
+
+
+# Errors that the user must see, because they say how to make credentials available
+STORE_ERRORS = (CredentialFileError, NoKeyringError)
 
 
 def default_path() -> Path:
@@ -59,18 +65,24 @@ def helper_environment() -> dict[str, str]:
 
 def _read_passphrase(path: Path, new: bool) -> str:
     """Read the passphrase from a file, a variable or a prompt, in that order."""
-    if source := os.environ.get(PASSPHRASE_FILE):
+    if PASSPHRASE_FILE in os.environ:
         try:
-            passphrase = Path(source).read_text(encoding="utf-8").rstrip("\r\n")
+            passphrase = Path(os.environ[PASSPHRASE_FILE]).read_text(encoding="utf-8").rstrip("\r\n")
         except (OSError, UnicodeDecodeError) as e:
             raise CredentialFileError(
                 f"Cannot read the file that {PASSPHRASE_FILE} names: {getattr(e, 'strerror', None) or 'not UTF-8 text'}"
             ) from None
     elif PASSPHRASE in os.environ:
         passphrase = os.environ[PASSPHRASE]
-    elif sys.stdin.isatty() and threading.current_thread() is threading.main_thread():
-        passphrase = getpass.getpass(f"{'New passphrase' if new else 'Passphrase'} for {path}: ")
-        if new and getpass.getpass("Repeat the passphrase: ") != passphrase:
+    elif sys.stdin and sys.stdin.isatty() and threading.current_thread() is threading.main_thread():
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error", getpass.GetPassWarning)  # It would show what the user types
+                passphrase = getpass.getpass(f"{'New passphrase' if new else 'Passphrase'} for {path}: ")
+                repeated = getpass.getpass("Repeat the passphrase: ") if new else passphrase
+        except getpass.GetPassWarning:
+            raise CredentialFileError("This terminal cannot hide the passphrase. Use another way to give it.") from None
+        if repeated != passphrase:
             raise CredentialFileError("The passphrases differ")
     else:
         raise CredentialFileError(
@@ -126,9 +138,9 @@ class CredentialFile(KeyringBackend):
     def _read(self) -> tuple[dict | None, dict]:
         """Return the file's header and secrets. A missing file holds none."""
         try:
-            with open(self.path, "rb", opener=lambda path, flags: os.open(path, flags | _NO_FOLLOW)) as file:
+            with open(self.path, "rb", opener=lambda path, flags: os.open(path, flags | _OPEN_FLAGS)) as file:
                 status = os.fstat(file.fileno())
-                raw = file.read()
+                raw = file.read() if stat.S_ISREG(status.st_mode) else b""
         except FileNotFoundError:
             return None, {}
         except OSError as e:
@@ -165,8 +177,9 @@ class CredentialFile(KeyringBackend):
         data = AESGCM(self._key(header)).encrypt(nonce, json.dumps(secrets).encode(), self._authenticated(header))
         document = header | {"nonce": base64.b64encode(nonce).decode(), "data": base64.b64encode(data).decode()}
         try:
-            descriptor, name = tempfile.mkstemp(dir=self.path.parent, prefix=".credentials-")  # Mode 0600
+            descriptor, name = tempfile.mkstemp(dir=self.path.parent, prefix=".credentials-")
             try:
+                os.chmod(name, 0o600)  # The umask can remove the owner's access
                 with os.fdopen(descriptor, "w") as file:
                     json.dump(document, file)
                     file.flush()

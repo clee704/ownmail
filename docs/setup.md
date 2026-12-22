@@ -146,9 +146,10 @@ not stop someone who controls the ownmail user, because a scheduled job must be
 able to read the passphrase. Keep the passphrase out of the backups that contain
 the credential file.
 
-If you lose the passphrase, or want another one, delete the credential file and run
-`ownmail setup` again. Your mail is not affected. Setup also stores the credentials
-again when you switch between the keychain and the file.
+If you lose the passphrase, or want another one, delete the credential file. That
+removes the credentials of every account, but no mail. Then run `ownmail setup`
+again for each account, and `ownmail authorize-cleanup` for each source that uses
+it. Do the same when you switch between the keychain and the file.
 
 Gmail sign-in with OAuth opens a browser on the machine that runs setup, so use
 [IMAP with an app password](#imap-with-an-app-password) on a server without one.
