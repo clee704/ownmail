@@ -98,7 +98,11 @@ def search_document(get_config, query, limit, offset, sort="relevance") -> tuple
             root, config = get_config()
             with open_search_archive(root, config) as archive:
                 rows = archive.search(query, limit=limit + 1, offset=offset, sort=sort)
-                return 0, search_results_json(rows, archive.active_infos(), limit=limit, offset=offset)
+                cache = archive.active_cache()
+                outdated = archive.db.has_outdated_index() or (cache is not None and cache.db.has_outdated_index())
+                return 0, search_results_json(
+                    rows, archive.active_infos(), limit=limit, offset=offset, index_outdated=outdated
+                )
     except ValueError as error:
         return 1, search_error_json("invalid_query", str(error))
     except (SearchUnavailable, OSError, sqlite3.Error) as error:

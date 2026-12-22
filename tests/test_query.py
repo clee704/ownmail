@@ -727,7 +727,7 @@ class TestNegatedFilters:
         """-"exact phrase" should become a NEGATION token."""
         tokens, error = _tokenize('-"exact phrase"')
         assert error is None
-        assert tokens == [Token(TokenType.NEGATION, "exact phrase")]
+        assert tokens == [Token(TokenType.NEGATION, "exact phrase", quoted=True)]
 
     def test_negated_phrase_unclosed_quote(self):
         """An unclosed negated phrase should report the error."""

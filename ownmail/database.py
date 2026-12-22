@@ -25,13 +25,23 @@ def set_db_labels(conn: sqlite3.Connection, rowid: int, labels: list[str], email
         )
 
 
+def record_index_format(conn: sqlite3.Connection) -> None:
+    """Record that this version wrote all text in the full-text index."""
+    conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('search_index', ?)", (INDEX_FORMAT,))
+
+
 def _create_search_index(conn: sqlite3.Connection) -> None:
-    """Create the full-text index unless it exists, and record the form of its text.
+    """Create the full-text index if it is missing, and record the form of its text.
 
     The table is contentless, because message bodies are too large to store twice.
     """
     if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'emails_fts'").fetchone():
-        return
+        if conn.execute("SELECT 1 FROM emails LIMIT 1").fetchone():
+            return
+    else:
+        # The update also opens a transaction, so the new table never lands
+        # while messages still count as indexed.
+        conn.execute("UPDATE emails SET indexed_hash = NULL")
     conn.execute("""
         CREATE VIRTUAL TABLE IF NOT EXISTS emails_fts USING fts5(
             subject,
@@ -43,11 +53,16 @@ def _create_search_index(conn: sqlite3.Connection) -> None:
             tokenize='porter unicode61'
         )
     """)
-    conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('search_index', ?)", (INDEX_FORMAT,))
+    record_index_format(conn)
 
 
 def reset_search_index(conn: sqlite3.Connection) -> None:
-    """Empty the full-text index. A contentless table cannot delete rows without their original text."""
+    """Empty the full-text index, so that a rebuild indexes every message again.
+
+    A contentless table cannot delete rows without their original text.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     conn.execute("DROP TABLE IF EXISTS emails_fts")
     _create_search_index(conn)
 
@@ -1471,7 +1486,7 @@ class ArchiveDatabase:
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             # Clear indexed metadata in emails table
             conn.execute(
-                "UPDATE emails SET subject = NULL, sender = NULL, recipients = NULL, date_str = NULL, snippet = NULL, indexed_hash = NULL"
+                "UPDATE emails SET subject = NULL, sender = NULL, recipients = NULL, date_str = NULL, snippet = NULL"
             )
             reset_search_index(conn)
             conn.commit()

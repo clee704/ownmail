@@ -192,6 +192,7 @@ def mock_archive_db(**overrides):
     db.get_role_counts.return_value = {}
     db.get_system_labels.return_value = set()
     db.gmail_accounts = frozenset()
+    db.has_outdated_index.return_value = False
     for name, value in overrides.items():
         getattr(db, name).return_value = value
     return db

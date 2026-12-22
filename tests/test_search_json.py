@@ -37,6 +37,7 @@ def test_owned_result_contract_omits_internal_path_and_preserves_null_headers(ca
             }
         ],
         "pagination": {"limit": 50, "offset": 0, "has_more": False, "next_offset": None},
+        "index_outdated": False,
     }
     assert capsys.readouterr() == ("", "")
 

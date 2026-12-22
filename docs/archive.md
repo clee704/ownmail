@@ -514,14 +514,19 @@ form. Stored subjects, senders and previews keep their spelling.
 - Chinese, Japanese, Korean, Thai, Lao, Burmese and Khmer text is matched by
   character sequence, so a word is found inside a sentence. It can also match
   across a word boundary.
-- `*` matches words by their beginning, for example `invitati*`.
+- `*` matches words by their beginning, for example `invitati*`. Directly after
+  punctuation or a character of the scripts above it matches the stem instead, so
+  `team-meetin*` misses "team-meeting" but `team-meet*` finds it.
+- Signs such as ™ and ㎡ are not searchable. Fractions and raised digits are
+  separate numbers.
 
-A new version of ownmail can change this form. `ownmail search`, `serve` and
-`verify` then say that an older version wrote the index. Until it is rebuilt,
-searches with accents, in the scripts above, or with `*` can miss older mail.
-Run `ownmail rebuild` once to index all mail again. Ctrl-C pauses it, and the
-next `ownmail rebuild` continues. Searches find only the mail indexed so far
-while it runs.
+A new version of ownmail can change this form. `ownmail search`, `verify`, the
+web interface and JSON search results then say that an older version wrote the
+index. Until it is rebuilt, searches with accents, in the scripts above, or with
+`*` can miss older mail. Run `ownmail rebuild` once to index all mail again.
+Ctrl-C pauses it, and the next `ownmail rebuild` continues. While it runs,
+searches find only the mail indexed so far, except that a search of nothing but
+exclusions, such as `-invoice`, also lists mail that is still waiting.
 
 ## Integrity verification
 

@@ -1573,7 +1573,7 @@ Examples:
                 display_timezone = web_config.get("timezone")
                 allowed_hosts = args.allowed_host or web_config.get("allowed_hosts")
                 allowed_origins = args.allowed_origin or web_config.get("allowed_origins")
-                _print_outdated_index_notice(archive)
+                _print_outdated_index_notice(serve_archive)
                 run_server(
                     serve_archive,
                     args.host,

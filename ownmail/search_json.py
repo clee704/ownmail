@@ -1,6 +1,6 @@
 """Pure JSON formatting for CLI search's existing rows and Active metadata.
 
-Success has ``results`` and ``pagination``; errors have ``error.code`` and
+Success has ``results``, ``pagination`` and ``index_outdated``; errors have ``error.code`` and
 ``error.message``. Each result retains its stable ID, nullable indexed headers,
 attachment flag, archive ownership and nullable Active freshness. File paths and
 internal cache metadata are omitted. Active presence describes a cached server
@@ -49,7 +49,12 @@ def message_status(message_id: str, info: dict | None) -> dict:
 
 
 def search_results_json(
-    rows: list[tuple], active_infos: dict[str, dict], *, limit: int = DEFAULT_LIMIT, offset: int = 0
+    rows: list[tuple],
+    active_infos: dict[str, dict],
+    *,
+    limit: int = DEFAULT_LIMIT,
+    offset: int = 0,
+    index_outdated: bool = False,
 ) -> str:
     """Serialize a page from EmailArchive.search and its matching active_infos.
 
@@ -76,7 +81,11 @@ def search_results_json(
             }
         )
     return json.dumps(
-        {"results": results, "pagination": pagination(limit, offset, len(rows) > limit)},
+        {
+            "results": results,
+            "pagination": pagination(limit, offset, len(rows) > limit),
+            "index_outdated": index_outdated,
+        },
         ensure_ascii=False,
     )
 

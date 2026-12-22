@@ -127,6 +127,15 @@ def _rebuild_index(
         print("An older version of ownmail wrote the search index, so all mail is indexed again.")
         force = True
 
+    # A full rebuild starts from an empty index. Mail that another process adds
+    # after this point is indexed there, so the search below leaves it out.
+    if force and not pattern:
+        print("Rebuilding FTS index...", end="", flush=True)
+        with closing(sqlite3.connect(db_path)) as conn, conn:
+            reset_search_index(conn)
+            conn.execute("UPDATE emails SET subject = NULL")
+        print(" done")
+
     # Build the pattern for matching
     like_pattern = None
     if pattern:
@@ -159,40 +168,20 @@ def _rebuild_index(
                 ).fetchone()[0]
                 print(f" {len(emails)} of {total_matching} matching '{pattern}' ({time.time() - t0:.1f}s)")
         else:
-            if force:
-                # Force mode: select ALL emails
-                emails = conn.execute(
-                    """SELECT email_id, filename, content_hash, indexed_hash
-                       FROM emails"""
-                ).fetchall()
-                print(f" {len(emails)} emails (force) ({time.time() - t0:.1f}s)")
-            else:
-                emails = conn.execute(
-                    """SELECT email_id, filename, content_hash, indexed_hash
+            emails = conn.execute(
+                """SELECT email_id, filename, content_hash, indexed_hash
                    FROM emails
                    WHERE indexed_hash IS NULL OR content_hash IS NULL OR indexed_hash != content_hash"""
-                ).fetchall()
+            ).fetchall()
             total_emails = conn.execute("SELECT COUNT(*) FROM emails").fetchone()[0]
             already_indexed = total_emails - len(emails)
-            print(f" {len(emails)} emails ({time.time() - t0:.1f}s)")
+            print(f" {len(emails)} emails{' (force)' if force else ''} ({time.time() - t0:.1f}s)")
             if already_indexed > 0:
                 print(f"  (skipping {already_indexed} already-indexed)")
 
     if not emails:
         print("\nAll emails are already indexed. Use --force to rebuild everything.")
         return
-
-    # For full rebuild with force mode, rebuild FTS table from scratch
-    # This is necessary because contentless FTS5 can't delete without original content
-    if force and not pattern and not file_path:
-        print("Rebuilding FTS index...", end="", flush=True)
-        with closing(sqlite3.connect(db_path)) as conn, conn:
-            # Clear indexed_hash so all emails get reindexed. This update opens the
-            # transaction that also holds the reset, so neither lands alone.
-            conn.execute("UPDATE emails SET indexed_hash = NULL, subject = NULL")
-            reset_search_index(conn)
-            conn.commit()
-        print(" done")
 
     print(f"\nIndexing {len(emails)} emails...")
     print("(Press Ctrl-C to pause - progress is saved, run again to resume)\n")
@@ -692,6 +681,10 @@ def _index_email_for_rebuild(
     debug: bool = False,
 ) -> bool:
     """Index email during rebuild (uses batch connection)."""
+    # A message that fails partway must not count as indexed, or later rebuilds skip it.
+    if not conn.in_transaction:
+        conn.execute("BEGIN")
+    conn.execute("SAVEPOINT message")
     try:
         # Read file once for both parsing and hashing
         with open(filepath, "rb") as f:
@@ -787,8 +780,11 @@ def _index_email_for_rebuild(
 
         return True
     except Exception as e:
+        conn.execute("ROLLBACK TO message")
         print(f"\n  Error indexing {filepath.name}: {e}")
         return False
+    finally:
+        conn.execute("RELEASE message")
 
 
 def _verify_single_file(args: tuple) -> tuple:
@@ -1048,7 +1044,9 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     with closing(sqlite3.connect(db_path)) as conn, conn:
         # Missing metadata
-        missing_metadata = conn.execute("SELECT COUNT(*) FROM emails WHERE subject IS NULL").fetchone()[0]
+        missing_metadata = conn.execute(
+            "SELECT COUNT(*) FROM emails WHERE subject IS NULL OR indexed_hash IS NULL"
+        ).fetchone()[0]
 
         if missing_metadata > 0:
             issues_found += 1
@@ -1132,9 +1130,6 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                         removed_count += 1
                 # Rebuild FTS since we can't delete from contentless FTS5
                 reset_search_index(conn)
-                # Clear indexed_hash so 'rebuild' will re-parse .eml files
-                # and restore full body text in FTS
-                conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
                 conn.commit()
                 issues_fixed += 1
                 print(f"    → Removed {removed_count} duplicate DB entries and {removed_files} orphaned files")

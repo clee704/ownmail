@@ -43,9 +43,9 @@ Approved by the maintainer on 2026-12-22 as option 2: index an unstemmed copy of
 Why not complete the prefix in the query: the index holds only stems, so a completion is a guess. With the guess that fixes meetin*, within* returned mail with 'with', justin* 'just' and coin* 'co'.
 
 - A copy is stored only for endings that can leave a stem shorter than a prefix. In natural English text that is about a fifth of the distinct words in a message.
-- Found on the way: the stemmer reads pay* as pai*, so it missed payment, and key* missed keyboard. Such a prefix now also searches paye*, from which the stemmer drops the e. pay* still finds pays, and reply* still finds replies.
-- Checked against FTS5 itself with 134,492 dictionary words and invented inflections of them: 156,523 of 1,234,720 prefix and word pairs missed before. 4,320 miss after it, nearly all for invented words. In 3.6 MB of natural English text, six words still miss a prefix, such as sparing* for sparingly.
-- A phrase that ends in a prefix, such as "book meetin"*, still sees only stems, because copies stand after the text.
+- Found on the way: the stemmer reads pay* as pai*, so it missed payment, and key* missed keyboard. Such a prefix, or one that ends in -ing, now also searches with an added e, which the stemmer drops again. pay* still finds pays, and reply* still finds replies.
+- Checked against FTS5 itself with 134,492 dictionary words and invented inflections of them: 156,523 of 1,234,720 prefix and word pairs missed before. 3,925 miss after it, nearly all for invented words. In 3.6 MB of natural English text, three words still miss a prefix, all compounds or names.
+- A prefix after punctuation, such as team-meetin*, still sees only stems, because it is a phrase and copies stand after the text.
 
-Size and speed are in TASK-165: the English index grew 1.17 times in total, against 1.8 times for the prototype on random text.
+Size and speed are in TASK-165: the English index grew 1.18 times in total, against 1.8 times for the prototype on random text.
 <!-- SECTION:NOTES:END -->

@@ -40,15 +40,22 @@ Approved by the maintainer on 2026-12-22. Implemented together with TASK-165, TA
 
 - Each character of Han, kana, Hangul, Thai, Lao, Burmese and Khmer text becomes a word, and a search value becomes a phrase of them. Lao, Burmese and Khmer have the same problem and need only their ranges.
 - A match can cross a word boundary, because no dictionary splits the text.
-- An index from an older version no longer matches such searches. sync_state now records the form of the index text under the key search_index. search, serve and verify report an older index, and a plain rebuild then indexes all mail again. That row is data in an existing table.
+- The vowel and tone marks of Thai, Lao, Burmese and Khmer count, although FTS5 drops them, so ขา and ข้า stay apart.
+- An index from an older version no longer matches such searches. sync_state now records the form of the index text under the key search_index. search, serve, verify and the web list report an older index, JSON and MCP results carry index_outdated, and a plain rebuild then indexes all mail again. That row is data in an existing table.
+- The one rebuild that existing archives need also got safer. A message that fails partway is retried by the next rebuild instead of counting as indexed, mail added while the rebuild starts is kept, a missing index is refilled, and verify reports messages that wait for indexing.
+
+Reviewed by gpt-6.3-astra and Claude Fable. Not changed, with the reason:
+- A search with 32 nested groups around a prefix exceeds the parser depth of FTS5, which allowed 32 before and now 31. Nobody types that.
+- 東京meetin* (a prefix inside a word that joins two scripts) matches the stem only. Copies stand after the text, and FTS5 offers no second word at one position without a custom tokenizer.
+- Two processes, one of them an older version, creating the same new database at the same moment can record the wrong form.
 
 Measured on synthetic mail, master then this change, one machine under other load. Hits for whole English words are the same, and 17 to 19 of the top 20 results stay when sorted by relevance.
 
 | | 6,000 English messages, 7.3 MB | 2,000 Chinese messages, 2.2 MB |
 |---|---|---|
 | Index size | 3.6 / 4.2 MB | 2.3 / 2.5 MB |
-| Time to index, without parsing | 0.4 / 1.6 s | 0.2 / 0.8 s |
-| Common word | 1.8 / 0.8 ms | 0.2 / 3.2 ms, 6 / 1,994 hits |
-| Prefix | 2.1 / 1.1 ms (config*) | 2.1 / 4.4 ms |
-| Shortest prefix (a*) | 23 / 32 ms | |
+| Time to index, without parsing | 0.2 / 0.8 s | 0.1 / 0.3 s |
+| Common word | 0.7 / 0.6 ms | 0.2 / 1.5 ms, 6 / 1994 hits |
+| Prefix | 0.9 / 0.8 ms (config*) | 1.0 / 1.6 ms |
+| Shortest prefix (a*) | 15.5 / 16.6 ms | |
 <!-- SECTION:NOTES:END -->

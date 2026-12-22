@@ -41,6 +41,7 @@ Approved by the maintainer on 2026-12-22. Implemented together with TASK-165, TA
 
 - NFKC, case folding, removal of accents, and a table for letters without a decomposition (æ ð ø þ đ ħ ı ł œ).
 - Accents stay on Cyrillic letters, where й and ї are letters of their own. Only ё is read as е, its common spelling.
-- NFKC alone would join a sign to the word before it, so Acme™ would become acmetm. Signs and fractions stay separate words.
+- NFKC alone would join a sign to the word before it, so Acme™ would become acmetm. Signs stay unsearchable, as before, and fractions and raised digits are separate numbers.
+- Private use characters, which icon fonts use, are dropped, so an icon no longer hides the word it touches.
 - The table and the stored columns are unchanged; only the text given to FTS5 is folded.
 <!-- SECTION:NOTES:END -->

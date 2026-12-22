@@ -60,7 +60,7 @@ class Token:
     value: str
     field: str = ""  # For FILTER tokens: from, to, subject, etc.
     negated: bool = False  # For negated filters and groups: -from:alice, -(a OR b)
-    quoted: bool = False  # Preserve literal names in quoted from: filters
+    quoted: bool = False  # Read * literally, in quoted from: filters and negated phrases
 
 
 @dataclass
@@ -94,8 +94,8 @@ FTS5_BAREWORD = re.compile(r"[A-Za-z0-9_\u0080-\U0010ffff]+")
 
 FTS5_OPERATORS = frozenset({"AND", "OR", "NOT"})
 
-# A prefix whose y the stemmer changes to i, in a word with another vowel before it
-STEMMED_Y = re.compile(r"[aeiou][a-z0-9]*y(?:s|ed|ing)?\Z")
+# A prefix that the stemmer can change into letters the word does not start with
+RESTEMMED_PREFIX = re.compile(r"[aeiouy][a-z0-9]*(?:y(?:s|ed)?|ing)\Z")
 
 # A complete address is looked up exactly; anything less goes to full-text search
 FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
@@ -199,7 +199,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                         partial += "..."
                     return tokens, f"Unclosed quote after '{partial}'"
                 # Negated phrase - add as NEGATION with the phrase value
-                tokens.append(Token(TokenType.NEGATION, phrase))
+                tokens.append(Token(TokenType.NEGATION, phrase, quoted=True))
                 i = end + 1
                 continue
 
@@ -389,7 +389,7 @@ def _escape_fts5_value(value: str) -> str:
     if not value.endswith("*"):
         return _quote_fts5(text)
     prefix = _quote_fts5(text) + "*"
-    if STEMMED_Y.search(text):
+    if RESTEMMED_PREFIX.search(text[-64:]):  # The stemmer leaves longer words alone
         # The stemmer reads pay* as pai*, which misses payment. It drops a
         # final e, so paye* finds words that start with pay.
         return f"({prefix} OR {_quote_fts5(text + 'e')}*)"
@@ -560,7 +560,8 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
             current.add_term(_quote_fts5(search_text(token.value)), token.value, token.negated)
 
         elif token.type == TokenType.NEGATION:
-            current.add_term(_escape_fts5_value(token.value), token.value, True)
+            escaped = _quote_fts5(search_text(token.value)) if token.quoted else _escape_fts5_value(token.value)
+            current.add_term(escaped, token.value, True)
 
         elif token.type == TokenType.OR:
             groups[-1].append(_Alternative())

@@ -1082,6 +1082,7 @@ def create_app(
             has_prev=page > 1,
             search_time=search_time,
             search_error=search_error,
+            index_outdated=archive.db.has_outdated_index(),
             # The quoting hint only helps with cryptic FTS5 errors. Parse errors
             # already say what's wrong, and the hint reads as a non-sequitur next
             # to one.
