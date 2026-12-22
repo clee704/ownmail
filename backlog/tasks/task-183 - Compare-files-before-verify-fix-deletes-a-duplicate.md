@@ -1,9 +1,10 @@
 ---
 id: TASK-183
 title: Compare files before verify --fix deletes a duplicate
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-22 18:17'
+updated_date: '2026-12-22 18:22'
 labels:
   - bug
 dependencies: []
@@ -23,7 +24,18 @@ Recommendation: delete a file only when its bytes equal those of the file that s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A file whose content differs from the kept file is never deleted, whatever hash the database records
-- [ ] #2 A pair that is not deleted is reported
-- [ ] #3 Real duplicates are still removed
+- [x] #1 A file whose content differs from the kept file is never deleted, whatever hash the database records
+- [x] #2 A pair that is not deleted is reported
+- [x] #3 Real duplicates are still removed
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Approved by the maintainer on 2026-12-22: delete only when the contents match exactly, and report the pair otherwise.
+
+- Files are compared byte by byte before one is deleted. A pair that differs, or a file that cannot be read, is listed and kept, and the duplicate issue then counts as open.
+- Two entries that name one file now lose only the extra entry. Before, the shared file was deleted.
+- The search index is reset only when something was removed.
+- Not covered: the newest entry stays even when it is in ownmail's Trash, which empties itself after 30 days, and the older copy is then deleted.
+<!-- SECTION:NOTES:END -->

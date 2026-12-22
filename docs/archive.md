@@ -516,6 +516,10 @@ ownmail verify --fix
 ownmail sync-check
 ```
 
+`verify --fix` also removes duplicate mail. It deletes a file only when another
+archived file holds exactly the same bytes, and lists files that differ although
+the index records the same hash for them.
+
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.
 

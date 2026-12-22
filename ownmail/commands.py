@@ -1090,6 +1090,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
             HAVING cnt > 1
         """).fetchall()
         dup_count = sum(cnt - 1 for _, cnt in dup_rows)
+        not_duplicates = []
 
         if dup_count > 0:
             issues_found += 1
@@ -1107,40 +1108,57 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 removed_count = 0
                 removed_files = 0
                 for content_hash, _cnt in dup_rows:
-                    # Get all rows for this content_hash, keep the one with highest rowid (newest)
                     rows = conn.execute(
-                        "SELECT rowid, email_id, filename FROM emails WHERE content_hash = ? ORDER BY rowid DESC",
+                        "SELECT rowid, filename FROM emails WHERE content_hash = ? ORDER BY rowid DESC",
                         (content_hash,),
                     ).fetchall()
-                    # Keep the first (newest), delete the rest
-                    for rowid, _email_id, filename in rows[1:]:
+                    # Keep the newest file, and delete another only when it holds the
+                    # same bytes. The recorded hash can be wrong.
+                    kept = {}
+                    for rowid, filename in rows:
+                        eml_path = archive.archive_dir / filename
+                        if not eml_path.exists():
+                            continue  # Reported with the missing files
+                        try:
+                            content = eml_path.read_bytes()
+                        except OSError as e:
+                            not_duplicates.append(f"{filename} (cannot be read: {e.strerror})")
+                            continue
+                        if content not in kept:
+                            if kept:
+                                not_duplicates.append(f"{filename} (differs from {next(iter(kept.values()))})")
+                            kept[content] = filename
+                            continue
                         # Delete labels
                         conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
                         # Delete recipients
                         conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
                         # Delete the email row
                         conn.execute("DELETE FROM emails WHERE rowid = ?", (rowid,))
-                        # Delete the orphaned .eml file
-                        eml_path = archive.archive_dir / filename
-                        if eml_path.exists():
+                        # Two rows can name one file, which must stay
+                        if not eml_path.samefile(archive.archive_dir / kept[content]):
                             eml_path.unlink()
                             removed_files += 1
                         removed_count += 1
-                # Rebuild FTS since we can't delete from contentless FTS5
-                conn.execute("DROP TABLE IF EXISTS emails_fts")
-                conn.execute("""
-                    CREATE VIRTUAL TABLE emails_fts USING fts5(
-                        subject, sender, recipients, body, attachments,
-                        content='', tokenize='porter unicode61'
-                    )
-                """)
-                # Clear indexed_hash so 'rebuild' will re-parse .eml files
-                # and restore full body text in FTS
-                conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
-                conn.commit()
-                issues_fixed += 1
-                print(f"    → Removed {removed_count} duplicate DB entries and {removed_files} orphaned files")
-                print("    → Run 'ownmail rebuild' to restore search index")
+                if removed_count:
+                    # Rebuild FTS since we can't delete from contentless FTS5
+                    conn.execute("DROP TABLE IF EXISTS emails_fts")
+                    conn.execute("""
+                        CREATE VIRTUAL TABLE emails_fts USING fts5(
+                            subject, sender, recipients, body, attachments,
+                            content='', tokenize='porter unicode61'
+                        )
+                    """)
+                    # Clear indexed_hash so 'rebuild' will re-parse .eml files
+                    # and restore full body text in FTS
+                    conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
+                    conn.commit()
+                    print(f"    → Removed {removed_count} duplicate DB entries and {removed_files} orphaned files")
+                    print("    → Run 'ownmail rebuild' to restore search index")
+                if not_duplicates:
+                    _print_file_list(not_duplicates, "? Same recorded hash but not a copy, kept", verbose)
+                else:
+                    issues_fixed += 1
         else:
             print("  ✓ No duplicate emails")
 
@@ -1190,8 +1208,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                     suggestions.append("  • 'ownmail rebuild' to index orphaned files")
                 if corrupted_count > 0:
                     suggestions.append("  • Delete corrupted files, then 'ownmail backup' to re-download")
-                if dup_count > 0:
-                    suggestions.append("  • 'ownmail verify --fix' to remove duplicate emails")
+                if not_duplicates:
+                    suggestions.append("  • Compare the kept files that share a recorded hash")
                 if polluted:
                     suggestions.append("  • 'ownmail reconcile' to review and bin trash/spam-labelled emails")
                 for s in suggestions:

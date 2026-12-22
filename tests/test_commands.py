@@ -1927,6 +1927,66 @@ class TestCmdVerifyDedup:
         assert not path1.exists()
         assert path2.exists()
 
+    @pytest.fixture
+    def same_hash(self, temp_dir):
+        """Archive files, oldest first, for which the database records one hash."""
+
+        def build(**files):
+            archive = EmailArchive(temp_dir, {})
+            for name, content in files.items():
+                (temp_dir / f"{name}.eml").write_bytes(content)
+                archive.db.mark_downloaded(_eid(name), name, f"{name}.eml", content_hash="recorded")
+            return archive
+
+        return build
+
+    @staticmethod
+    def _state(archive):
+        with sqlite3.connect(archive.db.db_path) as conn:
+            rows = {row[0] for row in conn.execute("SELECT filename FROM emails")}
+        return rows, {path.name for path in archive.archive_dir.glob("*.eml")}
+
+    def test_verify_fix_keeps_different_files_with_one_recorded_hash(self, same_hash, capsys):
+        archive = same_hash(old=b"Subject: old\n\nOnly copy", new=b"Subject: new\n\nOther mail")
+        archive.db.index_email(_eid("new"), "new", "", "", "", "other", "")
+        cmd_verify(archive, fix=True)
+        output = capsys.readouterr().out
+        assert self._state(archive) == ({"old.eml", "new.eml"}, {"old.eml", "new.eml"})
+        assert "old.eml (differs from new.eml)" in output
+        assert "Compare the kept files" in output
+        assert "Removed" not in output
+        assert "Fixed:" not in output
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM emails_fts").fetchone()[0] == 1
+
+    def test_verify_fix_removes_copies_beside_a_different_file(self, same_hash, capsys):
+        archive = same_hash(first=b"Subject: a\n\n", second=b"Subject: a\n\n", newest=b"Subject: b\n\n")
+        cmd_verify(archive, fix=True)
+        output = capsys.readouterr().out
+        assert self._state(archive) == ({"second.eml", "newest.eml"}, {"second.eml", "newest.eml"})
+        assert "Removed 1 duplicate DB entries and 1 orphaned files" in output
+        assert "second.eml (differs from newest.eml)" in output
+
+    def test_verify_fix_keeps_a_file_that_two_entries_name(self, same_hash):
+        archive = same_hash(only=b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("again"), "again", "only.eml", content_hash="recorded")
+        cmd_verify(archive, fix=True)
+        assert self._state(archive) == ({"only.eml"}, {"only.eml"})
+
+    def test_verify_fix_keeps_a_file_it_cannot_read(self, same_hash, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        read_bytes = Path.read_bytes
+
+        def fail_for_old(path):
+            if path.name == "old.eml":
+                raise PermissionError(13, "Permission denied")
+            return read_bytes(path)
+
+        with patch.object(Path, "read_bytes", fail_for_old):
+            cmd_verify(archive, fix=True)
+        assert self._state(archive)[1] == {"old.eml", "new.eml"}
+        assert "old.eml (cannot be read: Permission denied)" in capsys.readouterr().out
+
     def test_verify_no_duplicates_reports_clean(self, temp_dir, capsys):
         """Test verify reports clean when no duplicates exist."""
         import hashlib
