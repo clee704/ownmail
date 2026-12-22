@@ -81,6 +81,15 @@ DEFAULT_ENCODING_CHAIN = [
 ]
 
 
+def replace_surrogates(text: str) -> str:
+    """Replace unpaired surrogates, which neither UTF-8 nor SQLite can store.
+
+    Charsets such as UTF-7 and unicode_escape can produce them. A pair becomes
+    the character it stands for.
+    """
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+
+
 def _detect_charset(raw_bytes: bytes, declared_charset: str = None) -> str:
     """Detect the best charset to decode raw bytes.
 
@@ -285,7 +294,7 @@ def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str
                     return payload.decode("cp1252")
                 except UnicodeDecodeError:
                     pass
-            return decoded
+            return replace_surrogates(decoded)
     except (UnicodeDecodeError, LookupError):
         pass
     return None
@@ -373,7 +382,7 @@ class EmailParser:
         if not value:
             return ""
         # Replace CR/LF with space, collapse multiple spaces
-        result = value.replace("\r", " ").replace("\n", " ")
+        result = replace_surrogates(value).replace("\r", " ").replace("\n", " ")
         result = WHITESPACE_RE.sub(" ", result)
         return result.strip()
 
@@ -536,7 +545,8 @@ class EmailParser:
                 try:
                     raw_decoded = EmailParser._extract_raw_header(raw_content, header_name, fallback_charset)
                     if raw_decoded:
-                        return EmailParser._sanitize_header(raw_decoded)
+                        decoded = EmailParser._decode_header_value(raw_decoded, fallback_charset)
+                        return EmailParser._sanitize_header(decoded)
                 except Exception:
                     pass
             return ""
@@ -969,6 +979,11 @@ def _raw_content_disposition(part) -> bytes:
 
 
 def extract_attachment_filename(part) -> str:
+    """Return the part's decoded attachment filename, or "attachment" if it has none."""
+    return replace_surrogates(_decode_attachment_filename(part))
+
+
+def _decode_attachment_filename(part) -> str:
     """Extract attachment filename with proper charset handling.
 
     Python's email library can corrupt non-ASCII filenames that aren't

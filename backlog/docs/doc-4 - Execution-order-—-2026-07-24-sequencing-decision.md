@@ -282,6 +282,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23t | TASK-175 | low | Found by TASK-172: a message whose text holds an unpaired surrogate makes the message page fail |
 | 23u | TASK-176 | low | Found by TASK-172: jsdom 31 orders malformed table text as browsers do and is faster, but needs newer Node.js releases |
 | 23v | TASK-177 | low | Found by TASK-173: curly quotes and dashes in Windows-1252 bodies become control characters when the body declares Latin-1 or nothing |
+| 23w | TASK-178 | low | Found by TASK-175: an attachment name that Python's header parser rejects makes the message page fail |
+| 23x | TASK-179 | low | Found by TASK-175: a raw 8-bit byte in Message-ID or Date stops the import of that message |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

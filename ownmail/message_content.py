@@ -8,7 +8,7 @@ from email.policy import default as email_policy
 from html.parser import HTMLParser
 from urllib.parse import quote
 
-from ownmail.parser import _decode_body, extract_attachment_filename, is_attachment
+from ownmail.parser import _decode_body, extract_attachment_filename, is_attachment, replace_surrogates
 
 # Shown in place of a blocked <img> so it keeps its authored size instead of
 # collapsing to its alt text
@@ -230,7 +230,7 @@ def decode_header(value) -> str:
                 result.append(decoded)
             else:
                 result.append(data)
-        return "".join(result)
+        return replace_surrogates("".join(result))
     except Exception:
         # If standard decoding fails (malformed base64, etc.), try manual approach
         # Some emails have split multi-byte chars across encoded-words
@@ -259,7 +259,7 @@ def decode_header(value) -> str:
                 combined += "=" * padding
                 try:
                     decoded_bytes = base64.b64decode(combined)
-                    return decoded_bytes.decode(charset_used, errors="replace")
+                    return replace_surrogates(decoded_bytes.decode(charset_used, errors="replace"))
                 except Exception:
                     pass
 
