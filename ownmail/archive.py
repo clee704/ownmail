@@ -677,18 +677,23 @@ class EmailArchive:
         """Derive a provider_id for an externally-sourced .eml file.
 
         Uses the Message-ID header when present, falling back to a content
-        hash. The 'local:' prefix keeps these ids from ever colliding with
-        gmail/imap provider ids.
+        hash when it is missing or holds raw 8-bit bytes. The 'local:' prefix
+        keeps these ids from ever colliding with gmail/imap provider ids.
         """
-        message_id = (email_msg.get("Message-ID") or "").strip()
-        if message_id:
-            return f"local:{message_id}"
+        message_id = email_msg.get("Message-ID") or ""
+        # Raw bytes make this a Header, whose text shows every such byte as
+        # U+FFFD, so two different messages could look like duplicates.
+        if isinstance(message_id, str) and message_id.strip():
+            return f"local:{message_id.strip()}"
         return f"local:sha256:{hashlib.sha256(raw_data).hexdigest()}"
 
     @staticmethod
     def _derive_account_from_from_header(email_msg) -> str:
         """Default account for an imported email: the address in its own From header."""
-        _, addr = parseaddr(email_msg.get("From", ""))
+        sender = email_msg.get("From", "")
+        # A sender with raw 8-bit bytes is a Header, which some supported
+        # Python versions cannot parse and the others return no address for.
+        _, addr = parseaddr(sender) if isinstance(sender, str) else ("", "")
         return addr.lower() if addr else "unknown"
 
     @staticmethod
@@ -768,8 +773,8 @@ class EmailArchive:
 
         Copies (or moves) the file into the standard archive layout, derives
         a provider_id as local:{Message-ID} (falling back to
-        local:sha256:{content_hash} when Message-ID is missing), and
-        registers + indexes it in the database.
+        local:sha256:{content_hash} when Message-ID is missing or holds raw
+        8-bit bytes), and registers + indexes it in the database.
 
         Args:
             filepath: Path to the source .eml file
@@ -1030,7 +1035,7 @@ class EmailArchive:
         Returns:
             A UTC datetime, or None if the date couldn't be parsed.
         """
-        date_str = email_msg.get("Date", "")
+        date_str = str(email_msg.get("Date", ""))  # a Header when it holds raw 8-bit bytes
         if not date_str:
             date_str = EmailParser._extract_date_from_received(email_msg)
         date_str = EmailParser._normalize_date(date_str)
