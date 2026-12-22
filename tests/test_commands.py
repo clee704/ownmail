@@ -4,6 +4,7 @@ import hashlib
 import re
 import shlex
 import sqlite3
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -2029,16 +2030,62 @@ class TestCmdVerifyDedup:
     @pytest.mark.parametrize("changed", ["old", "new"])
     def test_verify_fix_keeps_a_file_that_changes_meanwhile(self, same_hash, temp_dir, capsys, changed):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
-        samefile = Path.samefile
+        rename = Path.rename
 
-        def change_first(path, other):
-            (temp_dir / f"{changed}.eml").write_bytes(b"Subject: replaced\n\n")
-            return samefile(path, other)
+        def change_first(path, target):
+            if path.parent == temp_dir:
+                (temp_dir / f"{changed}.eml").write_bytes(b"Subject: replaced\n\n")
+            return rename(path, target)
 
-        with patch.object(Path, "samefile", change_first):
+        with patch.object(Path, "rename", change_first):
             cmd_verify(archive, fix=True)
-        assert self._state(archive) == (["new"], ["new", "old"])
-        assert "old.eml (changed during this check)" in capsys.readouterr().out
+        assert self._state(archive) == (["new", "old"], ["new", "old"])
+        output = capsys.readouterr().out
+        assert "old.eml (changed during this check)" in output
+        assert "Removed" not in output
+
+    @pytest.mark.parametrize("step", ["rename", "unlink"])
+    def test_verify_fix_finishes_after_a_kill(self, temp_dir, step):
+        archive = EmailArchive(temp_dir, {})
+        content = b"Subject: a\n\n"
+        (temp_dir / "emails").mkdir()
+        for name in ("old", "new"):
+            (temp_dir / "emails" / f"{name}.eml").write_bytes(content)
+            content_hash = hashlib.sha256(content).hexdigest()
+            archive.db.mark_downloaded(_eid(name), name, f"emails/{name}.eml", content_hash=content_hash)
+        script = f"""
+import os, sys
+from pathlib import Path
+from ownmail.archive import EmailArchive
+from ownmail.commands import cmd_verify
+original = Path.{step}
+def kill_after(path, *args):
+    original(path, *args)
+    os._exit(9)
+Path.{step} = kill_after
+cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
+"""
+        source = Path(commands.__file__).parent.parent
+        killed = subprocess.run([sys.executable, "-c", script, str(temp_dir)], cwd=source, capture_output=True)
+        assert killed.returncode == 9, killed.stderr
+        assert (temp_dir / "emails" / "new.eml").read_bytes() == content
+        cmd_verify(archive, fix=True)
+        assert [path.name for path in temp_dir.rglob("*.eml")] == ["new.eml"]
+        assert self._state(archive)[0] == ["emails/new"]
+
+    def test_verify_fix_respects_another_entry_in_another_case(self, same_hash):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("alone"), "alone", "OLD.eml", content_hash="another hash")
+        with sqlite3.connect(archive.db.db_path) as conn:
+            commands._remove_duplicates(conn, archive.archive_dir)
+        assert self._state(archive)[1] == ["new", "old"]
+
+    def test_verify_fix_removes_a_hard_linked_copy(self, same_hash, temp_dir):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        (temp_dir / "old.eml").unlink()
+        (temp_dir / "old.eml").hardlink_to(temp_dir / "new.eml")
+        cmd_verify(archive, fix=True)
+        assert self._state(archive) == (["new"], ["new"])
 
     def test_verify_fix_keeps_what_it_cannot_read(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
@@ -2069,8 +2116,8 @@ class TestCmdVerifyDedup:
         with patch.object(Path, "unlink", fail_for_second):
             cmd_verify(archive, fix=True)
         output = capsys.readouterr().out
-        assert self._state(archive) == (["third"], ["second", "third"])
-        assert "Removed 2 duplicate DB entries and 1 files" in output
+        assert self._state(archive) == (["second", "third"], ["second", "third"])
+        assert "Removed 1 duplicate DB entries and 1 files" in output
         assert "second.eml (Permission denied)" in output
         assert "Verify complete" in output
 

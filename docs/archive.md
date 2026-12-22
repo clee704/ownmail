@@ -527,6 +527,8 @@ Plain `ownmail verify` changes nothing. With `--fix`:
   that only the deleted copy had are lost. Files that differ, although the index
   records the same hash for them, are kept and listed, as are links and files that
   cannot be read. Run `ownmail rebuild` afterwards to restore the search index.
+  If the command is killed, a file can stay in a folder named `duplicate-…`; run
+  `ownmail verify --fix` again to finish.
 
 Everything else is only reported: files whose content changed, files that are not
 in the index, and mail that carries a trash or spam label.
