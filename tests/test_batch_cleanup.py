@@ -198,7 +198,7 @@ def test_encoding_audit_closes_connection_when_query_fails(archive, tracker, tmp
     config = tmp_path / "config.yaml"
     config.write_text(f"archive_root: {archive.archive_dir}\n")
     monkeypatch.setattr(sys, "argv", ["audit_encoding.py", "--config", str(config)])
-    monkeypatch.setattr(audit_encoding, "EmailArchive", lambda root: archive)
+    monkeypatch.setattr(audit_encoding, "EmailArchive", lambda root, config: archive)
     tracker.fail_sql = "SELECT"
     with pytest.raises(sqlite3.OperationalError, match="synthetic statement failure"):
         audit_encoding.main()

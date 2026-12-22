@@ -149,10 +149,11 @@ def main():
         archive_root = Path(config.get("archive_root", "."))
     else:
         print(f"Config not found at {config_path}, using current directory")
+        config = {}
         archive_root = Path(".")
 
     # Open archive
-    archive = EmailArchive(archive_root)
+    archive = EmailArchive(archive_root, config)
 
     # Get all emails from database
     with closing(sqlite3.connect(archive.db.db_path)) as conn:

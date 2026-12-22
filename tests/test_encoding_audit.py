@@ -41,3 +41,19 @@ def test_audit_scans_current_schema(tmp_path, monkeypatch, capsys, raw, status, 
     assert stopped.value.code == status
     assert "Emails checked: 1\n" in output
     assert expected in output
+
+
+def test_audit_reads_the_configured_database(tmp_path, monkeypatch, capsys):
+    db_dir = tmp_path / "database"
+    archive = EmailArchive(tmp_path / "archive", {"db_dir": str(db_dir)})
+    (archive.archive_dir / "message.eml").write_bytes(CLEAN)
+    archive.db.mark_downloaded("synthetic-id", "synthetic", "message.eml")
+    config = tmp_path / "config.yaml"
+    config.write_text(f"archive_root: {archive.archive_dir}\ndb_dir: {db_dir}\n")
+    monkeypatch.setattr(sys, "argv", ["audit_encoding.py", "--config", str(config)])
+
+    with pytest.raises(SystemExit):
+        audit_encoding.main()
+
+    assert "Emails checked: 1\n" in capsys.readouterr().out
+    assert not (archive.archive_dir / "ownmail.db").exists()
