@@ -1298,7 +1298,11 @@ class TestMainEdgeCases:
         # setup should not fail on duplicate names — it needs to run
         # to let the user fix the config
         with patch.object(sys, "argv", ["ownmail", "setup"]):
-            with patch("ownmail.cli.cmd_setup") as mock_setup, patch("ownmail.cli.cmd_setup_web") as mock_web:
+            with (
+                patch("ownmail.cli.KeychainStorage"),  # A test machine can have no keychain
+                patch("ownmail.cli.cmd_setup") as mock_setup,
+                patch("ownmail.cli.cmd_setup_web") as mock_web,
+            ):
                 main()
                 mock_setup.assert_called_once()
                 mock_web.assert_called_once_with()
