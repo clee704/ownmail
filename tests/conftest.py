@@ -3,6 +3,7 @@
 import os
 import select
 import shutil
+import signal
 import subprocess
 import tempfile
 from pathlib import Path
@@ -75,6 +76,46 @@ const playwright = require(process.env.PLAYWRIGHT_NODE_MODULE || 'playwright');
 """
 
 
+def start_browser_server(node, log):
+    """Start the browser server; it prints its endpoint once the browser is ready."""
+    return subprocess.Popen(
+        [node, "-e", BROWSER_SERVER],
+        cwd=Path(__file__).parents[1] / "ownmail" / "sanitizer",
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=log,
+        text=True,
+    )
+
+
+def stop_browser_server(server, grace_seconds=(10, 5, 5)):
+    """Stop the browser server and its browser, even when either one hangs.
+
+    The browser runs in its own process group, so killing only the server can
+    leave it behind. Closing stdin asks for a normal close. Playwright handles
+    the first SIGTERM as another such request and the next one by killing the
+    browser. The groups are killed here only if the server never reacts.
+    """
+    server.stdin.close()
+    for seconds in grace_seconds:
+        try:
+            server.wait(timeout=seconds)
+            return
+        except subprocess.TimeoutExpired:
+            server.terminate()
+    if os.name == "posix":
+        processes = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,pgid="], capture_output=True, text=True, check=True)
+        for line in processes.stdout.splitlines():
+            pid, parent, group = map(int, line.split())
+            if parent == server.pid and pid == group:
+                try:
+                    os.killpg(group, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    server.kill()
+    server.wait()
+
+
 @pytest.fixture(scope="session")
 def browser_server():
     """Start the shared browser server, or skip unless OWNMAIL_REQUIRE_BROWSER_TESTS=1."""
@@ -85,20 +126,12 @@ def browser_server():
             pytest.fail("Node.js is required for browser tests")
         pytest.skip("Node.js is unavailable")
     with tempfile.TemporaryFile("w+") as log:
-        server = subprocess.Popen(
-            [node, "-e", BROWSER_SERVER],
-            cwd=Path(__file__).parents[1] / "ownmail" / "sanitizer",
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=log,
-            text=True,
-        )
+        server = start_browser_server(node, log)
         try:
             ready, _, _ = select.select([server.stdout], [], [], 30)
             endpoint = server.stdout.readline().strip() if ready else ""
             if not endpoint:
-                server.kill()
-                server.wait()
+                stop_browser_server(server)
                 log.seek(0)
                 if required:
                     pytest.fail(f"Could not start the browser:\n{log.read()}")
@@ -107,13 +140,7 @@ def browser_server():
                 env.setenv("OWNMAIL_BROWSER_WS_ENDPOINT", endpoint)
                 yield node, server, log
         finally:
-            if server.poll() is None:
-                server.stdin.close()
-                try:
-                    server.wait(timeout=10)
-                except subprocess.TimeoutExpired:
-                    server.kill()
-                    server.wait()
+            stop_browser_server(server)
 
 
 @pytest.fixture
