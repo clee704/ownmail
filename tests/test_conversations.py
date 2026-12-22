@@ -205,6 +205,21 @@ def test_paging_neither_repeats_nor_skips_conversations(tmp_path, sort, query, s
     assert total == 9
 
 
+@pytest.mark.parametrize("sort", ["date_desc", "date_asc"])
+def test_equal_dates_order_by_message_id_without_an_active_cache(tmp_path, sort):
+    folder = tmp_path / "archive" / "sources" / "mail"
+    folder.mkdir(parents=True)
+    for number in range(12):
+        (folder / f"{number}.eml").write_bytes(mail(f"t{number}", "ana", "Topic", "01 Jan 2024").raw)
+    archive = EmailArchive(tmp_path / "archive", {})
+    archive.scan_archive("reader@example.test")
+    assert archive.active_cache() is None
+    page, total = search_conversations(archive, "", archive.active_infos(), limit=50, offset=0, sort=sort)
+    listed = [conversation.messages[0].email_id for conversation in page]
+    assert total == 12
+    assert listed == sorted(listed, reverse=sort == "date_desc")
+
+
 @pytest.mark.parametrize("fixture", ["archived", "mixed"])
 def test_expanded_messages_agree_with_the_thread_the_json_reader_returns(request, fixture):
     archive = request.getfixturevalue(fixture)
