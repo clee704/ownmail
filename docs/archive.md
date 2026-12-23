@@ -456,6 +456,12 @@ ownmail scan
 Run `ownmail <command> --help` for source selection and dry-run options.
 After an interrupted import, run the same command again. It uses the files that
 are already saved and leaves no extra copies.
+
+A file whose Message-ID and account are already in the archive is skipped as a
+duplicate when its From, To, Cc, Date, Subject and body are the same. Headers
+added by a server or an export tool are ignored. If any of these differ, both
+messages are kept.
+
 Downloads preserve completed saves. Press Ctrl-C to stop, then run
 `ownmail download` again to retry unfinished work. An interrupted Active refresh
 retains prior copies and remains incomplete.

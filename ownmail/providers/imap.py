@@ -13,11 +13,13 @@ import json
 import re
 import ssl
 import time
+from dataclasses import dataclass
 from email.parser import BytesHeaderParser
 
 from ownmail import capture, roles
 from ownmail.providers import live_imap
 from ownmail.providers.base import ConnectionLost, EmailProvider
+from ownmail.same_message import SENDER_HEADERS, sender_headers
 
 # Default IMAP settings
 DEFAULT_PORT = 993  # IMAPS
@@ -166,6 +168,18 @@ def discover_role_folders(conn, wanted: frozenset[str]) -> list[str]:
         return []
 
 
+@dataclass
+class _ServerCopy:
+    """What a scan knows about one copy of a message with a Message-ID."""
+
+    folder: str
+    uid: int
+    message_id: str
+    headers: tuple[tuple[str, str], ...]
+    size: int | None
+    body_size: int | None = None
+
+
 class ImapProvider(EmailProvider):
     """IMAP email provider.
 
@@ -215,6 +229,7 @@ class ImapProvider(EmailProvider):
         self._source_name = source_name
         self._conn: Connection | None = None
         self._folder_roles: dict[str, str] = {}
+        self._watermarks: dict[str, dict] = {}
         self._label_folders: list[str] = []
         self._scan_used_all_mail = False
         self._excluded_ids: frozenset[str] = frozenset()
@@ -363,7 +378,11 @@ class ImapProvider(EmailProvider):
         return role not in self._excluded_roles()
 
     def _get_folder_uids(self, folder: str) -> list[int]:
-        """Get all UIDs in a folder.
+        """Get all UIDs in a folder, and record the watermark they imply.
+
+        The watermark comes from this listing because mail that arrives after
+        it was never listed: a later one would step over that mail for good. A
+        folder that cannot be listed gets none, so the next run lists it all.
 
         Args:
             folder: IMAP folder name
@@ -371,15 +390,18 @@ class ImapProvider(EmailProvider):
         Returns:
             List of message UIDs
         """
-        status, _ = self._conn.select(f'"{folder}"', readonly=True)
+        status, select_data = self._conn.select(f'"{folder}"', readonly=True)
+        if status != "OK":
+            return []
+        uidvalidity = self._get_uidvalidity(select_data)
+
+        status, data = self._conn.uid("search", None, "ALL")
         if status != "OK":
             return []
 
-        status, data = self._conn.uid("search", None, "ALL")
-        if status != "OK" or not data[0]:
-            return []
-
-        return [int(uid) for uid in data[0].split()]
+        uids = [int(uid) for uid in data[0].split()] if data[0] else []
+        self._watermarks[folder] = {"max_uid": max(uids, default=0), "uidvalidity": uidvalidity}
+        return uids
 
     def _enumerate_excluded(self, all_mail: str) -> frozenset[str]:
         """Composite ids in All Mail that a transient excluded role holds now.
@@ -437,33 +459,31 @@ class ImapProvider(EmailProvider):
             raise RuntimeError(f"Cannot determine which messages are still in {all_mail}")
         return ids & {f"{all_mail}:{int(uid)}" for uid in data[0].split()}
 
-    def _get_message_ids_for_uids(self, folder: str, uids: list[int]) -> dict[int, str]:
-        """Fetch Message-ID headers for a batch of UIDs.
+    def _get_copies(self, folder: str, uids: list[int]) -> dict[int, _ServerCopy]:
+        """Fetch what identifies each message of a batch of UIDs.
 
         Args:
             folder: Current selected folder
             uids: List of UIDs to fetch
 
         Returns:
-            Dict mapping UID -> Message-ID header value
+            Dict mapping UID -> copy, without the messages that have no Message-ID
         """
-        if not uids:
-            return {}
-
         result = {}
+        fields = " ".join(("MESSAGE-ID", *SENDER_HEADERS)).upper()
         # Fetch in batches to avoid command-line length limits
         for i in range(0, len(uids), FETCH_BATCH_SIZE):
             batch = uids[i : i + FETCH_BATCH_SIZE]
             uid_set = ",".join(str(u) for u in batch)
 
-            status, data = self._conn.uid("fetch", uid_set, "(BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])")
+            status, data = self._conn.uid("fetch", uid_set, f"(RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])")
             if status != "OK":
                 continue
 
-            for item in data:
+            for index, item in enumerate(data):
                 if not isinstance(item, tuple):
                     continue
-                # First element: b'SEQ (UID NNNN BODY[HEADER.FIELDS (MESSAGE-ID)] {xx}'.
+                # First element: b'SEQ (UID NNNN RFC822.SIZE nnn BODY[HEADER.FIELDS (...)] {xx}'.
                 # Match the UID, not the leading sequence number — callers look
                 # these up by UID, and on servers where the two differ (any
                 # mailbox with deletions) a seq-keyed map silently misses every
@@ -473,9 +493,89 @@ class ImapProvider(EmailProvider):
                     continue
                 msg_id = self._extract_message_id(item[1])
                 if msg_id:
-                    result[int(uid_match.group(1))] = msg_id
+                    # A server may send the size after the headers instead
+                    rest = data[index + 1] if index + 1 < len(data) else None
+                    size_match = re.search(rb"RFC822\.SIZE (\d+)", item[0]) or (
+                        re.search(rb"RFC822\.SIZE (\d+)", rest) if isinstance(rest, bytes) else None
+                    )
+                    uid = int(uid_match.group(1))
+                    result[uid] = _ServerCopy(
+                        folder,
+                        uid,
+                        msg_id,
+                        sender_headers(BytesHeaderParser().parsebytes(item[1])),
+                        int(size_match.group(1)) if size_match else None,
+                    )
 
         return result
+
+    def _body_size(self, copy: _ServerCopy) -> int | None:
+        """The size of a message without its headers, or None if unknown."""
+        if copy.body_size is None and copy.size is not None:
+            status, _ = self._conn.select(f'"{copy.folder}"', readonly=True)
+            if status != "OK":
+                return None
+            status, data = self._conn.uid("fetch", str(copy.uid), "(BODY.PEEK[HEADER])")
+            if status != "OK":
+                return None
+            for item in data:
+                if isinstance(item, tuple):
+                    copy.body_size = copy.size - len(item[1])
+                    break
+        return copy.body_size
+
+    def _is_same_message(self, copy: _ServerCopy, other: _ServerCopy) -> bool:
+        """Whether two copies with equal sender headers also have equal contents.
+
+        A server adds headers on delivery, so the Sent copy and the received
+        copy of one message differ in size but not in the size of the body.
+        An unknown size counts as different: a visible duplicate is better
+        than a message that is never downloaded.
+        """
+        if copy.size is not None and copy.size == other.size:
+            return True
+        size = self._body_size(copy)
+        return size is not None and size == self._body_size(other)
+
+    def _add_candidate(
+        self, seen: dict[tuple, list[dict]], ids: list[str], folder: str, uid: int, copy, downloadable: bool
+    ) -> None:
+        """Elect one download per message, and record the folders of its copies.
+
+        A copy in a folder we don't download from contributes its label and
+        nothing else. A message without a Message-ID has nothing to dedup on,
+        so it stands alone. This can select another folder.
+        """
+        composite_id = f"{folder}:{uid}"
+        entry = None
+        if copy:
+            entries = seen.setdefault((copy.message_id, copy.headers), [])
+            entry = next((e for e in entries if self._is_same_message(copy, e["copy"])), None)
+            if entry is None:
+                entry = {"copy": copy, "primary": None, "folders": [], "ids": []}
+                entries.append(entry)
+            entry["folders"].append(folder)
+            entry["ids"].append(composite_id)
+            if entry["primary"] is not None:
+                return
+        if downloadable:
+            if entry:
+                entry["primary"] = composite_id
+            ids.append(composite_id)
+
+    def _store_folder_lookup(self, seen: dict[tuple, list[dict]]) -> int:
+        """Keep the folders of each message for its labels, and count duplicates."""
+        # Every composite id gets an entry, not just the elected primary. Only
+        # primaries are ever downloaded, so the rest are inert here — but
+        # `relabel` matches archived rows by the provider_id they were captured
+        # under, which is whichever folder won the election on that earlier run.
+        self._folder_lookup = {}  # composite_id -> all folders holding it
+        duplicates = 0
+        for entry in (entry for entries in seen.values() for entry in entries):
+            duplicates += len(entry["folders"]) - 1
+            for composite_id in entry["ids"]:
+                self._folder_lookup[composite_id] = entry["folders"]
+        return duplicates
 
     def _extract_message_id(self, header_bytes: bytes) -> str | None:
         """Extract Message-ID value from header bytes."""
@@ -516,6 +616,7 @@ class ImapProvider(EmailProvider):
 
         all_mail = self._get_all_mail_folder(folders) if self._is_gmail() else None
         self._scan_used_all_mail = bool(all_mail)
+        self._watermarks = {}
         if all_mail:
             return self._scan_gmail(folders, all_mail, since, until)
         else:
@@ -586,9 +687,8 @@ class ImapProvider(EmailProvider):
                 if not uids:
                     continue
 
-            msg_id_map = self._get_message_ids_for_uids(folder, uids)
-            for _uid, msg_id in msg_id_map.items():
-                message_id_to_folders.setdefault(msg_id, []).append(folder)
+            for copy in self._get_copies(folder, uids).values():
+                message_id_to_folders.setdefault(copy.message_id, []).append(folder)
             total_label_msgs += len(uids)
             time.sleep(FOLDER_BATCH_DELAY)
 
@@ -614,8 +714,7 @@ class ImapProvider(EmailProvider):
         # download only from a folder it may be downloaded from — a copy
         # sitting solely in an excluded folder contributes its label and
         # nothing else.
-        # message_id -> {"primary": "folder:uid" | None, "folders": [...]}
-        seen: dict[str, dict] = {}
+        seen: dict[tuple, list[dict]] = {}
         all_ids = []
         downloadable = set(folders)
         # Nothing to diff on this path: a message leaving an excluded folder
@@ -636,49 +735,14 @@ class ImapProvider(EmailProvider):
                 if not uids:
                     continue
 
-            # Fetch Message-IDs for dedup
-            msg_id_map = self._get_message_ids_for_uids(folder, uids)
-
+            copies = self._get_copies(folder, uids)
             for uid in uids:
-                msg_id = msg_id_map.get(uid)
-                composite_id = f"{folder}:{uid}"
-
-                if msg_id and msg_id in seen:
-                    # Duplicate — add this folder as an additional label, and
-                    # let it stand in as the download source if the copies so
-                    # far were all in folders we don't download from.
-                    info = seen[msg_id]
-                    info["folders"].append(folder)
-                    info["ids"].append(composite_id)
-                    if info["primary"] is None and folder in downloadable:
-                        info["primary"] = composite_id
-                        all_ids.append(composite_id)
-                elif msg_id:
-                    # New message
-                    seen[msg_id] = {
-                        "primary": composite_id if folder in downloadable else None,
-                        "folders": [folder],
-                        "ids": [composite_id],
-                    }
-                    if folder in downloadable:
-                        all_ids.append(composite_id)
-                elif folder in downloadable:
-                    # No Message-ID to dedup on, so it stands alone.
-                    all_ids.append(composite_id)
+                self._add_candidate(seen, all_ids, folder, uid, copies.get(uid), folder in downloadable)
 
             time.sleep(FOLDER_BATCH_DELAY)
 
         self._message_id_to_folders = {}
-        # Every composite id gets an entry, not just the elected primary. Only
-        # primaries are ever downloaded, so the rest are inert here — but
-        # `relabel` matches archived rows by the provider_id they were captured
-        # under, which is whichever folder won the election on that earlier run.
-        self._folder_lookup = {}  # composite_id -> all folders holding it
-        for info in seen.values():
-            for composite_id in info["ids"]:
-                self._folder_lookup[composite_id] = info["folders"]
-
-        total_dupes = sum(len(info["folders"]) - 1 for info in seen.values() if len(info["folders"]) > 1)
+        total_dupes = self._store_folder_lookup(seen)
         print(f"  Found {len(all_ids)} unique messages ({total_dupes} duplicates across folders)")
         return all_ids
 
@@ -805,7 +869,7 @@ class ImapProvider(EmailProvider):
         all_mail_rebuilt = False
 
         # For dedup across folders (standard path only)
-        seen: dict[str, dict] = {}
+        seen: dict[tuple, list[dict]] = {}
         # For Gmail label mapping
         message_id_to_folders: dict[str, list[str]] = {}
 
@@ -850,38 +914,16 @@ class ImapProvider(EmailProvider):
                             new_ids.append(composite_id)
                 elif all_mail:
                     # Gmail: other folders just contribute labels
-                    msg_id_map = self._get_message_ids_for_uids(folder, all_uids)
-                    for _uid, msg_id in msg_id_map.items():
-                        message_id_to_folders.setdefault(msg_id, []).append(folder)
+                    for copy in self._get_copies(folder, all_uids).values():
+                        message_id_to_folders.setdefault(copy.message_id, []).append(folder)
                 else:
-                    # Standard IMAP: dedup by Message-ID
-                    msg_id_map = self._get_message_ids_for_uids(folder, all_uids)
-
+                    copies = self._get_copies(folder, all_uids)
                     for uid in all_uids:
-                        msg_id = msg_id_map.get(uid)
-                        composite_id = f"{folder}:{uid}"
+                        self._add_candidate(seen, new_ids, folder, uid, copies.get(uid), folder in downloadable)
 
-                        if msg_id and msg_id in seen:
-                            info = seen[msg_id]
-                            info["folders"].append(folder)
-                            if info["primary"] is None and folder in downloadable:
-                                info["primary"] = composite_id
-                                new_ids.append(composite_id)
-                        elif msg_id:
-                            seen[msg_id] = {
-                                "primary": composite_id if folder in downloadable else None,
-                                "folders": [folder],
-                            }
-                            if folder in downloadable:
-                                new_ids.append(composite_id)
-                        elif folder in downloadable:
-                            new_ids.append(composite_id)
-
-            # Update state for this folder
-            current_uids = self._get_folder_uids(folder)
-            max_uid = max(current_uids) if current_uids else old_max_uid
+            # From the UIDs listed above, for the reason in _get_folder_uids
             new_state[folder] = {
-                "max_uid": max_uid,
+                "max_uid": max(all_uids, default=old_max_uid),
                 "uidvalidity": uidvalidity,
             }
 
@@ -902,12 +944,7 @@ class ImapProvider(EmailProvider):
             self._message_id_to_folders = message_id_to_folders
             self._folder_lookup = {}
         else:
-            self._folder_lookup = {}
-            for info in seen.values():
-                if info["primary"]:
-                    self._folder_lookup[info["primary"]] = info["folders"]
-
-            total_dupes = sum(len(info["folders"]) - 1 for info in seen.values() if len(info["folders"]) > 1)
+            total_dupes = self._store_folder_lookup(seen)
             if total_dupes > 0:
                 print(f"  ({total_dupes} duplicates across folders)")
 
@@ -1121,31 +1158,15 @@ class ImapProvider(EmailProvider):
         sources, so a folder that only contributes labels is also scanned
         incrementally rather than in full on every run.
 
-        The excluded membership it stores is the one the scan read, not a
-        fresh one: see ``_scan_gmail`` for why re-reading it here would lose
-        anything filed while the run was downloading.
+        Both the watermarks and the excluded membership are the ones the scan
+        read, not fresh ones: see ``_get_folder_uids`` and ``_scan_gmail`` for
+        why re-reading them here would lose mail that arrived or was filed
+        while the run was downloading.
 
         Returns:
             Capture state as a JSON string
         """
-        self._list_folders()
-        state = {}
-
-        for folder in self._label_folders:
-            status, _ = self._conn.select(f'"{folder}"', readonly=True)
-            if status != "OK":
-                continue
-
-            uidvalidity = self._get_uidvalidity(None)
-            uids = self._get_folder_uids(folder)
-            max_uid = max(uids) if uids else 0
-
-            state[folder] = {
-                "max_uid": max_uid,
-                "uidvalidity": uidvalidity,
-            }
-
-        return self._dump_state(state, self._filter_fingerprint())
+        return self._dump_state(self._watermarks, self._filter_fingerprint())
 
     def close(self) -> None:
         """Close the IMAP connection."""

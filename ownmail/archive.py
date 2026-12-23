@@ -24,7 +24,7 @@ from email.utils import parsedate_to_datetime as _parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
-from ownmail import roles, sidecar
+from ownmail import roles, same_message, sidecar
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
 from ownmail.database import ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
@@ -842,6 +842,31 @@ class EmailArchive:
             is not None
         )
 
+    def _untracked_provider_id(
+        self, conn: sqlite3.Connection, provider_id: str, account: str, raw_data: bytes
+    ) -> str | None:
+        """The ID to import a message under, or None if the archive has a copy.
+
+        A different message can reuse a Message-ID. It is then identified by
+        its contents as well, so that it is kept too.
+        """
+        row = conn.execute(
+            "SELECT filename, content_hash FROM emails WHERE provider_id = ? AND account = ?",
+            (provider_id, account),
+        ).fetchone()
+        if row is None:
+            return provider_id
+        if row[1] == hashlib.sha256(raw_data).hexdigest():
+            return None
+        fingerprint = same_message.fingerprint(raw_data)
+        try:
+            if same_message.fingerprint(read_file(self.archive_dir / row[0])) == fingerprint:
+                return None
+        except (OSError, ValueError):
+            pass  # Nothing shows that the messages are the same
+        provider_id = f"{provider_id}:sha256:{fingerprint}"
+        return None if self._is_already_tracked(conn, provider_id, account) else provider_id
+
     def _register_and_index(
         self,
         filepath: Path,
@@ -910,7 +935,9 @@ class EmailArchive:
         Copies (or moves) the file into the standard archive layout, without
         replacing a file there, derives a provider_id as local:{Message-ID}
         (falling back to local:sha256:{content_hash} when Message-ID is missing
-        or holds raw 8-bit bytes), and registers + indexes it in the database.
+        or holds raw 8-bit bytes, and adding the contents to the ID when another
+        message already uses that Message-ID), and registers + indexes it in the
+        database.
 
         Args:
             filepath: Path to the source .eml file
@@ -938,12 +965,13 @@ class EmailArchive:
             conn = sqlite3.connect(self.db.db_path)
 
         try:
-            tracked = self._is_already_tracked(conn, provider_id, account)
-            if not tracked and not conn.in_transaction:
+            untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
+            if untracked_id and not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")  # No other command can register the same message or file from here
-                tracked = self._is_already_tracked(conn, provider_id, account)
-            if tracked:
+                untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
+            if not untracked_id:
                 return "duplicate"
+            provider_id = untracked_id
 
             emails_dir = self.get_emails_dir("local")
             emails_dir.mkdir(parents=True, exist_ok=True)
@@ -1020,10 +1048,16 @@ class EmailArchive:
             conn = sqlite3.connect(self.db.db_path)
 
         try:
-            if not conn.in_transaction and not self._is_already_tracked(conn, provider_id, account):
+            untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
+            if not conn.in_transaction and untracked_id:
                 conn.execute("BEGIN IMMEDIATE")  # Wait for a command that is still saving the file
+                untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
             if self._has_entry(filepath, conn):
                 return "duplicate"
+            if not provenance:
+                if not untracked_id:
+                    return "duplicate"
+                provider_id = untracked_id
             return self._register_and_index(filepath, raw_data, provider_id, account, conn, fallback_date=fallback_date)
         except Exception as e:
             print(f"\n  Error registering {filepath}: {e}")

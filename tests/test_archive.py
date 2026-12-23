@@ -2487,3 +2487,69 @@ class TestImportAndScanErrors:
         matches = archive.db.search('label:"Receipts, 2026"', include_unknown=True)
         assert len(matches) == 1
         assert sorted(archive.db.get_labels_for_email(matches[0][0])) == sorted(labels)
+
+
+class TestReusedMessageId:
+    """A Message-ID alone does not make two files the same message."""
+
+    HEADERS = (
+        b"Message-ID: <same@example.com>\nFrom: a@example.com\nTo: b@example.com\n"
+        b"Date: Mon, 1 Jan 2024 10:00:00 +0000\nSubject: Hello there\n"
+    )
+    ORIGINAL = HEADERS + b"\nBody\n"
+
+    @staticmethod
+    def _count(archive):
+        with sqlite3.connect(archive.db.db_path) as conn:
+            return conn.execute("SELECT count(*), count(indexed_hash) FROM emails").fetchone()
+
+    @pytest.mark.parametrize(
+        "copy",
+        [
+            b"Received: by mx.example.com\nX-Gmail-Labels: Work\n" + ORIGINAL,
+            ORIGINAL.replace(b"\n", b"\r\n") + b"\r\n",
+            ORIGINAL.replace(b"Hello there", b"Hello\n there"),
+        ],
+        ids=["added headers", "line endings", "folded header"],
+    )
+    def test_copies_from_different_exports_stay_one_message(self, temp_dir, copy):
+        archive = EmailArchive(temp_dir / "archive")
+        for name, raw in (("1.eml", self.ORIGINAL), ("2.eml", copy)):
+            (temp_dir / name).write_bytes(raw)
+
+        assert archive.import_email(temp_dir / "1.eml") == "imported"
+        assert archive.import_email(temp_dir / "2.eml") == "duplicate"
+
+    @pytest.mark.parametrize(
+        "other",
+        [
+            ORIGINAL.replace(b"Body", b"Text"),
+            ORIGINAL.replace(b"Hello there", b"Hello again"),
+            ORIGINAL.replace(b"b@example.com", b"c@example.com"),
+            # Text that a parser takes as the body although no blank line precedes it
+            HEADERS + b"no header\n\nBody\n",
+            ORIGINAL.replace(b"Body", b"\xe9"),
+        ],
+        ids=["body", "subject", "recipient", "malformed headers", "raw byte"],
+    )
+    def test_different_messages_are_both_kept(self, temp_dir, other):
+        archive = EmailArchive(temp_dir / "archive")
+        for name, raw in (("1.eml", self.ORIGINAL), ("2.eml", other), ("3.eml", b"Received: x\n" + other)):
+            (temp_dir / name).write_bytes(raw)
+
+        results = [archive.import_email(temp_dir / name) for name in ("1.eml", "2.eml", "3.eml", "2.eml", "1.eml")]
+        assert results == ["imported", "imported", "duplicate", "duplicate", "duplicate"]
+        assert self._count(archive) == (2, 2)
+
+    def test_scan_registers_both_messages_of_a_lost_index(self, temp_dir):
+        folder = temp_dir / "sources" / "local" / "2024" / "01"
+        folder.mkdir(parents=True)
+        (folder / "1.eml").write_bytes(self.ORIGINAL)
+        (folder / "2.eml").write_bytes(self.ORIGINAL.replace(b"Body", b"Text"))
+        (folder / "3.eml").write_bytes(b"Received: x\n" + self.ORIGINAL)
+        archive = EmailArchive(temp_dir)
+
+        result = archive.scan_archive()
+        assert (result["imported_count"], result["duplicate_count"]) == (2, 1)
+        assert archive.scan_archive()["imported_count"] == 0
+        assert self._count(archive) == (2, 2)

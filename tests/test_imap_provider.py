@@ -2,6 +2,7 @@
 
 import imaplib
 import json
+import re
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -603,7 +604,10 @@ class TestImapProviderDedup:
                 return (
                     "OK",
                     [
-                        (b"1 (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}", b"Message-ID: <same@example.com>\r\n\r\n"),
+                        (
+                            b"1 (UID 1 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
+                            b"Message-ID: <same@example.com>\r\n\r\n",
+                        ),
                         b")",
                     ],
                 )
@@ -646,7 +650,7 @@ class TestImapProviderDedup:
                         "OK",
                         [
                             (
-                                b"1 (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
+                                b"1 (UID 1 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
                                 b"Message-ID: <first@example.com>\r\n\r\n",
                             ),
                             b")",
@@ -657,7 +661,7 @@ class TestImapProviderDedup:
                         "OK",
                         [
                             (
-                                b"1 (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {36}",
+                                b"1 (UID 1 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {36}",
                                 b"Message-ID: <second@example.com>\r\n\r\n",
                             ),
                             b")",
@@ -694,7 +698,10 @@ class TestImapProviderDedup:
                 return (
                     "OK",
                     [
-                        (b"1 (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}", b"Message-ID: <same@example.com>\r\n\r\n"),
+                        (
+                            b"1 (UID 1 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
+                            b"Message-ID: <same@example.com>\r\n\r\n",
+                        ),
                         b")",
                     ],
                 )
@@ -871,17 +878,17 @@ class TestImapProviderIncrementalSync:
                     "OK",
                     [
                         (
-                            b"101 (UID 101 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
+                            b"101 (UID 101 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
                             b"Message-ID: <msg101@test.com>\r\n\r\n",
                         ),
                         b")",
                         (
-                            b"102 (UID 102 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
+                            b"102 (UID 102 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
                             b"Message-ID: <msg102@test.com>\r\n\r\n",
                         ),
                         b")",
                         (
-                            b"103 (UID 103 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
+                            b"103 (UID 103 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {35}",
                             b"Message-ID: <msg103@test.com>\r\n\r\n",
                         ),
                         b")",
@@ -978,10 +985,10 @@ class TestImapProviderSyncState:
         provider._conn.response.return_value = ("OK", [b"12345"])
         provider._conn.uid.return_value = ("OK", [b"1 2 3 50"])
 
+        provider.get_all_message_ids()
         state = _watermarks(provider.get_current_sync_state())
 
-        assert "Work" in state
-        assert state["Work"]["max_uid"] == 50
+        assert state == {"Work": {"max_uid": 50, "uidvalidity": "12345"}}
 
 
 class TestImapScanGmail:
@@ -1064,9 +1071,15 @@ class TestImapScanGmail:
                 return (
                     "OK",
                     [
-                        (b"10 (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID: <msg1@test.com>\r\n\r\n"),
+                        (
+                            b"10 (UID 10 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}",
+                            b"Message-ID: <msg1@test.com>\r\n\r\n",
+                        ),
                         b")",
-                        (b"20 (UID 20 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID: <msg2@test.com>\r\n\r\n"),
+                        (
+                            b"20 (UID 20 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}",
+                            b"Message-ID: <msg2@test.com>\r\n\r\n",
+                        ),
                         b")",
                     ],
                 )
@@ -1119,9 +1132,15 @@ class TestImapScanGmail:
                 return (
                     "OK",
                     [
-                        (b"1 (UID 1 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID: <msg1@test.com>\r\n\r\n"),
+                        (
+                            b"1 (UID 1 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}",
+                            b"Message-ID: <msg1@test.com>\r\n\r\n",
+                        ),
                         b")",
-                        (b"2 (UID 2 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID: <msg2@test.com>\r\n\r\n"),
+                        (
+                            b"2 (UID 2 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}",
+                            b"Message-ID: <msg2@test.com>\r\n\r\n",
+                        ),
                         b")",
                     ],
                 )
@@ -1479,7 +1498,10 @@ class TestImapGetNewMessageIds:
                 return (
                     "OK",
                     [
-                        (b"11 (UID 11 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID: <new@test.com>\r\n\r\n"),
+                        (
+                            b"11 (UID 11 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}",
+                            b"Message-ID: <new@test.com>\r\n\r\n",
+                        ),
                         b")",
                     ],
                 )
@@ -1720,7 +1742,7 @@ class TestImapLabelResolution:
 
 
 class TestImapMessageIdExtraction:
-    """Tests for _extract_message_id and _get_message_ids_for_uids."""
+    """Tests for _extract_message_id and _get_copies."""
 
     def test_extracts_message_id(self):
         """A Message-ID header should be returned stripped."""
@@ -1745,7 +1767,7 @@ class TestImapMessageIdExtraction:
         conn = MagicMock()
         provider = _imap_provider(conn)
 
-        assert provider._get_message_ids_for_uids("INBOX", []) == {}
+        assert provider._get_copies("INBOX", []) == {}
         conn.uid.assert_not_called()
 
     def test_maps_uids_to_message_ids(self):
@@ -1754,16 +1776,22 @@ class TestImapMessageIdExtraction:
         conn.uid.return_value = (
             "OK",
             [
-                (b"1 (UID 10 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID: <a@example.com>\r\n"),
-                (b"2 (UID 11 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}", b"Message-ID: <b@example.com>\r\n"),
+                (
+                    b"1 (UID 10 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}",
+                    b"Message-ID: <a@example.com>\r\n",
+                ),
+                (
+                    b"2 (UID 11 RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {30}",
+                    b"Message-ID: <b@example.com>\r\n",
+                ),
             ],
         )
         provider = _imap_provider(conn)
 
-        result = provider._get_message_ids_for_uids("INBOX", [10, 11])
+        result = provider._get_copies("INBOX", [10, 11])
 
         # Keyed by UID, not by the leading sequence number
-        assert result == {10: "<a@example.com>", 11: "<b@example.com>"}
+        assert {uid: copy.message_id for uid, copy in result.items()} == {10: "<a@example.com>", 11: "<b@example.com>"}
 
     def test_failed_fetch_batch_is_skipped(self):
         """A non-OK FETCH should contribute nothing rather than raise."""
@@ -1771,7 +1799,7 @@ class TestImapMessageIdExtraction:
         conn.uid.return_value = ("NO", [None])
         provider = _imap_provider(conn)
 
-        assert provider._get_message_ids_for_uids("INBOX", [10]) == {}
+        assert provider._get_copies("INBOX", [10]) == {}
 
 
 class TestImapUidValidity:
@@ -2030,7 +2058,7 @@ def _wire_folders(conn, folder_msgs):
             for uid, msg_id in msgs.items():
                 data.append(
                     (
-                        f"1 (UID {uid} BODY[HEADER.FIELDS (MESSAGE-ID)] {{30}}".encode(),
+                        f"1 (UID {uid} RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)] {{30}}".encode(),
                         f"Message-ID: {msg_id}\r\n\r\n".encode(),
                     )
                 )
@@ -2122,7 +2150,10 @@ class TestImapLabelSources:
             payload = []
             for u, msg_id in held.items():
                 payload.append(
-                    (f"1 (UID {u} BODY[HEADER.FIELDS (MESSAGE-ID)]".encode(), f"Message-ID: {msg_id}\r\n\r\n".encode())
+                    (
+                        f"1 (UID {u} RFC822.SIZE 100 BODY[HEADER.FIELDS (MESSAGE-ID)]".encode(),
+                        f"Message-ID: {msg_id}\r\n\r\n".encode(),
+                    )
                 )
                 payload.append(b")")
             return ("OK", payload)
@@ -2478,3 +2509,104 @@ class TestImapFilterFingerprint:
         named = _imap_provider(conn, host="imap.fastmail.com", exclude_folders=["Newsletters"])
 
         assert plain._filter_fingerprint() != named._filter_fingerprint()
+
+
+class _MailboxServer:
+    """A connection to folders of whole messages, which tests can change mid-run."""
+
+    def __init__(self, folders):
+        self.folders = folders
+        self.after_search = lambda: None
+        self.refused = set()
+        self.selected = None
+
+    def list(self):
+        return "OK", [f'(\\HasNoChildren) "/" "{name}"'.encode() for name in self.folders]
+
+    def select(self, name, readonly):
+        assert readonly
+        self.selected = name.strip('"')
+        return ("NO", [b""]) if self.selected in self.refused else ("OK", [b"1"])
+
+    def response(self, code):
+        return code, [b"7"]
+
+    def uid(self, command, *args):
+        mail = self.folders[self.selected]
+        if command == "search":
+            start = 0 if args[1] == "ALL" else int(re.fullmatch(r"UID (\d+):\*", args[1])[1])
+            # "N:*" always matches the last message, even below N
+            uids = [uid for uid in mail if uid >= start or uid == max(mail)]
+            self.after_search()
+            return "OK", [" ".join(map(str, uids)).encode()]
+        data = []
+        for uid in map(int, args[0].split(",")):
+            head = mail[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
+            data += [(b"1 (UID %d BODY[HEADER] {%d}" % (uid, len(head)), head), b" RFC822.SIZE %d)" % len(mail[uid])]
+        return "OK", data
+
+
+def _mail(body=b"Body", subject=b"Hello", added=b""):
+    return (
+        added + b"Message-ID: <same@example.com>\r\nFrom: a@example.com\r\n"
+        b"Date: Mon, 1 Jan 2024 10:00:00 +0000\r\nSubject: " + subject + b"\r\n\r\n" + body
+    )
+
+
+_EMPTY_WATERMARKS = json.dumps({name: {"max_uid": 0, "uidvalidity": "7"} for name in ("Sent", "Work")})
+
+
+class TestImapSkippedMail:
+    """A scan returns every message once, and never records one it did not return."""
+
+    def _run(self, provider, state):
+        """List like a download run, returning the state that it stores."""
+        ids, new_state = provider.get_new_message_ids(state)
+        return ids, new_state or provider.get_current_sync_state()
+
+    @pytest.mark.parametrize("state", [None, _EMPTY_WATERMARKS], ids=["full", "incremental"])
+    def test_mail_that_arrives_during_a_scan_is_listed_by_the_next(self, state):
+        server = _MailboxServer({"Work": {1: _mail()}})
+        provider = _imap_provider(server)
+        server.after_search = lambda: server.folders["Work"].setdefault(2, _mail(subject=b"Arrived later"))
+
+        ids, state = self._run(provider, state)
+        assert ids == ["Work:1"]
+        ids, state = self._run(provider, state)
+        assert ids == ["Work:2"]
+        ids, state = self._run(provider, state)
+        assert ids == []
+        assert _watermarks(state)["Work"] == {"max_uid": 2, "uidvalidity": "7"}
+
+    def test_a_folder_that_a_full_scan_could_not_open_is_listed_by_the_next(self):
+        server = _MailboxServer({"Sent": {1: _mail()}, "Work": {1: _mail(subject=b"Other")}})
+        provider = _imap_provider(server)
+        server.refused = {"Work"}
+
+        ids, state = self._run(provider, None)
+        assert ids == ["Sent:1"]
+        server.refused = set()
+        assert self._run(provider, state)[0] == ["Work:1"]
+
+    @pytest.mark.parametrize("state", [None, _EMPTY_WATERMARKS], ids=["full", "incremental"])
+    @pytest.mark.parametrize(
+        "other, expected",
+        [
+            (_mail(), ["Sent:1"]),
+            (_mail(added=b"Received: by mx.example.com\r\n"), ["Sent:1"]),
+            (_mail(subject=b"Jello"), ["Sent:1", "Work:1"]),
+            (_mail(body=b"Another body"), ["Sent:1", "Work:1"]),
+        ],
+        ids=["same copy", "delivered copy", "other subject", "other body"],
+    )
+    def test_only_copies_of_one_message_are_merged(self, state, other, expected):
+        provider = _imap_provider(_MailboxServer({"Sent": {1: _mail()}, "Work": {1: other}}))
+
+        assert self._run(provider, state)[0] == expected
+        labels = ["Sent", "Work"] if len(expected) == 1 else ["Sent"]
+        assert provider._get_labels_for_downloaded("Sent:1", b"", "Sent") == labels
+
+    def test_different_messages_in_one_folder_are_both_listed(self):
+        provider = _imap_provider(_MailboxServer({"Work": {1: _mail(), 2: _mail(subject=b"Other")}}))
+
+        assert provider.get_all_message_ids() == ["Work:1", "Work:2"]
