@@ -13,12 +13,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 
 from ownmail.cli import cmd_setup
+from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
 from ownmail.providers.imap import ImapProvider
 
 PASSWORD = "synthetic-app-password"
 
 
-def _certificate(name, issuer=None):
+def _certificate(name, issuer=None, days_left=1):
     """Create a certificate and key, signed by the issuer or by itself."""
     key = ec.generate_private_key(ec.SECP256R1())
     subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
@@ -41,8 +42,8 @@ def _certificate(name, issuer=None):
         .issuer_name(issuer_cert.subject if issuer_cert else subject)
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=1))
+        .not_valid_before(now - datetime.timedelta(days=2))
+        .not_valid_after(now + datetime.timedelta(days=days_left))
         .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
         .add_extension(x509.BasicConstraints(ca=issuer is None, path_length=None), critical=True)
         .add_extension(
@@ -154,15 +155,22 @@ def test_logs_in_to_a_server_with_a_trusted_certificate(server_for, authority, p
     assert any(PASSWORD.encode() in line for line in server.received)
 
 
-@pytest.mark.parametrize("problem", ["self-signed", "other name"])
-def test_sends_no_password_to_an_unverified_server(server_for, authority, provider_for, problem):
-    certificate = _certificate("localhost") if problem == "self-signed" else _certificate("mail.test", authority)
-    server = server_for(certificate)
+@pytest.mark.parametrize("problem", ["self-signed", "other name", "expired"])
+def test_sends_no_password_to_an_unverified_server(server_for, authority, provider_for, tmp_path, problem):
+    certificates = {
+        "self-signed": _certificate("localhost"),
+        "other name": _certificate("mail.test", authority),
+        "expired": _certificate("localhost", authority, days_left=-1),
+    }
+    server = server_for(certificates[problem])
     with pytest.raises(ConnectionError, match="certificate of localhost could not be verified") as error:
         provider_for(server).authenticate()
     server.stop()
     assert server.received == []
     assert PASSWORD not in str(error.value)
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="authenticating")
+    assert progress.failure_reason == FAILURE_REASONS["certificate"]
 
 
 def test_setup_saves_no_password_for_an_unverified_server(server_for, monkeypatch, tmp_path, capsys):
