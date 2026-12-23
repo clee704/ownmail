@@ -14,7 +14,8 @@ from cryptography.x509.oid import NameOID
 
 from ownmail.cli import cmd_setup
 from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
-from ownmail.providers.imap import ImapProvider
+from ownmail.providers.base import ConnectionLost
+from ownmail.providers.imap import ImapProvider, connect
 
 PASSWORD = "synthetic-app-password"
 
@@ -58,7 +59,7 @@ def _certificate(name, issuer=None, days_left=1):
 
 
 class _Server:
-    """An IMAP server that records each command and can answer a fetch late."""
+    """An IMAP server that records each command and can refuse one or answer one late."""
 
     def __init__(self, certificate, tmp_path):
         cert, key = certificate
@@ -76,7 +77,8 @@ class _Server:
         self._listener = socket.create_server(("127.0.0.1", 0))
         self.port = self._listener.getsockname()[1]
         self.received = []
-        self.late_folder = None
+        self.late = None  # A command, or the folder of a fetch
+        self.refused = None
         self.answer_late = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -91,14 +93,17 @@ class _Server:
                 for line in tls.makefile("rb"):
                     self.received.append(line)
                     tag, command, *rest = line.split()
+                    if self.late in (command, folder if command == b"UID" else b""):
+                        self.answer_late.wait(10)
+                    if command == self.refused:
+                        tls.sendall(tag + b" NO refused\r\n")
+                        continue
                     if command == b"CAPABILITY":
                         tls.sendall(b"* CAPABILITY IMAP4rev1\r\n")
                     elif command == b"EXAMINE":
                         folder = rest[0].strip(b'"')
                         tls.sendall(b"* 1 EXISTS\r\n")
                     elif command == b"UID":
-                        if folder == self.late_folder:
-                            self.answer_late.wait(10)
                         body = b"Subject: from " + folder + b"\r\n\r\n"
                         tls.sendall(b"* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n" % (len(body), body))
                     tls.sendall(tag + b" OK done\r\n")
@@ -191,15 +196,80 @@ def test_setup_saves_no_password_for_an_unverified_server(server_for, monkeypatc
     assert PASSWORD not in output
 
 
-def test_a_late_answer_is_not_taken_for_another_message(server_for, authority, provider_for, monkeypatch):
-    monkeypatch.setattr("ownmail.providers.imap.CONNECTION_TIMEOUT", 1)
+def test_setup_finishes_when_the_server_stops_answering_after_login(
+    server_for, authority, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
     server = server_for(_certificate("localhost", authority))
-    server.late_folder = b"First"
+    server.late = b"LIST"
+    answers = iter(["alice@example.com", "localhost", "synthetic", str(tmp_path / "mail")])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr("getpass.getpass", lambda _: PASSWORD)
+    monkeypatch.setattr("ownmail.cli.connect.__defaults__", (server.port,))
+    monkeypatch.chdir(tmp_path)
+    keychain = MagicMock()
+    cmd_setup(keychain, {}, None, method="imap")
+    keychain.save_imap_password.assert_called_once_with("alice@example.com", PASSWORD)
+    assert "Setup complete" in capsys.readouterr().out
+
+
+def test_a_late_answer_is_not_taken_for_another_message(server_for, authority, provider_for, monkeypatch, tmp_path):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = b"First"
     provider = provider_for(server)
     provider.authenticate()
 
-    _, _, error = provider.download_messages_batch(["First:5"])["First:5"]
-    assert "timed out" in error
+    with pytest.raises(ConnectionLost, match="timed out") as error:
+        provider.download_messages_batch(["First:5"])
     server.answer_late.set()
-    with pytest.raises((provider._conn.abort, OSError)):
+    with pytest.raises(ConnectionLost):
         provider.download_messages_batch(["Second:5"])
+    server.stop()
+    assert not any(b"Second" in line for line in server.received)
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="downloading")
+    assert progress.failure_reason == FAILURE_REASONS["timeout"]
+
+
+def test_a_timeout_keeps_the_messages_that_arrived(server_for, authority, provider_for, monkeypatch):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = b"Second"
+    provider = provider_for(server)
+    provider.authenticate()
+
+    results = provider.download_messages_batch(["First:5", "Second:5", "Third:5"])
+    assert results["First:5"] == (b"Subject: from First\r\n\r\n", ["First"], None)
+    for message in ("Second:5", "Third:5"):
+        raw_data, _, error = results[message]
+        assert raw_data is None
+        assert "timed out" in error
+
+
+def test_closes_the_socket_after_a_timeout(server_for, authority, provider_for, monkeypatch):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = b"First"
+    provider = provider_for(server)
+    provider.authenticate()
+    connection = provider._conn
+    with pytest.raises(ConnectionLost):
+        provider.download_messages_batch(["First:5"])
+    provider.close()
+    assert connection.sock.fileno() == -1
+
+
+def test_closes_the_socket_after_a_refused_login(server_for, authority, provider_for, monkeypatch):
+    opened = []
+
+    def connect_and_record(*args):
+        opened.append(connect(*args))
+        return opened[-1]
+
+    monkeypatch.setattr("ownmail.providers.imap.connect", connect_and_record)
+    server = server_for(_certificate("localhost", authority))
+    server.refused = b"LOGIN"
+    with pytest.raises(RuntimeError, match="refused"):
+        provider_for(server).authenticate()
+    assert opened[0].sock.fileno() == -1

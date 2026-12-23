@@ -1263,6 +1263,32 @@ class TestBackupContentDedup:
         assert result["error_count"] == 2
         assert result["success_count"] == 2
 
+    def test_lost_connection_ends_the_download(self, temp_dir):
+        """Later batches are left for the next run, and finished messages are kept."""
+        from unittest.mock import MagicMock, PropertyMock
+
+        from ownmail.providers.base import ConnectionLost
+
+        archive = EmailArchive(temp_dir, {})
+
+        provider = MagicMock()
+        provider.account = "alice@example.com"
+        provider.source_name = "test_source"
+        provider.get_new_message_ids.return_value = ([f"msg{n}" for n in range(6)], "new state")
+        type(provider).download_batch_size = PropertyMock(return_value=2)
+        provider.download_messages_batch.side_effect = [
+            {"msg0": (_raw_email_with_id(0), [], None), "msg1": (_raw_email_with_id(1), [], None)},
+            ConnectionLost("The connection to mail.example.com ended"),
+        ]
+
+        result = archive.backup(provider)
+
+        assert provider.download_messages_batch.call_count == 2
+        assert result["success_count"] == 2
+        assert result["error_count"] == 4
+        assert result["failed_ids"] == ["msg2", "msg3", "msg4", "msg5"]
+        assert archive.db.get_sync_state("alice@example.com", "history_id") is None
+
 
 class TestArchiveTrash:
     """Tests for archive trash operations."""

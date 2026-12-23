@@ -30,7 +30,7 @@ from ownmail.database import ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
-from ownmail.providers.base import EmailProvider
+from ownmail.providers.base import ConnectionLost, EmailProvider
 from ownmail.threads import refresh_threads
 
 
@@ -576,6 +576,14 @@ class EmailArchive:
                 if has_batch and len(batch_ids) > 1:
                     try:
                         batch_results = provider.download_messages_batch(batch_ids)
+                    except ConnectionLost as e:
+                        remaining = new_ids[i:]
+                        print(f"\n  Download stopped, {len(remaining)} emails left: {e}")
+                        failed_ids.extend(remaining)
+                        error_count += len(remaining)
+                        if progress:
+                            progress.fail_exception(e, errors=len(remaining))
+                        break
                     except Exception as e:
                         # Entire batch failed - mark all IDs as failed and continue
                         error_msg = str(e)

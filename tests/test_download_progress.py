@@ -1,6 +1,7 @@
 """Private progress snapshots from CLI and archive download operations."""
 
 import errno
+import imaplib
 import json
 import sqlite3
 import sys
@@ -163,6 +164,7 @@ def test_progress_io_failures_do_not_raise(tmp_path, operation):
         (sqlite3.OperationalError(PRIVATE_DETAIL), "archive", "index"),
         (TimeoutError(PRIVATE_DETAIL), "authenticating", "timeout"),
         (ConnectionError(PRIVATE_DETAIL), "checking", "network"),
+        (imaplib.IMAP4.abort(PRIVATE_DETAIL), "downloading", "network"),
         (RuntimeError(PRIVATE_DETAIL), "authenticating", "authentication"),
         (RuntimeError(PRIVATE_DETAIL), "checking", "checking"),
         (RuntimeError(PRIVATE_DETAIL), "downloading", "download"),

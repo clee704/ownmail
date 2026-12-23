@@ -25,7 +25,7 @@ from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.live import LiveLookupError
 from ownmail.providers.gmail import GmailProvider
-from ownmail.providers.imap import connect, discover_role_folders
+from ownmail.providers.imap import connect, disconnect, discover_role_folders
 from ownmail.query import parse_query
 
 # Default locations
@@ -262,7 +262,7 @@ def _setup_imap(
         # Ask the server which folders carry the excluded roles while we're
         # connected — the SPECIAL-USE flags aren't available any other time.
         excluded_folders = discover_role_folders(conn, roles.DEFAULT_EXCLUDE_ROLES)
-        conn.logout()
+        disconnect(conn)
         print(" ✓ Connected successfully!")
         _report_skipped_folders(excluded_folders)
     except imaplib.IMAP4.error as e:

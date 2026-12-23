@@ -27,8 +27,9 @@ cannot use this method.
 ownmail sends the password only after it has verified the server's certificate
 and hostname. For a server with a private certificate authority, set the
 `SSL_CERT_FILE` environment variable to a PEM file with that authority's
-certificate. If other sources use public servers, the file must also contain the
-public authorities.
+certificate, for setup and for every process that downloads mail, such as
+`ownmail serve`. If other sources use public servers, the file may also need to
+contain the public authorities.
 
 For Gmail:
 

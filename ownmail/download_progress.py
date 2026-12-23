@@ -1,6 +1,7 @@
 """Publish private download progress without exposing provider output."""
 
 import errno
+import imaplib
 import json
 import os
 import sqlite3
@@ -109,9 +110,9 @@ class DownloadProgress:
             reason = "storage"
         elif isinstance(error.__cause__, ssl.SSLCertVerificationError):
             reason = "certificate"
-        elif isinstance(error, TimeoutError):
+        elif isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError):
             reason = "timeout"
-        elif isinstance(error, (ConnectionError, OSError)):
+        elif isinstance(error, (OSError, imaplib.IMAP4.abort)):
             reason = "network"
         else:
             reason = {"authenticating": "authentication", "checking": "checking", "downloading": "download"}.get(

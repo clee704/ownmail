@@ -20,6 +20,10 @@ class TrashResult:
     reason: str | None = None
 
 
+class ConnectionLost(ConnectionError):
+    """The connection ended, so no later request of this provider can succeed."""
+
+
 class EmailProvider(ABC):
     """Abstract base class for email providers.
 

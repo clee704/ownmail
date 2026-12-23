@@ -24,11 +24,11 @@ The IMAP connection accepts any certificate, because Python's imaplib checks not
 - [x] #1 Setup and downloads refuse a server whose certificate is self-signed, expired or for another name, and send no password
 - [x] #2 The console names the server and the reason, and the download page says that the certificate could not be verified
 - [x] #3 A server with a private certificate authority can be used by naming its certificate in SSL_CERT_FILE, and the setup guide says so
-- [x] #4 A server that sends nothing for 60 seconds ends the connection, and a late answer is never taken as the answer to the next command
+- [x] #4 The connection ends when a server sends nothing for 60 seconds while connecting or for 5 minutes afterwards, and a late answer is never taken as the answer to the next command
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Setup and downloads share one connect() helper that uses Python's default TLS context, which checks the certificate chain, the dates and the host name. There is no option to turn the check off. The 60 seconds count time without any data, so a slow fetch that keeps sending is not cut. After a timeout the connection is closed, the remaining messages fail and the sync state is not saved, so the next run resumes. A server with a self-signed certificate stops working until SSL_CERT_FILE names a file with its certificate or authority. The tests use a local TLS server with synthetic certificates; no public mail server was contacted by them.
+Setup and downloads share one connect() helper that uses Python's default TLS context, which checks the certificate chain, the dates and the host name. There is no option to turn the check off. The limits count time without any data, so a slow fetch that keeps sending is not cut. The longer one leaves time for a search of a large folder, which sends nothing until it ends; 5 minutes is an estimate, not a measurement. After a timeout the connection is closed. Messages that already arrived are archived, the download from that server stops, and the sync state is not saved, so the next run resumes. Setup still finishes when the server stops answering after the login. A server with a self-signed certificate stops working until SSL_CERT_FILE names a file with its certificate or authority. The tests use a local TLS server with synthetic certificates; no public mail server was contacted by them.
 <!-- SECTION:NOTES:END -->
