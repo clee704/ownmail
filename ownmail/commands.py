@@ -10,12 +10,15 @@ This module contains commands for archive maintenance:
 """
 
 import hashlib
+import json
 import os
 import signal
 import sqlite3
 import stat
 import sys
 import time
+import unicodedata
+from collections.abc import Iterable
 from contextlib import closing
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -803,9 +806,10 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     """Delete extra copies of archived files, comparing bytes because recorded hashes can be wrong.
 
     Of files with the same bytes, one outside Trash stays before one in Trash,
-    which empties itself, and then the newest. All survivors are chosen before
-    anything is deleted. An entry goes only after its file, so a file that is
-    kept also keeps its entry, and the next run finishes an interrupted one.
+    which empties itself, then the one trashed last, and then the newest. All
+    survivors are chosen before anything is deleted. An entry goes only after
+    its file, so a file that is kept also keeps its entry, and the next run
+    finishes an interrupted one.
 
     Returns the numbers of removed entries and files, and descriptions of files
     that share a recorded hash but were kept.
@@ -818,7 +822,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     for rowid, filename, recorded in conn.execute(
         """SELECT rowid, filename, content_hash FROM emails
            WHERE content_hash IN (SELECT content_hash FROM emails GROUP BY content_hash HAVING COUNT(*) > 1)
-           ORDER BY trashed_at IS NOT NULL, rowid DESC"""
+           ORDER BY trashed_at IS NOT NULL, trashed_at DESC, rowid DESC"""
     ).fetchall():
         try:
             contents = _file_digest(archive_dir, filename)
@@ -835,6 +839,8 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
         if len(different) > 1:
             kept.append(f"{', '.join(survivors[contents][1] for contents in different)} (different messages)")
 
+    similar = {}  # Name key -> rowids
+    version = None  # Changes when another connection writes
     removed_entries = removed_files = 0
     for (filename, contents), rowids in extra.items():
         with conn:
@@ -844,10 +850,23 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
             except sqlite3.OperationalError as e:
                 kept.append(f"{filename} and any later copies ({e})")
                 break
-            # An entry that stays can name the same file, perhaps in another case.
-            naming = dict(
-                conn.execute("SELECT rowid, filename FROM emails WHERE filename = ? COLLATE NOCASE", (filename,))
-            )
+            if version != (version := conn.execute("PRAGMA data_version").fetchone()[0]):
+                similar = {}
+                for rowid, name in conn.execute("SELECT rowid, filename FROM emails WHERE filename IS NOT NULL"):
+                    similar.setdefault(_name_key(name), []).append(rowid)
+            # An entry that stays can name the same file in another way.
+            try:
+                naming = {
+                    rowid: name
+                    for rowid, name in conn.execute(
+                        "SELECT rowid, filename FROM emails WHERE rowid IN (SELECT value FROM json_each(?))",
+                        (json.dumps(similar.get(_name_key(filename), [])),),
+                    )
+                    if name == filename or _is_same_file(archive_dir / filename, archive_dir / name)
+                }
+            except OSError as e:
+                kept.append(f"{filename} ({e.strerror})")
+                continue
             rowids = [rowid for rowid in rowids if naming.get(rowid) == filename]
             if not rowids:
                 kept.append(f"{filename} (changed during this check)")
@@ -869,6 +888,34 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
                 conn.execute("DELETE FROM emails WHERE rowid = ?", (rowid,))
         removed_entries += len(rowids)
     return removed_entries, removed_files, kept
+
+
+def _name_key(filename: str) -> str:
+    """Return a value that is equal for names that some disk takes for one file, such as `./A.eml` and `a.eml`."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", os.path.normpath(filename)).casefold())
+
+
+def _is_same_file(path: Path, other: Path) -> bool:
+    """Tell whether two names lead to one file. Raises OSError when it cannot look."""
+    try:
+        return os.path.samestat(path.lstat(), other.lstat())
+    except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError for a null character in the name
+        return False
+
+
+def _is_any_of(path: Path, others: Iterable[Path]) -> bool:
+    """Tell whether a file is known to be one of the others."""
+    try:
+        return any(_is_same_file(path, other) for other in others)
+    except OSError:
+        return False
+
+
+def _read_file(path: Path) -> bytes:
+    """Read a file, but nothing that could block, such as a named pipe."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError(None, "is not a file")
+    return path.read_bytes()
 
 
 def _file_digest(archive_dir: Path, filename: str) -> bytes:
@@ -896,14 +943,21 @@ def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: byte
     if it stays, or from the next `verify --fix` if this run is killed.
     """
     path = archive_dir / filename
+    if not path.name.lower().endswith(".eml"):  # The next run would not find it to give its name back
+        raise OSError(None, "its name does not end in .eml")
     aside = path.with_name(path.name + _ASIDE)
     if not _name_is_free(aside):
         raise OSError(None, f"{aside.name} is in the way")
     path.rename(aside)
     deleted = False
     try:
-        if _file_digest(archive_dir, filename + _ASIDE) != contents or _file_digest(archive_dir, survivor) != contents:
+        if _file_digest(archive_dir, filename + _ASIDE) != contents:
             return False
+        try:
+            if _file_digest(archive_dir, survivor) != contents:
+                return False
+        except OSError as e:
+            raise OSError(e.errno, f"its copy {survivor}: {e.strerror}") from e
         aside.unlink()
         deleted = True
         return True
@@ -944,10 +998,11 @@ def _verify_single_file(args: tuple) -> tuple:
     filepath = archive_dir / filename
 
     try:
-        current_hash = hashlib.sha256(filepath.read_bytes()).hexdigest()
+        current_hash = hashlib.sha256(_read_file(filepath)).hexdigest()
     except (FileNotFoundError, NotADirectoryError):
         # A folder that cannot be listed can hide the file that a killed run set aside
-        return ("set_aside" if os.path.lexists(f"{filepath}{_ASIDE}") else "missing", filename)
+        set_aside = filepath.name.lower().endswith(".eml") and os.path.lexists(f"{filepath}{_ASIDE}")
+        return ("set_aside" if set_aside else "missing", filename)
     except (OSError, ValueError):  # ValueError for a null character in the name
         return ("unreadable", filename)
 
@@ -1017,7 +1072,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     - Removes DB rows for files that no longer exist on disk
     - Deletes duplicate files, which is the only step that deletes mail: a file
       goes only when another archived file holds the same bytes. A copy outside
-      Trash stays before one in Trash, then the newest.
+      Trash stays before one in Trash, then the one trashed last, then the newest.
     """
     import time
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1034,9 +1089,11 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     # ── Phase 1: File integrity ──────────────────────────────────────────
 
-    # Files that a killed run set aside
+    # Files that a killed run set aside. The search ignores case on some systems.
     leftovers = sorted(
-        path for path in archive.archive_dir.rglob(f"*{_ASIDE}") if path.name.lower().endswith(f".eml{_ASIDE}")
+        path
+        for path in archive.archive_dir.rglob(f"*{_ASIDE}")
+        if path.name.endswith(_ASIDE) and path.name.lower().endswith(f".eml{_ASIDE}")
     )
     if fix:
         still_aside = []
@@ -1061,7 +1118,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     corrupted_files = []
     unreadable_files = []
     missing_files = []
-    missing_email_ids = []
+    missing_entries = []  # (email_id, filename)
     missing_hashes = {}  # content_hash -> (filename, email_id)
     indexed_files = set()
 
@@ -1071,34 +1128,29 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         print(f"1. Verifying {total} files...\n")
 
         work_items = []
-        email_id_by_filename = {}
-        hash_by_filename = {}
         for email_id, filename, stored_hash in emails:
             indexed_files.add(filename)
-            email_id_by_filename[filename] = email_id
-            hash_by_filename[filename] = stored_hash
-            work_items.append((archive.archive_dir, filename, stored_hash))
+            work_items.append((email_id, (archive.archive_dir, filename, stored_hash)))
 
         completed = 0
         with ThreadPoolExecutor(max_workers=2) as executor:
-            futures = {executor.submit(_verify_single_file, item): item for item in work_items}
+            futures = {executor.submit(_verify_single_file, item): (eid, item[2]) for eid, item in work_items}
 
             for future in as_completed(futures):
                 completed += 1
                 print(f"  [{completed}/{total}] Verifying...\033[K", end="\r")
 
                 status, filename = future.result()
+                eid, stored_hash = futures[future]
                 if status == "ok":
                     ok_count += 1
                 elif status == "set_aside":  # Keeps its entry
-                    if filename not in set_aside:
+                    if str(Path(filename)) not in set_aside:
                         unreadable_files.append(filename)
                 elif status == "missing":
                     missing_count += 1
                     missing_files.append(filename)
-                    eid = email_id_by_filename[filename]
-                    missing_email_ids.append(eid)
-                    stored_hash = hash_by_filename[filename]
+                    missing_entries.append((eid, filename))
                     if stored_hash:
                         missing_hashes[stored_hash] = (filename, eid)
                 elif status == "corrupted":
@@ -1109,111 +1161,104 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 elif status == "no_hash":
                     no_hash_count += 1
 
-        # Orphaned files
-        print("\n  Scanning for orphaned files...\033[K", end="\r")
-        orphaned_files = []
-        for subdir in ["emails", "sources"]:
-            check_dir = archive.archive_dir / subdir
-            if check_dir.exists():
-                for eml_file in check_dir.rglob("*.eml"):
-                    rel_path = str(eml_file.relative_to(archive.archive_dir))
-                    if rel_path not in indexed_files:
-                        orphaned_files.append(rel_path)
+    # Orphaned files
+    print("\n  Scanning for orphaned files...\033[K", end="\r")
+    orphaned_files = []
+    registered = {}
+    for filename in indexed_files:
+        registered.setdefault(_name_key(filename), []).append(archive.archive_dir / filename)
+    for subdir in ["emails", "sources"]:
+        check_dir = archive.archive_dir / subdir
+        if check_dir.exists():
+            for eml_file in check_dir.rglob("*.eml"):
+                rel_path = str(eml_file.relative_to(archive.archive_dir))
+                if rel_path not in indexed_files and not _is_any_of(eml_file, registered.get(_name_key(rel_path), ())):
+                    orphaned_files.append(rel_path)
 
-        # Detect moved/renamed files by matching hashes
-        moved_files = []  # (old_path, new_path, email_id)
-        if missing_hashes and orphaned_files:
-            remaining_orphans = []
-            for orphan_path in orphaned_files:
-                orphan_full = archive.archive_dir / orphan_path
-                try:
-                    with open(orphan_full, "rb") as f:
-                        orphan_hash = hashlib.sha256(f.read()).hexdigest()
-                except OSError:
-                    remaining_orphans.append(orphan_path)
-                    continue
+    # Detect moved/renamed files by matching hashes
+    moved_files = []  # (old_path, new_path, email_id)
+    if missing_hashes and orphaned_files:
+        remaining_orphans = []
+        for orphan_path in orphaned_files:
+            orphan_full = archive.archive_dir / orphan_path
+            try:
+                orphan_hash = hashlib.sha256(_read_file(orphan_full)).hexdigest()
+            except OSError:
+                remaining_orphans.append(orphan_path)
+                continue
 
-                if orphan_hash in missing_hashes:
-                    old_path, eid = missing_hashes.pop(orphan_hash)
-                    moved_files.append((old_path, orphan_path, eid))
-                    missing_files.remove(old_path)
-                    missing_email_ids.remove(eid)
-                    missing_count -= 1
-                else:
-                    remaining_orphans.append(orphan_path)
-            orphaned_files = remaining_orphans
+            if orphan_hash in missing_hashes:
+                old_path, eid = missing_hashes.pop(orphan_hash)
+                moved_files.append((old_path, orphan_path, eid))
+                missing_files.remove(old_path)
+                missing_entries.remove((eid, old_path))
+                missing_count -= 1
+            else:
+                remaining_orphans.append(orphan_path)
+        orphaned_files = remaining_orphans
 
-        # Report file results
-        print(f"\n  ✓ OK: {ok_count}")
-        if no_hash_count > 0:
-            issues_found += 1
-            print(f"  ? No hash stored: {no_hash_count}")
-        if moved_files:
-            issues_found += 1
-            moved_labels = [f"{old} → {new}" for old, new, _ in moved_files]
-            _print_file_list(moved_labels, "⟳ Moved/renamed", verbose)
-            if fix:
-                with closing(sqlite3.connect(db_path)) as conn, conn:
-                    for _old_path, new_path, eid in moved_files:
-                        conn.execute(
-                            "UPDATE emails SET filename = ? WHERE email_id = ?",
-                            (new_path, eid),
-                        )
-                    conn.commit()
-                issues_fixed += 1
-                print(f"    → Updated {len(moved_files)} DB paths")
-        if missing_count > 0:
-            issues_found += 1
-            _print_file_list(missing_files, "✗ Missing from disk", verbose)
-            if fix:
-                with closing(sqlite3.connect(db_path)) as conn, conn:
-                    # Collect affected accounts before deleting
-                    affected_accounts = set()
-                    for eid in missing_email_ids:
-                        row = conn.execute("SELECT account FROM emails WHERE email_id = ?", (eid,)).fetchone()
-                        if row and row[0]:
-                            affected_accounts.add(row[0])
-                        conn.execute("DELETE FROM emails WHERE email_id = ?", (eid,))
-                    # Also reset sync state in the same transaction
-                    for account in affected_accounts:
-                        conn.execute(
-                            "DELETE FROM sync_state WHERE key LIKE ?",
-                            (f"{account}/%",),
-                        )
-                    conn.commit()
-                issues_fixed += 1
-                print(f"    → Removed {missing_count} stale DB entries")
-                if affected_accounts:
-                    # Verify sync state was actually cleared
-                    with closing(sqlite3.connect(db_path)) as verify_conn, verify_conn:
-                        for account in affected_accounts:
-                            remaining = verify_conn.execute(
-                                "SELECT COUNT(*) FROM sync_state WHERE key LIKE ?",
-                                (f"{account}/%",),
-                            ).fetchone()[0]
-                            if remaining > 0:
-                                # Force delete with a fresh connection
-                                verify_conn.execute(
-                                    "DELETE FROM sync_state WHERE key LIKE ?",
-                                    (f"{account}/%",),
-                                )
-                                verify_conn.commit()
-                    print(
-                        f"    → Reset sync state for {len(affected_accounts)} account(s) (next backup will do a full sync)"
+    # Report file results
+    print(f"\n  ✓ OK: {ok_count}")
+    if no_hash_count > 0:
+        issues_found += 1
+        print(f"  ? No hash stored: {no_hash_count}")
+    if moved_files:
+        issues_found += 1
+        moved_labels = [f"{old} → {new}" for old, new, _ in moved_files]
+        _print_file_list(moved_labels, "⟳ Moved/renamed", verbose)
+        if fix:
+            with closing(sqlite3.connect(db_path)) as conn, conn:
+                for _old_path, new_path, eid in moved_files:
+                    conn.execute(
+                        "UPDATE emails SET filename = ? WHERE email_id = ?",
+                        (new_path, eid),
                     )
-        if leftovers:
-            issues_found += 1
-            names = [str(path.relative_to(archive.archive_dir)) for path in leftovers]
-            _print_file_list(names, "? Set aside by an interrupted --fix", verbose)
-        if len(orphaned_files) > 0:
-            issues_found += 1
-            _print_file_list(orphaned_files, "? On disk but not indexed", verbose)
-        if corrupted_count > 0:
-            issues_found += 1
-            _print_file_list(corrupted_files, "✗ CORRUPTED (hash mismatch)", verbose)
-        if unreadable_files:
-            issues_found += 1
-            _print_file_list(unreadable_files, "✗ Cannot be read", verbose)
+                conn.commit()
+            issues_fixed += 1
+            print(f"    → Updated {len(moved_files)} DB paths")
+    if missing_count > 0:
+        issues_found += 1
+        _print_file_list(missing_files, "✗ Missing from disk", verbose)
+        if fix:
+            with closing(sqlite3.connect(db_path)) as conn, conn:
+                # Collect affected accounts before deleting
+                affected_accounts = set()
+                removed = 0
+                for entry in missing_entries:  # One that got another name or its file back meanwhile stays
+                    if os.path.exists(archive.archive_dir / entry[1]):
+                        continue
+                    for (account,) in conn.execute(
+                        "DELETE FROM emails WHERE email_id = ? AND filename = ? RETURNING account", entry
+                    ).fetchall():
+                        removed += 1
+                        if account:
+                            affected_accounts.add(account)
+                # Also reset sync state in the same transaction
+                for account in affected_accounts:
+                    conn.execute(
+                        "DELETE FROM sync_state WHERE substr(key, 1, length(?1)) = ?1",
+                        (f"{account}/",),
+                    )
+                conn.commit()
+            issues_fixed += 1
+            print(f"    → Removed {removed} stale DB entries")
+            if affected_accounts:
+                print(
+                    f"    → Reset sync state for {len(affected_accounts)} account(s) (next backup will do a full sync)"
+                )
+    if leftovers:
+        issues_found += 1
+        names = [str(path.relative_to(archive.archive_dir)) for path in leftovers]
+        _print_file_list(names, "? Set aside by an interrupted --fix", verbose)
+    if len(orphaned_files) > 0:
+        issues_found += 1
+        _print_file_list(orphaned_files, "? On disk but not indexed", verbose)
+    if corrupted_count > 0:
+        issues_found += 1
+        _print_file_list(corrupted_files, "✗ CORRUPTED (hash mismatch)", verbose)
+    if unreadable_files:
+        issues_found += 1
+        _print_file_list(unreadable_files, "✗ Cannot be read", verbose)
 
     # ── Phase 2: Database health ─────────────────────────────────────────
 
