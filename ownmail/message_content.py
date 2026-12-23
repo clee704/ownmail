@@ -385,8 +385,9 @@ def _inline_cid_images(html: str, cid_images: dict[str, str]) -> str:
         nonlocal remaining
         cid = match[1]
         if cid not in cid_images:
-            # An unquoted CSS url() ends at ")", and "&" starts an escaped quote.
-            cid = re.split(r"[)&]", cid, maxsplit=1)[0]
+            # An unquoted CSS url() ends at ")", an image in a srcset can end
+            # at ",", and "&" starts an escaped quote.
+            cid = re.split(r"[),&]", cid, maxsplit=1)[0]
         uri = cid_images.get(cid)
         if uri is None or len(uri) > remaining:
             return match[0]

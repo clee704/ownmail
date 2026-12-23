@@ -62,6 +62,7 @@ def test_only_safe_image_types_are_inlined(declared, served):
         ("<img src='cid:a'><img src=cid:a>", "<img src='data:A'><img src=data:A>"),
         ('<img src="cid:a10">', '<img src="cid:a10">'),
         ('<img src="cid:photo(1)">', '<img src="data:P">'),
+        ('<img srcset="cid:a, cid:nested 2x">', '<img srcset="data:A, data:cid:a 2x">'),
         ('<td style="background:url(cid:a);color:red">', '<td style="background:url(data:A);color:red">'),
         ('<td style="background:url(&quot;cid:a&quot;)">', '<td style="background:url(&quot;data:A&quot;)">'),
         # Inserted data is not searched for further references.

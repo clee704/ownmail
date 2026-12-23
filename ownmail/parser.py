@@ -1027,11 +1027,11 @@ def _raw_content_disposition(part) -> bytes:
 def extract_attachment_filename(part) -> str:
     """Return the part's decoded attachment filename, or "attachment" if it has none.
 
-    Control characters are removed: a line break is not valid in the response
+    Control characters become spaces: a line break is not valid in the response
     header or the URL that carries the name.
     """
     name = replace_surrogates(_decode_attachment_filename(part))
-    return FILENAME_CONTROL_RE.sub("", name) or "attachment"
+    return FILENAME_CONTROL_RE.sub(" ", name).strip() or "attachment"
 
 
 def _decode_attachment_filename(part) -> str:

@@ -956,6 +956,12 @@ class TestDatabaseHelpers:
         assert ",a@b.com," in result
         assert ",c@d.com," in result
 
+    def test_normalize_recipients_with_comments(self):
+        from ownmail.database import ArchiveDatabase
+
+        result = ArchiveDatabase._normalize_recipients('a@b.com (Doe, Jane), "Name (Work)" <c@d.com>')
+        assert result == ",a@b.com,c@d.com,"
+
     def test_normalize_recipients_empty(self):
         """Test _normalize_recipients with empty."""
         from ownmail.database import ArchiveDatabase

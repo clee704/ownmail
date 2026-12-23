@@ -145,13 +145,13 @@ def test_links_that_resolve_against_the_reader_are_dropped(spacing_sanitizer, hr
 
 
 @pytest.mark.parametrize(
-    ("parameter", "name"),
+    ("parameter", "disposition"),
     [
-        (b"filename*=utf-8''bad%0D%0Aname%00.txt", "badname.txt"),
-        (b"filename*=utf-8''%0D%0A", "attachment"),
+        (b"filename*=utf-8''two%0Awords%09%00.txt", 'filename="two words  .txt"'),
+        (b"filename*=utf-8''%0D%0A", "filename=attachment"),
     ],
 )
-def test_attachment_with_control_characters_in_its_name_downloads(reader, parameter, name):
+def test_attachment_with_control_characters_in_its_name_downloads(reader, parameter, disposition):
     raw = (
         b"From: a@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\n"
         b"Text\r\n--b\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; "
@@ -166,7 +166,7 @@ def test_attachment_with_control_characters_in_its_name_downloads(reader, parame
         response = client.get(link)
         assert response.status_code == 200
         assert response.data == b"data"
-        assert name in response.headers["Content-Disposition"]
+        assert response.headers["Content-Disposition"] == f"attachment; {disposition}"
 
 
 def test_other_sites_cannot_frame_the_reader(reader, browser_node, spacing_sanitizer):

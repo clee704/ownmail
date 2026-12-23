@@ -466,7 +466,8 @@ class ArchiveDatabase:
         if not recipients_str:
             return None
         emails = []
-        for part in recipients_str.split(","):
+        # A long header keeps its comments, as in "a@b.com (Name)"
+        for part in re.sub(r"\([^()]*\)", "", recipients_str).split(","):
             part = part.strip()
             if not part:
                 continue
