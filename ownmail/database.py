@@ -1172,23 +1172,13 @@ class ArchiveDatabase:
         Returns:
             List of (email_id, filename, subject, sender, date_str, snippet, has_attachments)
         """
-        import time
-
-        _t0 = time.time()
         with self._connect() as conn:
-            _t1 = time.time()
             # Parse query using the new query parser
             parsed = parse_query(query, tz=tz)
-            print(f"[db.search] connect: {_t1 - _t0:.3f}s, parse_query: {time.time() - _t1:.3f}s", flush=True)
-            print(
-                f"[db.search] fts_query={repr(parsed.fts_query)}, where={parsed.where_clauses}, error={parsed.error}",
-                flush=True,
-            )
 
             # If there's a parse error, return empty results
             # The caller (web.py or cli) should display parsed.error to the user
             if parsed.has_error():
-                print(f"[db.search] Parse error: {parsed.error}", flush=True)
                 return []
 
             if _active is not None:
@@ -1352,14 +1342,12 @@ class ArchiveDatabase:
 
             # If there's a text search query, use FTS
             if fts_query.strip():
-                print("[db.search] Using FTS path", flush=True)
                 if sort == "relevance":
                     order_by = "rank"
                 order_column = ", rank" if sort == "relevance" else ", e.email_date"
 
                 # JOIN with FTS using rowid
                 fts_params = [fts_query] + params + [limit, offset]
-                _t2 = time.time()
                 results = self._search_rows(
                     conn,
                     f"""
@@ -1382,12 +1370,8 @@ class ArchiveDatabase:
                     fts_params,
                     _raise_fts_errors,
                 )
-                print(f"[db.search] FTS query took {time.time() - _t2:.3f}s, {len(results)} results", flush=True)
             else:
-                print("[db.search] Using table-only path", flush=True)
                 # No text search - query emails table only (fast with indexes)
-                _t2 = time.time()
-
                 sql = f"""
                     SELECT
                         e.email_id,
@@ -1405,10 +1389,7 @@ class ArchiveDatabase:
                     """
                 query_params = params + [limit, offset]
 
-                print(f"[db.search] SQL: {sql}", flush=True)
-                print(f"[db.search] params: {query_params}", flush=True)
                 results = self._search_rows(conn, sql, query_params, _raise_fts_errors)
-                print(f"[db.search] Table query took {time.time() - _t2:.3f}s, {len(results)} results", flush=True)
 
             return results
 

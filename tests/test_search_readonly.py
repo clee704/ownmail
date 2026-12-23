@@ -77,7 +77,7 @@ def run_json(monkeypatch, capsys, archive, query="", *options, config=None, conf
     return status, json.loads(captured.out), captured.err
 
 
-def test_cli_json_bounds_page_and_separates_diagnostics(tmp_path, monkeypatch, capsys):
+def test_cli_json_bounds_page(tmp_path, monkeypatch, capsys):
     archive = EmailArchive(tmp_path / "archive")
     for identifier in ("a", "b", "c"):
         store(archive, identifier, body="界" * 230)
@@ -85,14 +85,11 @@ def test_cli_json_bounds_page_and_separates_diagnostics(tmp_path, monkeypatch, c
         conn.execute("UPDATE emails SET snippet=?", ("界" * 230,))
     capsys.readouterr()
     before = substantive_files(tmp_path)
-    status, payload, diagnostics = run_json(
-        monkeypatch, capsys, archive.archive_dir, "", "--limit", "1", "--offset", "1"
-    )
+    status, payload, _ = run_json(monkeypatch, capsys, archive.archive_dir, "", "--limit", "1", "--offset", "1")
     assert status == 0
     assert [row["id"] for row in payload["results"]] == ["b"]
     assert payload["results"][0]["snippet"] == "界" * 199 + "…"
     assert payload["pagination"] == {"limit": 1, "offset": 1, "has_more": True, "next_offset": 2}
-    assert "[db.search]" in diagnostics
     assert substantive_files(tmp_path) == before
 
 
@@ -361,7 +358,7 @@ def test_standalone_cli_reads_separate_index_and_keeps_stdout_json(tmp_path):
     )
     assert result.returncode == 0, result.stderr + result.stdout
     assert [row["id"] for row in json.loads(result.stdout)["results"]] == ["standalone"]
-    assert "Loaded config" in result.stderr and "[db.search]" in result.stderr
+    assert "Loaded config" in result.stderr
     assert substantive_files(tmp_path) == before
 
 

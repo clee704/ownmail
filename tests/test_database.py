@@ -219,6 +219,14 @@ class TestFullTextSearch:
 
         assert {row[0]: row[6] for row in db.search(query)} == {_eid("attached"): 1, _eid("plain"): 0}
 
+    @pytest.mark.parametrize("query", ["report", "from:sender@example.com", 'subject:"unclosed'])
+    def test_search_prints_nothing(self, temp_dir, capsys, query):
+        """Search terms are private, and a server's output usually goes to a log file."""
+        db = ArchiveDatabase(temp_dir)
+        capsys.readouterr()
+        db.search(query)
+        assert capsys.readouterr() == ("", "")
+
     def test_search_attachment_type(self, temp_dir):
         """Test attachment:type filter finds emails with specific attachment types."""
         db = ArchiveDatabase(temp_dir)
@@ -1021,11 +1029,10 @@ class TestSearchNegatedFilters:
         db = self._db_with_email(temp_dir, recipients=["bob@example.com"])
         assert db.search("invoice -to:carol@example.com") != []
 
-    def test_parse_error_returns_no_results(self, temp_dir, capsys):
-        """A malformed query should return nothing and report the error."""
-        db = ArchiveDatabase(temp_dir)
-        assert db.search('"unclosed') == []
-        assert "Parse error" in capsys.readouterr().out
+    def test_parse_error_returns_no_results(self, temp_dir):
+        """A malformed query should return nothing; callers report the error."""
+        db = self._db_with_email(temp_dir)
+        assert db.search('invoice "unclosed') == []
 
 
 class TestSearchLabelSorting:
