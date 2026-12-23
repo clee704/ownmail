@@ -45,13 +45,15 @@ Item 2: a new message no longer gets a row number that the search index still kn
 
 Item 9 was already fixed by TASK-165: removing duplicates clears the index marks, and verify reports the messages that wait for a rebuild. A test now covers it.
 
-Item 12: a set-aside file without .eml is restored only if the index has its original name and it is inside the archive.
+Item 12: an extra copy whose name does not end in .eml is now kept and listed, so a killed run can no longer leave one with another name. Restoring such files was tried first and removed, because three reviews in a row found ways for it to rename registered mail. Ownmail itself gives every message a name that ends in .eml.
 
 A test for counting fixed duplicates relied on item 1 and now uses an unreadable copy. delete_account_sync_state had no callers and is removed.
 
-Reviews (gpt-6.3-astra, Fable) found no new way to delete the only copy of a message. Fixed from them: a registered file whose name ends in .duplicate is never renamed; an entry that gets another name during the check stays; a similar name counts as the same file only if the disk says so; entries that name a folder or hold a null character no longer stop verify; duplicate removal is fast again.
+Reviews (gpt-6.3-astra, Fable) found no new way to delete the only copy of a message. Fixed from them: an entry that gets another name during the check stays; a similar name counts as the same file only if the disk says so; a name with a null character no longer stops verify; duplicate removal is fast again.
 
-A second review by gpt-6.3-astra found mistakes in those fixes, now fixed with tests: an entry that another command adds during the removal, under a similar name, keeps its file; a copy that moves to Trash meanwhile no longer stops verify; a copy stays if a similar name cannot be compared; registered mail is recognized when its entry has the full path; a file such as emails.duplicate is not renamed for an entry that names a folder; and a missing message is reported even if the file beside it that ends in .duplicate is mail of its own.
+A second review by gpt-6.3-astra found mistakes in those fixes, now fixed with tests: an entry that another command adds during the removal, under a similar name, keeps its file; a copy that moves to Trash meanwhile no longer stops verify; and a copy stays if a similar name cannot be compared.
+
+A third review by the same model also found that, where file searches ignore case, verify --fix could delete a file whose name ends in .DUPLICATE. It is now left alone. Accepted from Fable's second review: removing many duplicates is slower while another command writes to the index, because the names are read again after each write.
 
 Among copies that are all in Trash, verify --fix now keeps the one trashed last. Before, it could keep the one that Trash deletes first, so the message disappeared too early. Dismissed: a row number at the largest possible value, which no archive reaches. Older mistakes outside this task went to a new task.
 <!-- SECTION:NOTES:END -->

@@ -2463,45 +2463,6 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
         assert "old.eml (its copy new.eml: Permission denied)" in capsys.readouterr().out
         assert self._state(archive) == (["new", "old"], ["new", "old"])
 
-    def test_verify_fix_restores_a_registered_name_without_eml(self, same_hash, temp_dir, capsys):
-        archive = same_hash()
-        (temp_dir / "mail.txt.duplicate").write_bytes(b"Subject: a\n\n")
-        archive.db.mark_downloaded(_eid("text"), "text", "mail.txt", content_hash="recorded")
-        cmd_verify(archive)
-        assert "Set aside by an interrupted --fix: 1" in capsys.readouterr().out
-        cmd_verify(archive, fix=True)
-        assert (temp_dir / "mail.txt").read_bytes() == b"Subject: a\n\n"
-        assert not (temp_dir / "mail.txt.duplicate").exists()
-
-    @pytest.mark.parametrize("name", ["mail.txt", "mail.eml"])
-    def test_verify_fix_never_renames_registered_mail(self, same_hash, temp_dir, name):
-        archive = same_hash()
-        (temp_dir / f"{name}.duplicate").write_bytes(b"Subject: a\n\n")
-        archive.db.mark_downloaded(_eid("gone"), "gone", name, content_hash="gone")
-        archive.db.mark_downloaded(_eid("other"), "other", f"{name}.duplicate", content_hash="other")
-        cmd_verify(archive, fix=True)
-        assert (temp_dir / f"{name}.duplicate").exists() and not (temp_dir / name).exists()
-        with sqlite3.connect(archive.db.db_path) as conn:
-            assert conn.execute("SELECT provider_id FROM emails").fetchall() == [("other",)]
-
-    def test_verify_fix_never_renames_mail_registered_by_its_full_path(self, same_hash, temp_dir, monkeypatch):
-        archive = same_hash()
-        (temp_dir / "mail.txt.duplicate").write_bytes(b"Subject: a\n\n")
-        archive.db.mark_downloaded(_eid("gone"), "gone", "mail.txt", content_hash="gone")
-        archive.db.mark_downloaded(_eid("other"), "other", str(temp_dir / "mail.txt.duplicate"), content_hash="other")
-        monkeypatch.chdir(temp_dir.parent)
-        cmd_verify(EmailArchive(Path(temp_dir.name), {}), fix=True)
-        assert (temp_dir / "mail.txt.duplicate").exists() and not (temp_dir / "mail.txt").exists()
-        with sqlite3.connect(archive.db.db_path) as conn:
-            assert conn.execute("SELECT provider_id FROM emails").fetchall() == [("other",)]
-
-    def test_verify_fix_leaves_a_file_named_after_a_missing_folder(self, same_hash, temp_dir):
-        archive = same_hash()
-        (temp_dir / "emails.duplicate").write_text("not mail")
-        archive.db.mark_downloaded(_eid("folder"), "folder", "emails/", content_hash="recorded")
-        cmd_verify(archive, fix=True)
-        assert (temp_dir / "emails.duplicate").exists() and not (temp_dir / "emails").exists()
-
     def test_verify_fix_keeps_a_file_that_another_command_registers_meanwhile(self, same_hash, temp_dir):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n", b1=b"Subject: b\n\n", b2=b"Subject: b\n\n")
 
@@ -2535,7 +2496,7 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
         with sqlite3.connect(archive.db.db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM emails").fetchone()[0] == 2
 
-    def test_verify_fix_keeps_a_copy_when_it_cannot_compare_a_similar_name(self, same_hash, temp_dir, capsys):
+    def test_verify_fix_keeps_a_copy_when_it_cannot_compare_a_similar_name(self, same_hash, temp_dir):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
         archive.db.mark_downloaded(_eid("alone"), "alone", "OLD.eml", content_hash="another hash")
         lstat = Path.lstat
@@ -2545,19 +2506,10 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
                 raise OSError(5, "Input/output error")
             return lstat(path)
 
-        with patch.object(Path, "lstat", fail):
-            cmd_verify(archive, fix=True)
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, patch.object(Path, "lstat", fail):
+            result = commands._remove_duplicates(conn, archive.archive_dir)
+        assert result == (0, 0, ["old.eml (Input/output error)"])
         assert (temp_dir / "old.eml").exists()
-        assert "old.eml (Input/output error)" in capsys.readouterr().out
-
-    def test_verify_fix_ignores_an_entry_that_names_a_folder(self, same_hash, temp_dir):
-        archive = same_hash()
-        (temp_dir / "emails").mkdir()
-        (temp_dir / "emails" / ".duplicate").write_bytes(b"Subject: a\n\n")
-        for name in ("emails/", ""):
-            archive.db.mark_downloaded(_eid(name), name, name, content_hash="recorded")
-        cmd_verify(archive, fix=True)
-        assert (temp_dir / "emails" / ".duplicate").exists()
 
     def test_verify_fix_keeps_the_copy_trashed_last(self, same_hash):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
@@ -2569,33 +2521,53 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
 
     def test_verify_lists_a_set_aside_file_once(self, same_hash, temp_dir, capsys):
         archive = same_hash()
-        (temp_dir / "mail.txt.duplicate").write_bytes(b"Subject: a\n\n")
-        for name in ("mail.txt", "./mail.txt"):
+        (temp_dir / "mail.eml.duplicate").write_bytes(b"Subject: a\n\n")
+        for name in ("mail.eml", "./mail.eml"):
             archive.db.mark_downloaded(_eid(name), name, name, content_hash="recorded")
         cmd_verify(archive)
         output = capsys.readouterr().out
         assert "Set aside by an interrupted --fix: 1" in output
         assert "Cannot be read" not in output
 
-    @pytest.mark.parametrize("absolute", [False, True])
-    def test_verify_fix_restores_nothing_outside_the_archive(self, same_hash, tmp_path_factory, absolute):
+    def test_verify_fix_keeps_a_copy_that_a_killed_run_could_not_restore(self, same_hash, temp_dir, capsys):
         archive = same_hash()
-        outside = tmp_path_factory.mktemp("outside")
-        (outside / "mail.txt.duplicate").write_bytes(b"Subject: a\n\n")
-        (archive.archive_dir / "linked").symlink_to(outside)
-        name = str(outside / "mail.txt") if absolute else "linked/mail.txt"
-        archive.db.mark_downloaded(_eid("text"), "text", name, content_hash="recorded")
+        for name in ("old.txt", "new.eml"):
+            (temp_dir / name).write_bytes(b"Subject: a\n\n")
+            archive.db.mark_downloaded(_eid(name), name, name, content_hash="recorded")
         cmd_verify(archive, fix=True)
-        assert [path.name for path in outside.iterdir()] == ["mail.txt.duplicate"]
+        assert (temp_dir / "old.txt").exists()
+        assert archive.db.get_downloaded_ids() == {"old.txt", "new.eml"}
+        assert "old.txt (its name does not end in .eml)" in capsys.readouterr().out
 
-    def test_verify_fix_ignores_a_full_path_through_a_link_to_the_archive(self, same_hash, temp_dir, tmp_path_factory):
+    def test_verify_fix_leaves_mail_beside_a_missing_name_without_eml(self, same_hash, temp_dir):
         archive = same_hash()
-        alias = tmp_path_factory.mktemp("alias") / "archive"
-        alias.symlink_to(temp_dir)
         (temp_dir / "mail.txt.duplicate").write_bytes(b"Subject: a\n\n")
-        archive.db.mark_downloaded(_eid("text"), "text", str(alias / "mail.txt"), content_hash="recorded")
+        for name in ("mail.txt", "mail.txt.duplicate"):
+            archive.db.mark_downloaded(_eid(name), name, name, content_hash="recorded")
         cmd_verify(archive, fix=True)
         assert (temp_dir / "mail.txt.duplicate").exists()
+        assert archive.db.get_downloaded_ids() == {"mail.txt.duplicate"}
+
+    def test_verify_fix_leaves_a_file_with_another_ending_alone(self, same_hash, temp_dir):
+        archive = same_hash()
+        (temp_dir / "only.eml.DUPLICATE").write_bytes(b"Subject: a\n\n")
+        rglob = Path.rglob
+
+        def ignore_case(path, pattern):
+            return [found for found in rglob(path, "*") if found.name.lower().endswith(pattern[1:])]
+
+        with patch.object(Path, "rglob", ignore_case):
+            cmd_verify(archive, fix=True)
+        assert (temp_dir / "only.eml.DUPLICATE").exists()
+
+    def test_verify_does_not_call_a_file_unregistered_when_it_cannot_compare(self, same_hash, temp_dir, capsys):
+        archive = same_hash()
+        (temp_dir / "emails").mkdir()
+        (temp_dir / "emails" / "a.eml").write_bytes(b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("a"), "a", "./emails/a.eml", content_hash="recorded")
+        with patch.object(Path, "lstat", side_effect=OSError(5, "Input/output error")):
+            cmd_verify(archive)
+        assert "On disk but not indexed" not in capsys.readouterr().out
 
     def test_verify_fix_leaves_the_label_file_of_a_deleted_copy(self, same_hash, temp_dir):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")

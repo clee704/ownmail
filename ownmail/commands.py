@@ -903,12 +903,12 @@ def _is_same_file(path: Path, other: Path) -> bool:
         return False
 
 
-def _is_any_of(path: Path, others: Iterable[Path], unsure: bool) -> bool:
-    """Tell whether a file is one of the others, or return `unsure` when that cannot be found out."""
+def _is_any_of(path: Path, others: Iterable[Path]) -> bool:
+    """Tell whether a file is one of the others, or could be when it cannot look."""
     try:
         return any(_is_same_file(path, other) for other in others)
     except OSError:
-        return unsure
+        return True
 
 
 def _read_file(path: Path) -> bytes:
@@ -943,6 +943,8 @@ def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: byte
     if it stays, or from the next `verify --fix` if this run is killed.
     """
     path = archive_dir / filename
+    if not path.name.lower().endswith(".eml"):  # The next run would not find it to give its name back
+        raise OSError(None, "its name does not end in .eml")
     aside = path.with_name(path.name + _ASIDE)
     if not _name_is_free(aside):
         raise OSError(None, f"{aside.name} is in the way")
@@ -999,7 +1001,8 @@ def _verify_single_file(args: tuple) -> tuple:
         current_hash = hashlib.sha256(_read_file(filepath)).hexdigest()
     except (FileNotFoundError, NotADirectoryError):
         # A folder that cannot be listed can hide the file that a killed run set aside
-        return ("set_aside" if os.path.lexists(archive_dir / f"{filename}{_ASIDE}") else "missing", filename)
+        set_aside = filepath.name.lower().endswith(".eml") and os.path.lexists(f"{filepath}{_ASIDE}")
+        return ("set_aside" if set_aside else "missing", filename)
     except (OSError, ValueError):  # ValueError for a null character in the name
         return ("unreadable", filename)
 
@@ -1086,25 +1089,12 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     # ── Phase 1: File integrity ──────────────────────────────────────────
 
-    # Files that a killed run set aside. One without .eml counts only if the index has
-    # its original name, and none that the index has as mail of its own.
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        names = [row[0] for row in conn.execute("SELECT filename FROM emails")]
-    root = archive.archive_dir.resolve()
-    own_mail = [archive.archive_dir / name for name in names if name.lower().endswith(_ASIDE)]
-    leftovers = {
+    # Files that a killed run set aside. The search ignores case on some systems.
+    leftovers = sorted(
         path
-        for path in (archive.archive_dir / f"{name}{_ASIDE}" for name in names)
-        if path.name.removesuffix(_ASIDE).strip(".")  # Not a folder, such as emails/
-        and path.is_relative_to(archive.archive_dir)
-        and not path.name.lower().endswith(f".eml{_ASIDE}")
-        and os.path.lexists(path)
-        and path.parent.resolve().is_relative_to(root)
-    }
-    leftovers.update(
-        path for path in archive.archive_dir.rglob(f"*{_ASIDE}") if path.name.lower().endswith(f".eml{_ASIDE}")
+        for path in archive.archive_dir.rglob(f"*{_ASIDE}")
+        if path.name.endswith(_ASIDE) and path.name.lower().endswith(f".eml{_ASIDE}")
     )
-    leftovers = sorted(path for path in leftovers if not _is_any_of(path, own_mail, unsure=True))
     if fix:
         still_aside = []
         for path in leftovers:
@@ -1152,10 +1142,6 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
                 status, filename = future.result()
                 eid, stored_hash = futures[future]
-                if status == "set_aside" and _is_any_of(
-                    archive.archive_dir / f"{filename}{_ASIDE}", own_mail, unsure=False
-                ):
-                    status = "missing"
                 if status == "ok":
                     ok_count += 1
                 elif status == "set_aside":  # Keeps its entry
@@ -1186,9 +1172,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         if check_dir.exists():
             for eml_file in check_dir.rglob("*.eml"):
                 rel_path = str(eml_file.relative_to(archive.archive_dir))
-                if rel_path not in indexed_files and not _is_any_of(
-                    eml_file, registered.get(_name_key(rel_path), ()), unsure=False
-                ):
+                if rel_path not in indexed_files and not _is_any_of(eml_file, registered.get(_name_key(rel_path), ())):
                     orphaned_files.append(rel_path)
 
     # Detect moved/renamed files by matching hashes
