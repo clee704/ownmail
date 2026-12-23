@@ -86,7 +86,7 @@ jobs:
         if: matrix.python-version == '3.12'
         working-directory: ownmail/sanitizer
         run: |
-          npm install --include=dev
+          npm ci --ignore-scripts --include=dev
           npx playwright install --with-deps chromium
 
       # The PDF renderer launches Chromium with its sandbox on, which Ubuntu
