@@ -2560,14 +2560,39 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
             cmd_verify(archive, fix=True)
         assert (temp_dir / "only.eml.DUPLICATE").exists()
 
-    def test_verify_does_not_call_a_file_unregistered_when_it_cannot_compare(self, same_hash, temp_dir, capsys):
+    def test_verify_fix_finds_a_moved_file_beside_a_similar_name_it_cannot_read(self, same_hash, temp_dir):
         archive = same_hash()
         (temp_dir / "emails").mkdir()
         (temp_dir / "emails" / "a.eml").write_bytes(b"Subject: a\n\n")
-        archive.db.mark_downloaded(_eid("a"), "a", "./emails/a.eml", content_hash="recorded")
-        with patch.object(Path, "lstat", side_effect=OSError(5, "Input/output error")):
-            cmd_verify(archive)
-        assert "On disk but not indexed" not in capsys.readouterr().out
+        moved = hashlib.sha256(b"Subject: a\n\n").hexdigest()
+        archive.db.mark_downloaded(_eid("moved"), "moved", "gone.eml", content_hash=moved)
+        archive.db.mark_downloaded(_eid("other"), "other", "emails/A.eml", content_hash="other")
+        lstat = Path.lstat
+
+        def fail(path):
+            if path.name == "A.eml":
+                raise PermissionError(13, "Permission denied")
+            return lstat(path)
+
+        with patch.object(Path, "lstat", fail):
+            cmd_verify(archive, fix=True)
+        with sqlite3.connect(archive.db.db_path) as conn:
+            query = "SELECT filename FROM emails WHERE provider_id = 'moved'"
+            assert conn.execute(query).fetchall() == [("emails/a.eml",)]
+
+    def test_verify_fix_keeps_the_entry_of_a_file_that_comes_back_meanwhile(self, same_hash, temp_dir):
+        archive = same_hash()
+        archive.db.mark_downloaded(_eid("a"), "a", "a.eml", content_hash="recorded")
+        verify = commands._verify_single_file
+
+        def restore_after(args):
+            result = verify(args)
+            (temp_dir / "a.eml").write_bytes(b"Subject: a\n\n")
+            return result
+
+        with patch.object(commands, "_verify_single_file", restore_after):
+            cmd_verify(archive, fix=True)
+        assert archive.db.get_downloaded_ids() == {"a"}
 
     def test_verify_fix_leaves_the_label_file_of_a_deleted_copy(self, same_hash, temp_dir):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")

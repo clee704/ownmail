@@ -22,8 +22,9 @@ Found by the reviews of TASK-184. All existed before it. Only item 6 can lose a 
 4. If a message is deleted while a rebuild of that single message runs, and another message gets its row number, the words of the first are added to the second.
 5. An entry without a file name stops verify with an error.
 6. Two identical messages are in Trash. If the web reader deletes one forever at the moment when verify --fix has compared them and deletes the other, both are gone.
-7. If verify --fix looks for a message while the web reader moves it to or from Trash, the message can look missing, and its entry is removed. The file stays, and scan registers it again.
+7. If verify --fix removes the entries of missing files at the moment when the web reader has recorded a move to or from Trash but not yet moved the file, the entry of that message is removed. The file stays, and scan registers it again.
 8. Scan waits forever on a named pipe whose name ends in .eml.
+9. On a case-sensitive disk, two registered names that differ only in case and are hard links to one file: verify --fix removes one entry and leaves its name on the disk, and later runs do not report it.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

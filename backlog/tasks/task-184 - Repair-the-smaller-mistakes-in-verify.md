@@ -55,5 +55,7 @@ A second review by gpt-6.3-astra found mistakes in those fixes, now fixed with t
 
 A third review by the same model also found that, where file searches ignore case, verify --fix could delete a file whose name ends in .DUPLICATE. It is now left alone. Accepted from Fable's second review: removing many duplicates is slower while another command writes to the index, because the names are read again after each write.
 
+From the fourth review: the entry of a missing file is removed only if the file is still missing at that moment, and a name that cannot be compared no longer hides a moved file.
+
 Among copies that are all in Trash, verify --fix now keeps the one trashed last. Before, it could keep the one that Trash deletes first, so the message disappeared too early. Dismissed: a row number at the largest possible value, which no archive reaches. Older mistakes outside this task went to a new task.
 <!-- SECTION:NOTES:END -->

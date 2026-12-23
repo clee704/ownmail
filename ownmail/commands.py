@@ -904,11 +904,11 @@ def _is_same_file(path: Path, other: Path) -> bool:
 
 
 def _is_any_of(path: Path, others: Iterable[Path]) -> bool:
-    """Tell whether a file is one of the others, or could be when it cannot look."""
+    """Tell whether a file is known to be one of the others."""
     try:
         return any(_is_same_file(path, other) for other in others)
     except OSError:
-        return True
+        return False
 
 
 def _read_file(path: Path) -> bytes:
@@ -1224,7 +1224,9 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 # Collect affected accounts before deleting
                 affected_accounts = set()
                 removed = 0
-                for entry in missing_entries:  # One that got another name meanwhile stays
+                for entry in missing_entries:  # One that got another name or its file back meanwhile stays
+                    if os.path.exists(archive.archive_dir / entry[1]):
+                        continue
                     for (account,) in conn.execute(
                         "DELETE FROM emails WHERE email_id = ? AND filename = ? RETURNING account", entry
                     ).fetchall():
