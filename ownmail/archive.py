@@ -649,7 +649,9 @@ class EmailArchive:
                         )
                         continue
 
-                    # Save to file
+                    # Save to file. Until the commit, no other command can register it.
+                    if not self._batch_conn.in_transaction:
+                        self._batch_conn.execute("BEGIN IMMEDIATE")
                     filepath, email_date = self._save_email(raw_data, msg_id, emails_dir, self._batch_conn)
 
                     if filepath:
@@ -661,6 +663,7 @@ class EmailArchive:
                             labels = self._labels_for_capture(provider.source_name, labels or [])
                             sidecar.write_labels(filepath, labels)
                         except OSError as e:
+                            self._batch_conn.commit()  # The next download can take long
                             print(f"\n  Error saving labels for {msg_id}: {e}")
                             failed_ids.append(msg_id)
                             error_count += 1
@@ -735,6 +738,7 @@ class EmailArchive:
                             flush=True,
                         )
                     else:
+                        self._batch_conn.commit()
                         error_count += 1
                         if progress:
                             progress.fail("storage", errors=1)
@@ -993,6 +997,10 @@ class EmailArchive:
             conn = sqlite3.connect(self.db.db_path)
 
         try:
+            if not conn.in_transaction and not self._is_already_tracked(conn, provider_id, account):
+                conn.execute("BEGIN IMMEDIATE")  # Wait for a command that is still saving the file
+            if self._has_entry(filepath, conn):
+                return "duplicate"
             return self._register_and_index(filepath, raw_data, provider_id, account, conn, fallback_date=fallback_date)
         except Exception as e:
             print(f"\n  Error registering {filepath}: {e}")

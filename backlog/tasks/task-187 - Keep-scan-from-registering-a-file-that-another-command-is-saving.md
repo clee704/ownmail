@@ -1,9 +1,10 @@
 ---
 id: TASK-187
 title: Keep scan from registering a file that another command is saving
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-23 17:07'
+updated_date: '2026-12-23 17:50'
 labels:
   - bug
 dependencies:
@@ -24,7 +25,15 @@ Found in the first review of TASK-186 and reproduced there with both `import` an
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A file that import or download is saving while scan runs ends up with one entry
-- [ ] #2 scan still registers files that no entry names
-- [ ] #3 A download does not use a file that a restore from Trash is still registering
+- [x] #1 A file that import or download is saving while scan runs ends up with one entry
+- [x] #2 scan still registers files that no entry names
+- [x] #3 A download does not use a file that a restore from Trash is still registering
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Decisions:
+- `scan` takes the write lock before it registers a file, and skips the file if an entry names it by then. It counts as a skipped duplicate. A message that is already registered needs no lock, so a scan that finds only duplicates still works while another command writes.
+- `download` takes the write lock before it saves a file, as `import` does. After a failed save it commits, so that other commands do not have to wait during the next download.
+<!-- SECTION:NOTES:END -->

@@ -9,7 +9,8 @@ import sys
 from concurrent.futures import ThreadPoolExecutor, wait
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
-from unittest.mock import patch
+from threading import Event
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -946,6 +947,64 @@ class TestBackupSidecarFailure:
         assert {temp_dir / name for (name,) in rows} == {path.with_stem(f"{path.stem}_2") for path in first.values()}
         assert not first["msg0"].exists()
 
+    def test_download_leaves_a_file_that_a_restore_is_registering(self, temp_dir):
+        archive = EmailArchive(temp_dir, {})
+        provider = self._provider()
+        provider.get_new_message_ids.return_value = (["msg0"], "new-state")
+        archive.backup(provider)
+        (path,) = self._files(archive).values()
+        email_id = _eid("msg0", provider.account)
+        archive.trash_email(email_id)
+        restored, saved = Event(), Event()
+        rename, write_labels = archive_module.rename_to_free_name, sidecar.write_labels
+
+        def rename_slowly(old, new):
+            result = rename(old, new)
+            if not restored.is_set():
+                restored.set()
+                saved.wait(timeout=1)  # The download waits for the lock instead
+            return result
+
+        def write_labels_after_the_save(*args):
+            saved.set()
+            write_labels(*args)
+
+        with (
+            ThreadPoolExecutor(1) as executor,
+            patch.object(archive_module, "rename_to_free_name", rename_slowly),
+            patch.object(sidecar, "write_labels", write_labels_after_the_save),
+        ):
+            restore = executor.submit(EmailArchive(temp_dir, {}).restore_email, email_id)
+            assert restored.wait(timeout=10)
+            provider.account = "other@example.com"
+            assert archive.backup(provider)["success_count"] == 1
+            assert restore.result()
+        with closing(sqlite3.connect(archive.db.db_path)) as conn:
+            files = dict(conn.execute("SELECT account, filename FROM emails").fetchall())
+        assert {account: temp_dir / name for account, name in files.items()} == {
+            "test@gmail.com": path,
+            "other@example.com": path.with_stem(f"{path.stem}_2"),
+        }
+
+    @pytest.mark.parametrize("failing", ["_save_email", "_labels_for_capture"])
+    def test_failed_save_does_not_block_other_commands(self, temp_dir, failing):
+        archive = EmailArchive(temp_dir, {})
+        provider = self._provider()
+        download = provider.download_message.side_effect
+        writes = []
+
+        def write_and_download(msg_id):
+            with closing(sqlite3.connect(archive.db.db_path, timeout=0)) as other:
+                other.execute("BEGIN IMMEDIATE")
+                writes.append(msg_id)
+            return download(msg_id)
+
+        provider.download_message.side_effect = write_and_download
+        failure = {"return_value": (None, None)} if failing == "_save_email" else {"side_effect": OSError("disk full")}
+        with patch.object(archive, failing, **failure):
+            assert archive.backup(provider)["error_count"] == 3
+        assert writes == ["msg0", "msg1", "msg2"]
+
     def test_failed_sidecar_write_stays_retryable(self, temp_dir):
         from unittest.mock import MagicMock, patch
 
@@ -1757,6 +1816,48 @@ class TestScanArchive:
         assert result["imported_count"] == 1
         eid = _eid("local:<manual@example.com>", "me@example.com")
         assert archive.db.get_email_by_id(eid) is not None
+
+    @pytest.mark.parametrize("command", ["import", "download"])
+    def test_scan_leaves_a_file_that_another_command_is_saving(self, temp_dir, sample_eml_simple, command):
+        """A scan that finds a file before its entry is there waits for the entry."""
+        archive, other = EmailArchive(temp_dir / "archive", {}), EmailArchive(temp_dir / "archive", {})
+        source = temp_dir / "source.eml"
+        source.write_bytes(sample_eml_simple)
+        name = "read_metadata" if command == "import" else "write_labels"  # Called after the file is saved
+        after_the_save = getattr(sidecar, name)
+        found, scans = [], []
+
+        def scan_meanwhile(*args):
+            if not found:
+                found.extend(other.unregistered_files(other.db.get_tracked_filenames()))
+                for filename in found:
+                    path = archive.archive_dir / filename
+                    scans.append(executor.submit(other.register_scanned_email, path, account="b@example.com"))
+                wait(scans, timeout=1)
+            return after_the_save(*args)
+
+        with ThreadPoolExecutor(1) as executor, patch.object(sidecar, name, scan_meanwhile):
+            if command == "import":
+                assert archive.import_email(source, account="a@example.com") == "imported"
+            else:
+                provider = MagicMock(account="a@example.com", source_name="synthetic")
+                provider.get_new_message_ids.return_value = (["1"], "new-state")
+                provider.download_message.return_value = (sample_eml_simple, [])
+                assert archive.backup(provider)["success_count"] == 1
+            assert [scan.result() for scan in scans] == ["duplicate"]
+        assert [(account, filename) for account, filename, _, _ in _imported(archive)] == [
+            ("a@example.com", Path(found[0]).name)
+        ]
+
+    def test_scan_finds_a_duplicate_while_another_command_writes(self, temp_dir, sample_eml_simple):
+        archive = EmailArchive(temp_dir, {})
+        path = temp_dir / "first.eml"
+        path.write_bytes(sample_eml_simple)
+        archive.scan_archive(account="me@example.com")
+        path.with_name("second.eml").write_bytes(sample_eml_simple)
+        with closing(sqlite3.connect(archive.db.db_path)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            assert archive.scan_archive(account="me@example.com")["duplicate_count"] == 1
 
     def test_scan_skips_already_tracked_files(self, temp_dir, sample_eml_simple):
         """Files already tracked in the DB are not re-registered."""
