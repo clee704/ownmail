@@ -291,6 +291,11 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zc | TASK-186 | high | Found in the TASK-185 review: importing another account's copy of a message replaces the first file; needs approval because it changes how mail files are written |
 | 23zd | TASK-187 | medium | Found in the TASK-186 review: `scan` can register a file that a running import or download has saved but not yet registered, so two entries name one file |
 | 23ze | TASK-188 | medium | Found while TASK-187 landed: a server restarted on a busy computer gives up on the sanitizer worker after 5 seconds and does not start |
+| 23zf | TASK-189 | medium | Found in the connector test of TASK-159.3: every search prints its terms, so they end up in the server's log |
+| 23zg | TASK-190 | medium | Found from a warning in Settings: one deleted message makes every later run report a failure |
+| 23zh | TASK-191 | low | The shortest download interval is 15 minutes, although a run takes about one |
+| 23zi | TASK-193 | medium | Found in the connector test of TASK-159.3: some bodies are mostly markup and lose their end at the size limit |
+| 23zj | TASK-192 | medium | Needs the user's decision: one unknown tag keeps a message out of the archive |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
