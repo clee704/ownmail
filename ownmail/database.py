@@ -494,19 +494,6 @@ class ArchiveDatabase:
             conn.execute("DELETE FROM sync_state WHERE key = ?", (state_key,))
             conn.commit()
 
-    def delete_account_sync_state(self, account: str) -> None:
-        """Delete all sync state for an account.
-
-        This forces a full re-sync on the next backup.
-
-        Args:
-            account: Email address
-        """
-        prefix = f"{account}/"
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            conn.execute("DELETE FROM sync_state WHERE key LIKE ?", (prefix + "%",))
-            conn.commit()
-
     # Legacy methods for backward compatibility
     def get_history_id(self, account: str = None) -> str | None:
         """Get Gmail history ID for an account."""
@@ -967,11 +954,14 @@ class ArchiveDatabase:
             conn = sqlite3.connect(self.db_path)
 
         try:
+            # The search index keeps the words of a deleted message, so its row number is not used again.
             conn.execute(
                 """
                 INSERT OR REPLACE INTO emails
-                (email_id, provider_id, filename, downloaded_at, content_hash, account, email_date)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                (rowid, email_id, provider_id, filename, downloaded_at, content_hash, account, email_date)
+                VALUES (1 + max(ifnull((SELECT max(rowid) FROM emails), 0),
+                                ifnull((SELECT rowid FROM emails_fts ORDER BY rowid DESC LIMIT 1), 0)),
+                        ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (email_id, provider_id, filename, datetime.now().isoformat(), content_hash, account, email_date),
             )

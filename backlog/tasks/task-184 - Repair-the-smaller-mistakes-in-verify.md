@@ -1,9 +1,10 @@
 ---
 id: TASK-184
 title: Repair the smaller mistakes in verify
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-22 18:35'
+updated_date: '2026-12-23 03:49'
 labels:
   - bug
 dependencies: []
@@ -34,3 +35,17 @@ Found by the reviews of TASK-183. None deletes a mail file.
 <!-- AC:BEGIN -->
 - [ ] #1 Each case above has a test and is fixed or documented
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Fixed with tests: 1, 3, 4, 5, 6, 10, 11, 12, and the ./old.eml half of 7. Documented in docs/archive.md, with tests: the link half of 7, and 8, because deleting label files needs a decision.
+
+Item 2: a new message no longer gets a row number that the search index still knows, so it cannot match the words of a deleted message. This also covers mail deleted forever in the web reader. The old words still go only with a rebuild. No schema change.
+
+Item 9 was already fixed by TASK-165: removing duplicates clears the index marks, and verify reports the messages that wait for a rebuild. A test now covers it.
+
+Item 12: a set-aside file without .eml is restored only if the index has its original name and it is inside the archive.
+
+A test for counting fixed duplicates relied on item 1 and now uses an unreadable copy. delete_account_sync_state had no callers and is removed.
+<!-- SECTION:NOTES:END -->

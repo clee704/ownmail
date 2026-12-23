@@ -374,23 +374,18 @@ class TestPerAccountOperations:
         assert db.get_sync_state("alice@gmail.com", "history_id") == "alice_history"
         assert db.get_sync_state("bob@gmail.com", "history_id") == "bob_history"
 
-    def test_delete_account_sync_state(self, temp_dir):
-        """Test deleting all sync state for an account."""
-        db = ArchiveDatabase(temp_dir)
-
-        # Set multiple keys for two accounts
-        db.set_sync_state("alice@gmail.com", "history_id", "alice_history")
-        db.set_sync_state("alice@gmail.com", "sync_state", "alice_sync")
-        db.set_sync_state("bob@gmail.com", "history_id", "bob_history")
-
-        # Delete all sync state for alice
-        db.delete_account_sync_state("alice@gmail.com")
-
-        # Alice's state should be gone
-        assert db.get_sync_state("alice@gmail.com", "history_id") is None
-        assert db.get_sync_state("alice@gmail.com", "sync_state") is None
-        # Bob's state should be untouched
-        assert db.get_sync_state("bob@gmail.com", "history_id") == "bob_history"
+    @pytest.mark.parametrize("deleted", ["first", "last"])
+    def test_a_new_message_never_matches_the_words_of_a_deleted_one(self, temp_dir, deleted):
+        db = ArchiveDatabase(temp_dir / "test.db")
+        ids = {"first": "a" * 24, "last": "b" * 24}
+        for name, email_id in ids.items():
+            db.mark_downloaded(email_id, name, f"{name}.eml")
+            db.index_email(email_id, f"word{name}", "", "", "", "", "")
+        db.permanently_delete_emails([ids[deleted]])
+        db.mark_downloaded("c" * 24, "new", "new.eml")
+        db.index_email("c" * 24, "other", "", "", "", "", "")
+        assert db.search(f"word{deleted}", include_unknown=True) == []
+        assert len(db.search("other", include_unknown=True)) == 1
 
     def test_get_downloaded_ids_per_account(self, temp_dir):
         """Test getting downloaded IDs filtered by account."""
