@@ -51,5 +51,7 @@ A test for counting fixed duplicates relied on item 1 and now uses an unreadable
 
 Reviews (gpt-6.3-astra, Fable) found no new way to delete the only copy of a message. Fixed from them: a registered file whose name ends in .duplicate is never renamed; an entry that gets another name during the check stays; a similar name counts as the same file only if the disk says so; entries that name a folder or hold a null character no longer stop verify; duplicate removal is fast again.
 
+A second review by gpt-6.3-astra found mistakes in those fixes, now fixed with tests: an entry that another command adds during the removal, under a similar name, keeps its file; a copy that moves to Trash meanwhile no longer stops verify; a copy stays if a similar name cannot be compared; registered mail is recognized when its entry has the full path; a file such as emails.duplicate is not renamed for an entry that names a folder; and a missing message is reported even if the file beside it that ends in .duplicate is mail of its own.
+
 Among copies that are all in Trash, verify --fix now keeps the one trashed last. Before, it could keep the one that Trash deletes first, so the message disappeared too early. Dismissed: a row number at the largest possible value, which no archive reaches. Older mistakes outside this task went to a new task.
 <!-- SECTION:NOTES:END -->

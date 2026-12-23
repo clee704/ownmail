@@ -18,6 +18,7 @@ import stat
 import sys
 import time
 import unicodedata
+from collections.abc import Iterable
 from contextlib import closing
 from datetime import timezone
 from email.utils import parsedate_to_datetime
@@ -805,9 +806,10 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     """Delete extra copies of archived files, comparing bytes because recorded hashes can be wrong.
 
     Of files with the same bytes, one outside Trash stays before one in Trash,
-    which empties itself, then the one trashed last, and then the newest. All survivors are chosen before
-    anything is deleted. An entry goes only after its file, so a file that is
-    kept also keeps its entry, and the next run finishes an interrupted one.
+    which empties itself, then the one trashed last, and then the newest. All
+    survivors are chosen before anything is deleted. An entry goes only after
+    its file, so a file that is kept also keeps its entry, and the next run
+    finishes an interrupted one.
 
     Returns the numbers of removed entries and files, and descriptions of files
     that share a recorded hash but were kept.
@@ -838,10 +840,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
             kept.append(f"{', '.join(survivors[contents][1] for contents in different)} (different messages)")
 
     similar = {}  # Name key -> rowids
-    if extra:
-        for rowid, filename in conn.execute("SELECT rowid, filename FROM emails WHERE filename IS NOT NULL"):
-            similar.setdefault(_name_key(filename), []).append(rowid)
-
+    version = None  # Changes when another connection writes
     removed_entries = removed_files = 0
     for (filename, contents), rowids in extra.items():
         with conn:
@@ -851,15 +850,23 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
             except sqlite3.OperationalError as e:
                 kept.append(f"{filename} and any later copies ({e})")
                 break
+            if version != (version := conn.execute("PRAGMA data_version").fetchone()[0]):
+                similar = {}
+                for rowid, name in conn.execute("SELECT rowid, filename FROM emails WHERE filename IS NOT NULL"):
+                    similar.setdefault(_name_key(name), []).append(rowid)
             # An entry that stays can name the same file in another way.
-            naming = {
-                rowid: name
-                for rowid, name in conn.execute(
-                    "SELECT rowid, filename FROM emails WHERE filename = ? OR rowid IN (SELECT value FROM json_each(?))",
-                    (filename, json.dumps(similar[_name_key(filename)])),
-                )
-                if name == filename or _is_same_file(archive_dir / filename, archive_dir / name)
-            }
+            try:
+                naming = {
+                    rowid: name
+                    for rowid, name in conn.execute(
+                        "SELECT rowid, filename FROM emails WHERE rowid IN (SELECT value FROM json_each(?))",
+                        (json.dumps(similar.get(_name_key(filename), [])),),
+                    )
+                    if name == filename or _is_same_file(archive_dir / filename, archive_dir / name)
+                }
+            except OSError as e:
+                kept.append(f"{filename} ({e.strerror})")
+                continue
             rowids = [rowid for rowid in rowids if naming.get(rowid) == filename]
             if not rowids:
                 kept.append(f"{filename} (changed during this check)")
@@ -889,10 +896,19 @@ def _name_key(filename: str) -> str:
 
 
 def _is_same_file(path: Path, other: Path) -> bool:
+    """Tell whether two names lead to one file. Raises OSError when it cannot look."""
     try:
         return os.path.samestat(path.lstat(), other.lstat())
-    except (OSError, ValueError):  # ValueError for a null character in the name
+    except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError for a null character in the name
         return False
+
+
+def _is_any_of(path: Path, others: Iterable[Path], unsure: bool) -> bool:
+    """Tell whether a file is one of the others, or return `unsure` when that cannot be found out."""
+    try:
+        return any(_is_same_file(path, other) for other in others)
+    except OSError:
+        return unsure
 
 
 def _read_file(path: Path) -> bytes:
@@ -983,7 +999,7 @@ def _verify_single_file(args: tuple) -> tuple:
         current_hash = hashlib.sha256(_read_file(filepath)).hexdigest()
     except (FileNotFoundError, NotADirectoryError):
         # A folder that cannot be listed can hide the file that a killed run set aside
-        return ("set_aside" if os.path.lexists(f"{filepath}{_ASIDE}") else "missing", filename)
+        return ("set_aside" if os.path.lexists(archive_dir / f"{filename}{_ASIDE}") else "missing", filename)
     except (OSError, ValueError):  # ValueError for a null character in the name
         return ("unreadable", filename)
 
@@ -1073,23 +1089,22 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     # Files that a killed run set aside. One without .eml counts only if the index has
     # its original name, and none that the index has as mail of its own.
     with closing(sqlite3.connect(db_path)) as conn, conn:
-        named = {archive.archive_dir / row[0] for row in conn.execute("SELECT filename FROM emails")}
+        names = [row[0] for row in conn.execute("SELECT filename FROM emails")]
     root = archive.archive_dir.resolve()
-    aside = {
-        path.with_name(path.name + _ASIDE) for path in named if path.name and path.is_relative_to(archive.archive_dir)
-    }
+    own_mail = [archive.archive_dir / name for name in names if name.lower().endswith(_ASIDE)]
     leftovers = {
         path
-        for path in aside
-        if not path.name.lower().endswith(f".eml{_ASIDE}")
+        for path in (archive.archive_dir / f"{name}{_ASIDE}" for name in names)
+        if path.name.removesuffix(_ASIDE).strip(".")  # Not a folder, such as emails/
+        and path.is_relative_to(archive.archive_dir)
+        and not path.name.lower().endswith(f".eml{_ASIDE}")
         and os.path.lexists(path)
         and path.parent.resolve().is_relative_to(root)
     }
     leftovers.update(
         path for path in archive.archive_dir.rglob(f"*{_ASIDE}") if path.name.lower().endswith(f".eml{_ASIDE}")
     )
-    own_mail = {_name_key(str(path)) for path in named}
-    leftovers = sorted(path for path in leftovers if _name_key(str(path)) not in own_mail)
+    leftovers = sorted(path for path in leftovers if not _is_any_of(path, own_mail, unsure=True))
     if fix:
         still_aside = []
         for path in leftovers:
@@ -1137,6 +1152,10 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
                 status, filename = future.result()
                 eid, stored_hash = futures[future]
+                if status == "set_aside" and _is_any_of(
+                    archive.archive_dir / f"{filename}{_ASIDE}", own_mail, unsure=False
+                ):
+                    status = "missing"
                 if status == "ok":
                     ok_count += 1
                 elif status == "set_aside":  # Keeps its entry
@@ -1167,8 +1186,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         if check_dir.exists():
             for eml_file in check_dir.rglob("*.eml"):
                 rel_path = str(eml_file.relative_to(archive.archive_dir))
-                if rel_path not in indexed_files and not any(
-                    _is_same_file(eml_file, path) for path in registered.get(_name_key(rel_path), ())
+                if rel_path not in indexed_files and not _is_any_of(
+                    eml_file, registered.get(_name_key(rel_path), ()), unsure=False
                 ):
                     orphaned_files.append(rel_path)
 

@@ -14,13 +14,16 @@ ordinal: 158000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Found by the reviews of TASK-184. All existed before it, and none deletes the only copy of a message.
+Found by the reviews of TASK-184. All existed before it. Only item 6 can lose a message.
 
 1. Two identical messages that are both moved to new names: verify --fix updates one entry, removes the other, and leaves its file unregistered until the next scan.
 2. Verify looks for unregistered files only in emails/ and sources/, and only for names ending in lowercase .eml, but scan also finds others. An archive with such files can report that all checks passed.
 3. An extra copy that another entry names with an absolute path, or through a linked folder, is deleted, and that entry is left without a file until the next verify --fix.
 4. If a message is deleted while a rebuild of that single message runs, and another message gets its row number, the words of the first are added to the second.
 5. An entry without a file name stops verify with an error.
+6. Two identical messages are in Trash. If the web reader deletes one forever at the moment when verify --fix has compared them and deletes the other, both are gone.
+7. If verify --fix looks for a message while the web reader moves it to or from Trash, the message can look missing, and its entry is removed. The file stays, and scan registers it again.
+8. Scan waits forever on a named pipe whose name ends in .eml.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria

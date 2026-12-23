@@ -2482,7 +2482,73 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
         cmd_verify(archive, fix=True)
         assert (temp_dir / f"{name}.duplicate").exists() and not (temp_dir / name).exists()
         with sqlite3.connect(archive.db.db_path) as conn:
-            assert ("other",) in conn.execute("SELECT provider_id FROM emails").fetchall()
+            assert conn.execute("SELECT provider_id FROM emails").fetchall() == [("other",)]
+
+    def test_verify_fix_never_renames_mail_registered_by_its_full_path(self, same_hash, temp_dir, monkeypatch):
+        archive = same_hash()
+        (temp_dir / "mail.txt.duplicate").write_bytes(b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("gone"), "gone", "mail.txt", content_hash="gone")
+        archive.db.mark_downloaded(_eid("other"), "other", str(temp_dir / "mail.txt.duplicate"), content_hash="other")
+        monkeypatch.chdir(temp_dir.parent)
+        cmd_verify(EmailArchive(Path(temp_dir.name), {}), fix=True)
+        assert (temp_dir / "mail.txt.duplicate").exists() and not (temp_dir / "mail.txt").exists()
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute("SELECT provider_id FROM emails").fetchall() == [("other",)]
+
+    def test_verify_fix_leaves_a_file_named_after_a_missing_folder(self, same_hash, temp_dir):
+        archive = same_hash()
+        (temp_dir / "emails.duplicate").write_text("not mail")
+        archive.db.mark_downloaded(_eid("folder"), "folder", "emails/", content_hash="recorded")
+        cmd_verify(archive, fix=True)
+        assert (temp_dir / "emails.duplicate").exists() and not (temp_dir / "emails").exists()
+
+    def test_verify_fix_keeps_a_file_that_another_command_registers_meanwhile(self, same_hash, temp_dir):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n", b1=b"Subject: b\n\n", b2=b"Subject: b\n\n")
+
+        # Registers another name for the second copy as soon as the first is removed
+        class Connection(sqlite3.Connection):
+            def __exit__(self, *args):
+                result = super().__exit__(*args)
+                if not (temp_dir / "b1.eml").exists() and not archive.db.is_downloaded("late"):
+                    archive.db.mark_downloaded(_eid("late"), "late", "./old.eml", content_hash="another hash")
+                return result
+
+        with closing(sqlite3.connect(archive.db.db_path, factory=Connection)) as conn:
+            commands._remove_duplicates(conn, archive.archive_dir)
+        assert archive.db.is_downloaded("late")
+        assert (temp_dir / "old.eml").exists()
+
+    def test_verify_fix_continues_when_a_copy_moves_to_trash_meanwhile(self, same_hash, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        digest, seen = commands._file_digest, []
+
+        def trash_after(folder, filename):
+            result = digest(folder, filename)
+            seen.append(filename)
+            if seen == ["new.eml", "old.eml"]:
+                assert archive.trash_email(_eid("old"))
+            return result
+
+        with patch.object(commands, "_file_digest", trash_after):
+            cmd_verify(archive, fix=True)
+        assert "old.eml (changed during this check)" in capsys.readouterr().out
+        with sqlite3.connect(archive.db.db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM emails").fetchone()[0] == 2
+
+    def test_verify_fix_keeps_a_copy_when_it_cannot_compare_a_similar_name(self, same_hash, temp_dir, capsys):
+        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
+        archive.db.mark_downloaded(_eid("alone"), "alone", "OLD.eml", content_hash="another hash")
+        lstat = Path.lstat
+
+        def fail(path):
+            if path.name == "OLD.eml":
+                raise OSError(5, "Input/output error")
+            return lstat(path)
+
+        with patch.object(Path, "lstat", fail):
+            cmd_verify(archive, fix=True)
+        assert (temp_dir / "old.eml").exists()
+        assert "old.eml (Input/output error)" in capsys.readouterr().out
 
     def test_verify_fix_ignores_an_entry_that_names_a_folder(self, same_hash, temp_dir):
         archive = same_hash()
