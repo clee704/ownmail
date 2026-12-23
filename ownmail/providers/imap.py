@@ -10,6 +10,8 @@ import email
 import imaplib
 import json
 import re
+import socket
+import ssl
 import time
 from email.parser import BytesHeaderParser
 
@@ -22,6 +24,7 @@ DEFAULT_PORT = 993  # IMAPS
 FETCH_BATCH_SIZE = 500  # UIDs per FETCH command (headers)
 FETCH_BODY_BATCH_SIZE = 25  # UIDs per FETCH command (full messages)
 FOLDER_BATCH_DELAY = 0.1  # Seconds between folder scans
+CONNECTION_TIMEOUT = 60  # Seconds without any data, not the time a whole fetch may take
 
 # Gmail-specific IMAP settings
 GMAIL_IMAP_HOST = "imap.gmail.com"
@@ -41,6 +44,38 @@ _ALL_MAIL_ROLE_SEARCH = {
     roles.INBOX: 'X-GM-RAW "in:inbox"',
     roles.DRAFTS: "DRAFT",
 }
+
+
+class _ImapSocket(ssl.SSLSocket):
+    """A socket that ends its connection once a read has timed out.
+
+    The answer to a timed-out command can still arrive. On a connection that
+    stayed usable, the next command would take it as its own, and a message
+    could be saved under the ID of another.
+    """
+
+    def read(self, *args):
+        try:
+            return super().read(*args)
+        except TimeoutError:
+            try:
+                self.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            raise
+
+
+def connect(host: str, port: int = DEFAULT_PORT) -> imaplib.IMAP4_SSL:
+    """Open an IMAP connection to a server that proves it is the named host."""
+    # Without a context, imaplib accepts any certificate
+    context = ssl.create_default_context()
+    context.sslsocket_class = _ImapSocket
+    try:
+        return imaplib.IMAP4_SSL(host, port, ssl_context=context, timeout=CONNECTION_TIMEOUT)
+    except ssl.SSLCertVerificationError as e:
+        raise ConnectionError(
+            f"The certificate of {host} could not be verified, so no password was sent: {e.verify_message}"
+        ) from e
 
 
 def parse_list_response(folder_data) -> list[tuple[str, str, str]]:
@@ -209,7 +244,7 @@ class ImapProvider(EmailProvider):
             raise RuntimeError(f"No password found for {self._account}. Run 'ownmail setup' first.")
 
         try:
-            self._conn = imaplib.IMAP4_SSL(self._host, self._port)
+            self._conn = connect(self._host, self._port)
             self._conn.login(self._account, password)
             print(f"✓ Connected to {self._host} as {self._account}", flush=True)
         except imaplib.IMAP4.error as e:
