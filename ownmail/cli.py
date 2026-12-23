@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 
 from ownmail import __version__, roles
@@ -1176,7 +1177,11 @@ Examples:
         help="Verify archive integrity (files, hashes, database)",
         description="Check file integrity, detect orphans, and validate database health.",
     )
-    verify_parser.add_argument("--fix", action="store_true", help="Fix issues (remove stale DB entries, rebuild FTS)")
+    verify_parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Fix issues: update moved paths, remove stale entries, and delete duplicate mail files",
+    )
     _add_global_opts(verify_parser)
 
     # sync-check command
@@ -1512,7 +1517,9 @@ Examples:
             elif args.command == "verify":
                 from ownmail.commands import cmd_verify
 
-                cmd_verify(archive, args.fix, args.verbose)
+                # A download can replace the copy that --fix is about to keep
+                with DownloadLock(archive_root) if args.fix else nullcontext():
+                    cmd_verify(archive, args.fix, args.verbose)
             elif args.command == "sync-check":
                 from ownmail.commands import cmd_sync_check
 
