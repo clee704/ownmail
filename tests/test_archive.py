@@ -1,5 +1,13 @@
 """Tests for EmailArchive class."""
 
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
 import pytest
 
 from ownmail import GmailArchive, sidecar
@@ -1598,6 +1606,42 @@ class TestScanArchive:
         captured = capsys.readouterr()
         assert "would register" in captured.out
 
+    def test_scan_does_not_wait_for_a_named_pipe(self, temp_dir):
+        os.mkfifo(temp_dir / "pipe.eml")
+        script = (
+            "import sys; from pathlib import Path; from ownmail.archive import EmailArchive; "
+            "print(EmailArchive(Path(sys.argv[1]), {}).scan_archive())"
+        )
+        source = Path(__file__).parent.parent
+        done = subprocess.run(
+            [sys.executable, "-c", script, str(temp_dir)], cwd=source, capture_output=True, text=True, timeout=30
+        )
+        assert "pipe.eml: is not a file" in done.stdout and "'error_count': 1" in done.stdout, done.stderr
+
+    def test_scan_registers_a_file_reached_through_two_links_once(self, temp_dir):
+        archive = EmailArchive(temp_dir / "archive", {})
+        (temp_dir / "mail" / "old").mkdir(parents=True)
+        (temp_dir / "mail" / "old" / "a.eml").write_bytes(b"Subject: a\n\n")
+        (temp_dir / "archive" / "sources").symlink_to(temp_dir / "mail")
+        (temp_dir / "archive" / "emails").symlink_to("sources/old")
+        assert len(archive.unregistered_files(set())) == 1
+
+    def test_scan_skips_a_file_registered_under_another_case(self, temp_dir):
+        archive = EmailArchive(temp_dir, {})
+        archive.db.mark_downloaded(_eid("a"), "a", "a.eml")
+        (temp_dir / "a.EML").write_bytes(b"Subject: a\n\n")
+        same = (temp_dir / "a.eml").exists()  # Depends on the disk
+        assert archive.scan_archive(account="me@example.com")["imported_count"] == (0 if same else 1)
+
+    def test_scan_skips_a_file_registered_through_a_link(self, temp_dir):
+        archive = EmailArchive(temp_dir / "archive", {})
+        (temp_dir / "mail").mkdir()
+        (temp_dir / "mail" / "a.eml").write_bytes(b"Subject: a\n\n")
+        (temp_dir / "archive" / "sources").symlink_to(temp_dir / "mail")
+        (temp_dir / "archive" / "emails").symlink_to("sources")
+        archive.db.mark_downloaded(_eid("a"), "a", "emails/a.eml")
+        assert archive.scan_archive(account="me@example.com")["imported_count"] == 0
+
     def test_scan_no_untracked_files(self, temp_dir, capsys):
         """No untracked files scans cleanly without crashing."""
         archive = EmailArchive(temp_dir, {})
@@ -1818,6 +1862,58 @@ class TestTrashSidecarHandling:
         """Trashing an unknown id should report failure."""
         archive = EmailArchive(temp_dir, {})
         assert archive.trash_email("nope") is False
+
+    def test_failed_move_changes_neither_entry_nor_file(self, temp_dir):
+        archive, email_id, filepath = self._archive_with_email(temp_dir)
+        with patch.object(Path, "rename", side_effect=PermissionError), pytest.raises(PermissionError):
+            archive.trash_email(email_id)
+        assert archive.db.get_trash_count() == 0
+        assert filepath.exists()
+
+    @pytest.mark.parametrize("action", ["trash_email", "restore_email"])
+    @pytest.mark.parametrize("relative", [False, True])
+    def test_move_keeps_another_file_that_has_the_name(self, temp_dir, monkeypatch, action, relative):
+        archive, email_id, filepath = self._archive_with_email(temp_dir)
+        if relative:
+            monkeypatch.chdir(temp_dir)
+            archive.archive_dir = Path(".")
+        content = filepath.read_bytes()
+        taken = temp_dir / "trash" / f"{email_id}.eml"
+        if action == "restore_email":
+            archive.trash_email(email_id)
+            taken = filepath
+        taken.parent.mkdir(exist_ok=True)
+        taken.write_bytes(b"Subject: other\n\n")
+        assert getattr(archive, action)(email_id)
+        assert taken.read_bytes() == b"Subject: other\n\n"
+        moved = temp_dir / archive.db.get_email_by_id(email_id)[1]
+        assert moved.read_bytes() == content
+        assert (moved.name, moved.parent.parent) == (taken.name, taken.parent)
+        assert sidecar.read_labels(moved) == ["Work"]
+
+    def test_restore_finds_a_file_that_never_moved_to_trash(self, temp_dir):
+        archive, email_id, filepath = self._archive_with_email(temp_dir)
+        archive.trash_email(email_id)
+        (temp_dir / "trash" / f"{email_id}.eml").rename(filepath)
+        assert archive.restore_email(email_id)
+        assert temp_dir / archive.db.get_email_by_id(email_id)[1] == filepath
+
+    def test_failed_commit_moves_the_file_back(self, temp_dir):
+        archive, email_id, filepath = self._archive_with_email(temp_dir)
+        writing = archive.db.writing
+
+        @contextmanager
+        def fail_at_the_end(conn=None):
+            with writing(conn) as own:
+                yield own
+                if conn is None:
+                    assert not filepath.exists()
+                    raise sqlite3.OperationalError("disk is full")
+
+        with patch.object(archive.db, "writing", fail_at_the_end), pytest.raises(sqlite3.OperationalError):
+            archive.trash_email(email_id)
+        assert archive.db.get_trash_count() == 0
+        assert filepath.exists()
 
     def test_restore_untrashed_email_returns_false(self, temp_dir):
         """Restoring an email that isn't trashed should report failure."""

@@ -543,7 +543,8 @@ ownmail sync-check
 
 Plain `ownmail verify` changes nothing. With `--fix`:
 
-- A moved or renamed file gets its new path in the index.
+- A moved or renamed file gets its new path in the index, unless it was moved into
+  or out of the `trash` folder by hand. Use the web reader for that.
 - An index entry whose file is gone is removed, and the next download of that
   account checks the whole mailbox again.
 - Duplicates are removed. This is the only step that deletes mail files. A file is
@@ -557,10 +558,18 @@ Plain `ownmail verify` changes nothing. With `--fix`:
   read, and copies whose name does not end in `.eml`. Run `ownmail rebuild`
   afterwards to restore the search index. If the command is killed, a file can
   keep the ending `.eml.duplicate`. The next `ownmail verify --fix` restores its
-  name and continues.
+  name and continues, so do not give other mail files that ending.
 
-Everything else is only reported: files whose content changed, files that are not
-in the index, and mail that carries a trash or spam label.
+Two rare cases to know about:
+
+- If you permanently delete a message in the web reader while `ownmail verify --fix`
+  removes its duplicate, both copies are gone.
+- On a disk that distinguishes upper and lower case, two entries can have names that
+  differ only in case and are hard links to one file. One entry is removed, and its
+  name stays on the disk without a report.
+
+Everything else is only reported: files whose content changed, `.eml` files anywhere
+in the archive folder that are not in the index, and mail that carries a trash or spam label.
 
 `ownmail verify --fix` and `ownmail download` do not run at the same time on one
 archive. The one that starts second stops with exit code 75, and can be run again

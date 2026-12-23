@@ -1,10 +1,10 @@
 ---
 id: TASK-184
 title: Repair the smaller mistakes in verify
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-22 18:35'
-updated_date: '2026-12-23 03:59'
+updated_date: '2026-12-23 05:52'
 labels:
   - bug
 dependencies: []
@@ -33,7 +33,7 @@ Found by the reviews of TASK-183. None deletes a mail file.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each case above has a test and is fixed or documented
+- [x] #1 Each case above has a test and is fixed or documented
 <!-- AC:END -->
 
 ## Implementation Notes

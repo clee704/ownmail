@@ -12,7 +12,8 @@ import stat
 import sys
 import tempfile
 import time
-from collections.abc import Iterable
+import unicodedata
+from collections.abc import Callable, Iterable
 from contextlib import closing
 from datetime import datetime, timezone
 from email.parser import BytesHeaderParser
@@ -29,6 +30,45 @@ from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
 from ownmail.providers.base import EmailProvider
 from ownmail.threads import refresh_threads
+
+
+def read_file(path: Path) -> bytes:
+    """Read a file, but nothing that could block, such as a named pipe."""
+    if not stat.S_ISREG(path.stat().st_mode):
+        raise OSError(None, "is not a file")
+    return path.read_bytes()
+
+
+def full_name(archive_dir: Path, filename: str, folders: dict[str, str]) -> str:
+    """Return the absolute name of an archived file, without links in its folder. `folders` caches those."""
+    folder, name = os.path.split(filename)
+    if folder not in folders:
+        try:
+            folders[folder] = os.path.realpath(archive_dir / folder)
+        except (OSError, ValueError):  # ValueError for a null character in the name
+            folders[folder] = str(archive_dir / folder)
+    return os.path.join(folders[folder], name)
+
+
+def name_key(filename: str) -> str:
+    """Return a value that is equal for names that some disk takes for one file, such as `./A.eml` and `a.eml`."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFD", os.path.normpath(filename)).casefold())
+
+
+def is_same_file(path: Path, other: Path) -> bool:
+    """Tell whether two names lead to one file. Raises OSError when it cannot look."""
+    try:
+        return os.path.samestat(path.lstat(), other.lstat())
+    except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError for a null character in the name
+        return False
+
+
+def _is_any_of(path: Path, others: Iterable[Path]) -> bool:
+    """Tell whether a file is known to be one of the others."""
+    try:
+        return any(is_same_file(path, other) for other in others)
+    except OSError:
+        return False
 
 
 class EmailArchive:
@@ -209,22 +249,13 @@ class EmailArchive:
         Returns:
             True if successful, False if email not found
         """
-        # Build trash filename from email_id
         trash_filename = f"trash/{email_id}.eml"
-        original_filename = self.db.trash_email(email_id, trash_filename)
-        if not original_filename:
-            return False
 
-        # Move file (and its label sidecar, if any - they travel together)
-        src = self.archive_dir / original_filename
-        dst = self.archive_dir / trash_filename
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if src.exists():
-            src.rename(dst)
-        src_sidecar = sidecar.sidecar_path(src)
-        if src_sidecar.exists():
-            src_sidecar.rename(sidecar.sidecar_path(dst))
-        return True
+        def change(conn):
+            original_filename = self.db.trash_email(email_id, trash_filename, conn=conn)
+            return original_filename and (original_filename, trash_filename)
+
+        return self._move_with_entry(email_id, change)
 
     def restore_email(self, email_id: str) -> bool:
         """Restore an email from trash.
@@ -234,16 +265,43 @@ class EmailArchive:
         Returns:
             True if successful, False if email not found/not trashed
         """
-        result = self.db.restore_email(email_id)
-        if not result:
-            return False
+        return self._move_with_entry(email_id, lambda conn: self.db.restore_email(email_id, conn=conn))
 
-        current_filename, original_filename = result
-        src = self.archive_dir / current_filename
-        dst = self.archive_dir / original_filename
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        if src.exists():
-            src.rename(dst)
+    def _move_with_entry(self, email_id: str, change: Callable[[sqlite3.Connection], tuple[str, str] | None]) -> bool:
+        """Move a message to the name that a change of its index entry gives it.
+
+        Both happen under the write lock, so verify never takes the file for missing.
+        If another file has the new name, the message goes to a new folder beside it.
+
+        Args:
+            email_id: Email ID of the message
+            change: Updates the entry and returns its old and new filename, or
+                None if there is nothing to move
+
+        Returns:
+            True if the entry changed
+        """
+        moved = False
+        try:
+            with self.db.writing() as conn:
+                names = change(conn)
+                if not names:
+                    return False
+                src, dst = (self.archive_dir / name for name in names)
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if src.exists():
+                    if src != dst and os.path.lexists(dst):
+                        folder = tempfile.mkdtemp(prefix="moved_", dir=dst.parent)  # Always an absolute name
+                        dst = dst.parent / os.path.basename(folder) / dst.name
+                        filename = str(dst.relative_to(self.archive_dir))
+                        conn.execute("UPDATE emails SET filename = ? WHERE email_id = ?", (filename, email_id))
+                    src.rename(dst)
+                    moved = True
+        except BaseException:
+            if moved:  # The entry kept its old name
+                dst.rename(src)
+            raise
+        # The label sidecar, if any, travels with its message
         src_sidecar = sidecar.sidecar_path(src)
         if src_sidecar.exists():
             src_sidecar.rename(sidecar.sidecar_path(dst))
@@ -852,9 +910,9 @@ class EmailArchive:
             "imported", "duplicate", or "error"
         """
         try:
-            raw_data = filepath.read_bytes()
+            raw_data = read_file(filepath)
         except OSError as e:
-            print(f"\n  Error reading {filepath}: {e}")
+            print(f"\n  Error reading {filepath}: {e.strerror}")
             return "error"
 
         from ownmail.live_sync import capture_provenance
@@ -987,6 +1045,26 @@ class EmailArchive:
             count_label="Imported",
         )
 
+    def unregistered_files(self, registered: set[str]) -> list[str]:
+        """List the message files that none of the registered names leads to, even with other case or through a link."""
+        similar = {}  # Name key -> paths
+        folders = {}
+        for filename in registered:
+            key = name_key(full_name(self.archive_dir, filename, folders))
+            similar.setdefault(key, []).append(self.archive_dir / filename)
+        # The search does not enter linked folders, but the mail folders can be links
+        folder_links = [self.archive_dir / name for name in ("emails", "sources")]
+        roots = [self.archive_dir, *(folder for folder in folder_links if folder.is_symlink())]
+        files = []
+        for file in sorted(file for root in roots for file in root.rglob("*.[eE][mM][lL]")):
+            filename = str(file.relative_to(self.archive_dir))
+            if filename not in registered:
+                key = name_key(full_name(self.archive_dir, filename, folders))
+                if not _is_any_of(file, similar.get(key, ())):
+                    files.append(filename)
+                    similar.setdefault(key, []).append(file)  # Another link can lead to it again
+        return files
+
     def scan_archive(
         self,
         account: str | None = None,
@@ -1004,10 +1082,8 @@ class EmailArchive:
         Returns:
             Dict with imported_count, duplicate_count, error_count, interrupted
         """
-        tracked = self.db.get_tracked_filenames()
-        files = [
-            f for f in sorted(self.archive_dir.rglob("*.eml")) if str(f.relative_to(self.archive_dir)) not in tracked
-        ]
+        tracked = self.db.get_tracked_filenames() - {None}
+        files = [self.archive_dir / filename for filename in self.unregistered_files(tracked)]
 
         if not files:
             print("No untracked .eml files found.")
