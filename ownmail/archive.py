@@ -505,13 +505,10 @@ class EmailArchive:
             # Only update sync state if NOT using date filters (full sync)
             # Date-filtered runs are partial syncs, don't update history_id
             if not since and not until:
+                # A full scan returns no state of its own
+                new_state = new_state or provider.get_current_sync_state()
                 if new_state:
                     self.db.set_sync_state(account, sync_key, new_state)
-                elif sync_state is None:
-                    # After full sync, get current state
-                    current_state = provider.get_current_sync_state()
-                    if current_state:
-                        self.db.set_sync_state(account, sync_key, current_state)
             return {"success_count": 0, "error_count": 0, "interrupted": False, "failed_ids": []}
 
         print(f"\nFound {len(new_ids)} new emails to download")

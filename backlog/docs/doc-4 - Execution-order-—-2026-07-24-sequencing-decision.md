@@ -305,6 +305,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zq | TASK-200 | medium | Mail could send control codes to the terminal |
 | 23zr | TASK-201 | low | CI needs no write access |
 | 23zs | TASK-202 | medium | Setup ran install scripts of unpinned packages |
+| 23zt | TASK-203 | medium | Found in the TASK-195 review: after a filter change, every later run scans the whole mailbox |
+| 23zu | TASK-204 | medium | Found in the TASK-195 review: a rebuilt IMAP folder can hide new mail behind a reused UID |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

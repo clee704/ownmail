@@ -281,6 +281,20 @@ class TestBackupWithMockedProvider:
         captured = capsys.readouterr()
         assert "up to date" in captured.out.lower()
 
+    def test_a_full_rescan_without_new_mail_replaces_the_scan_position(self, temp_dir):
+        """Otherwise a changed download filter makes every later run scan all mail."""
+        from unittest.mock import MagicMock
+
+        archive = EmailArchive(temp_dir, {})
+        archive.db.set_sync_state("test@gmail.com", "sync_state", "old filter")
+        provider = MagicMock(account="test@gmail.com", source_name="test_source")
+        provider.name = "imap"
+        provider.get_new_message_ids.return_value = ([], None)
+        provider.get_current_sync_state.return_value = "new filter"
+
+        archive.backup(provider)
+        assert archive.db.get_sync_state("test@gmail.com", "sync_state") == "new filter"
+
     def test_backup_downloads_new_emails(self, temp_dir, capsys):
         """Test backup downloads new emails."""
         from unittest.mock import MagicMock
