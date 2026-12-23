@@ -28,6 +28,7 @@ from ownmail.providers.base import ConnectionLost
 from ownmail.providers.gmail import GmailProvider
 from ownmail.providers.imap import connect, disconnect, discover_role_folders
 from ownmail.query import parse_query
+from ownmail.terminal import printable
 
 # Default locations
 SCRIPT_DIR = Path(__file__).parent.absolute()
@@ -200,7 +201,7 @@ def _report_skipped_folders(excluded_folders: list[str]) -> None:
     lesson, since the roles are excluded whether or not they appear there.
     """
     if excluded_folders:
-        print("\n  Skipped by default: " + ", ".join(excluded_folders))
+        print("\n  Skipped by default: " + printable(", ".join(excluded_folders)))
 
 
 def _setup_imap(
@@ -276,10 +277,10 @@ def _setup_imap(
             print("  • 2-Step Verification is not enabled")
             print("  • IMAP is disabled in Gmail settings (Settings → See all settings → Forwarding and POP/IMAP)")
         else:
-            print(f"\n  Error: {error_msg}")
+            print(f"\n  Error: {printable(error_msg, multiline=True)}")
         sys.exit(1)
     except Exception as e:
-        print(f" ✗ Failed: {e}")
+        print(f" ✗ Failed: {printable(e, multiline=True)}")
         sys.exit(1)
     finally:
         if conn:
@@ -707,7 +708,7 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
         provider = GmailProvider(account=source["account"], keychain=KeychainStorage(), source_name=source["name"])
         provider.authorize_cleanup()
     except LiveLookupError as error:
-        print(f"Error: {error}")
+        print(f"Error: {printable(error, multiline=True)}")
         return False
     except STORE_ERRORS:
         raise
@@ -747,7 +748,7 @@ def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bo
             else:
                 provider.authenticate()
         except LiveLookupError as error:
-            print(f"Error: {error}")
+            print(f"Error: {printable(error, multiline=True)}")
             return False
         except STORE_ERRORS:
             raise
@@ -759,7 +760,7 @@ def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bo
         detail = f": {event['reason']}" if event.get("reason") else ""
         target = event["email_id"] or "archive"
         print(
-            f"  {event['status']}: {target}{detail}; checked {event.get('checked_at') or 'unknown'}",
+            f"  {event['status']}: {target}{printable(detail)}; checked {event.get('checked_at') or 'unknown'}",
             flush=True,
         )
 
@@ -796,13 +797,13 @@ def cmd_export(archive: EmailArchive, output: Path, query: str = "", export_form
 
             exported, skipped = export_mbox(archive, output, query)
     except (OSError, ValueError) as error:
-        print(f"Export failed: {error}")
+        print(f"Export failed: {printable(error, multiline=True)}")
         return False
     print(f"Exported {exported} message(s) to {output}")
     if skipped:
         print(f"Skipped {len(skipped)} unreadable message(s):")
         for email_id, reason in skipped:
-            print(f"  {email_id}: {reason}")
+            print(f"  {email_id}: {printable(reason)}")
     return not skipped
 
 
@@ -836,15 +837,15 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
 
     active_info = archive.active_infos()
     for msg_id, filename, subject, sender, date_str, snippet, _has_attachments in results:
-        print(f"  {date_str}")
+        print(f"  {printable(date_str)}")
         if info := active_info.get(msg_id):
             state = "Archived; Active server copy" if info["archived"] else "Active (server-owned)"
             freshness = "" if info["complete"] else "; refresh incomplete, server state unconfirmed"
             print(f"  {state}; last checked: {info.get('checked_at') or 'unknown'}{freshness}")
-        print(f"  From: {sender}")
-        print(f"  Subject: {subject}")
-        print(f"  {snippet}")
-        print(f"  File: {filename}")
+        print(f"  From: {printable(sender)}")
+        print(f"  Subject: {printable(subject)}")
+        print(f"  {printable(snippet)}")
+        print(f"  File: {printable(filename)}")
         print()
 
 
@@ -944,7 +945,7 @@ def cmd_trash(archive: EmailArchive, empty: bool = False, expire: bool = False) 
         email_id, filename, subject, sender, date_str, snippet, trashed_at, original_filename, has_attachments = row
         subject = subject or "(No subject)"
         sender = sender or "(Unknown)"
-        print(f"  {trashed_at[:10]}  {sender[:25]:<25}  {subject[:40]}")
+        print(f"  {trashed_at[:10]}  {printable(sender[:25]):<25}  {printable(subject[:40])}")
 
     if trash_count > 50:
         print(f"\n  ... and {trash_count - 50} more")
@@ -1441,7 +1442,7 @@ Examples:
             document = render_eml(raw, load_images=args.load_images, image_toggle_url=args.image_toggle_url)
             sys.stdout.buffer.write(document.encode("utf-8"))
         except (OSError, ValueError) as error:
-            print(f"Could not render message: {error}", file=sys.stderr)
+            print(f"Could not render message: {printable(error, multiline=True)}", file=sys.stderr)
             sys.exit(1)
         return
 
@@ -1664,7 +1665,7 @@ Examples:
             raise
         if progress:
             progress.fail_exception(e, context=operation)
-        print(f"\n❌ Error: {e}")
+        print(f"\n❌ Error: {printable(e, multiline=True)}")
         if args.verbose:
             raise
         sys.exit(1)

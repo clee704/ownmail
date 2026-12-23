@@ -25,6 +25,7 @@ from queue import Empty, Queue
 
 from ownmail.credential_file import helper_environment
 from ownmail.download_lock import LockHeld, ProcessLock
+from ownmail.terminal import printable
 
 logger = logging.getLogger(__name__)
 
@@ -314,7 +315,9 @@ class HtmlSanitizer:
 
         code = _NPM_ERROR_CODE.search(result.stderr)
         if result.returncode != 0:
-            logger.warning("npm install failed (exit %d): %s", result.returncode, result.stderr.strip())
+            logger.warning(
+                "npm install failed (exit %d): %s", result.returncode, printable(result.stderr.strip(), multiline=True)
+            )
         if result.returncode < 0 or (result.returncode > 0 and not code):
             # A signal, or a crash without an error code, can stop npm before it rolls back.
             if result.returncode < 0:
@@ -513,12 +516,12 @@ class HtmlSanitizer:
                     try:
                         response = json.loads(line)
                     except json.JSONDecodeError:
-                        logger.warning("Invalid JSON from sanitizer: %s", line[:100])
+                        logger.warning("Invalid JSON from sanitizer: %s", printable(line[:100]))
                         continue
 
                     if response.get("id") == req_id:
                         if response.get("error"):
-                            logger.warning("DOMPurify error: %s", response["error"])
+                            logger.warning("DOMPurify error: %s", printable(response["error"], multiline=True))
                             return html_module.escape(html), True, False
                         result_html = response.get("html", html)
                         needs_padding = response.get("needsPadding", True)

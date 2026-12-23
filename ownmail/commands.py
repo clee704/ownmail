@@ -39,6 +39,7 @@ from ownmail.database import (
     set_db_labels,
 )
 from ownmail.parser import EmailParser
+from ownmail.terminal import printable
 from ownmail.threads import set_thread_inputs
 
 
@@ -113,11 +114,11 @@ def _rebuild_index(
                     "SELECT email_id FROM emails WHERE filename = ?", (str(file_path.relative_to(root)),)
                 ).fetchone()
         if not result:
-            print(f"Not in the archive's index: {file_path.name}")
+            print(f"Not in the archive's index: {printable(file_path.name)}")
             print("Run 'ownmail scan' to register untracked files in the archive directory.")
             return
 
-        print(f"Indexing: {file_path.name}")
+        print(f"Indexing: {printable(file_path.name)}")
         if _index_single_email(archive, result[0], file_path, debug):
             print("✓ Indexed successfully")
         else:
@@ -206,13 +207,13 @@ def _rebuild_index(
                 break
 
             filepath = archive.archive_dir / filename
-            short_name = Path(filename).name[:40]
+            short_name = printable(Path(filename).name[:40])
 
             # Show what we're working on
             print(f"\r\033[K  [{i}/{len(emails)}] {short_name}", end="", flush=True)
 
             if not filepath.exists():
-                print(f"\n  Missing file: {filename}")
+                print(f"\n  Missing file: {printable(filename)}")
                 error_count += 1
                 continue
 
@@ -371,7 +372,7 @@ def _populate_dates_only(
             else:
                 skipped += 1
                 if debug:
-                    print(f"\n  No date for: {filename}")
+                    print(f"\n  No date for: {printable(filename)}")
 
             # Commit every 200 emails
             if (success_count + skipped) % 200 == 0:
@@ -475,12 +476,12 @@ def _backfill_thread_inputs(
             except Exception as e:
                 # One unreadable or unparseable message must not stop the backfill.
                 skipped += 1
-                print(f"\n  Skipped {filename}: {e.__class__.__name__}")
+                print(f"\n  Skipped {printable(filename)}: {e.__class__.__name__}")
             else:
                 set_thread_inputs(batch_conn, email_id, parsed["thread_inputs"])
                 success_count += 1
                 if debug:
-                    print(f"\n  Derived: {filename}")
+                    print(f"\n  Derived: {printable(filename)}")
 
             # Commit every 200 emails
             if (success_count + skipped) % 200 == 0:
@@ -587,14 +588,14 @@ def _reconcile_label_sidecars(
                 backfilled += 1
                 changed = True
                 if debug:
-                    print(f"\n  Backfilled sidecar for {filename}: {sidecar_labels}")
+                    print(f"\n  Backfilled sidecar for {printable(filename)}: {sidecar_labels}")
             else:
                 kept = [lbl for lbl in sidecar_labels if lbl not in roles.EPHEMERAL_LABELS]
                 if kept != sidecar_labels:
                     # Read/unread is no longer archived - drop it from the sidecar.
                     sidecar.write_labels(filepath, kept)
                     if debug:
-                        print(f"\n  Purged ephemeral labels from {filename}: {sidecar_labels} -> {kept}")
+                        print(f"\n  Purged ephemeral labels from {printable(filename)}: {sidecar_labels} -> {kept}")
                     sidecar_labels = kept
                     purged += 1
                     changed = True
@@ -605,7 +606,7 @@ def _reconcile_label_sidecars(
                 reconciled += 1
                 changed = True
                 if debug:
-                    print(f"\n  Reconciled {filename}: DB {db_labels} -> sidecar {sidecar_labels}")
+                    print(f"\n  Reconciled {printable(filename)}: DB {db_labels} -> sidecar {sidecar_labels}")
 
             if not changed:
                 unchanged += 1
@@ -678,7 +679,7 @@ def _index_single_email(
             )
         return True
     except Exception as e:
-        print(f"\n  Error indexing {filepath.name}: {e}")
+        print(f"\n  Error indexing {printable(filepath.name)}: {printable(e)}")
         return False
 
 
@@ -705,7 +706,7 @@ def _index_email_for_rebuild(
         # A message that fails partway must not count as indexed, or later rebuilds skip it.
         conn.execute("SAVEPOINT message")
     except Exception as e:
-        print(f"\n  Error indexing {filepath.name}: {e}")
+        print(f"\n  Error indexing {printable(filepath.name)}: {printable(e)}")
         return False
     try:
         labels_list = sidecar.read_labels(filepath)
@@ -796,7 +797,7 @@ def _index_email_for_rebuild(
         return True
     except Exception as e:
         conn.execute("ROLLBACK TO message")
-        print(f"\n  Error indexing {filepath.name}: {e}")
+        print(f"\n  Error indexing {printable(filepath.name)}: {printable(e)}")
         return False
     finally:
         conn.execute("RELEASE message")
@@ -1280,7 +1281,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                         "SELECT email_id, provider_id, filename FROM emails WHERE content_hash = ?", (content_hash,)
                     ).fetchall()
                     for eid, pid, fn in rows:
-                        print(f"      {eid} | {pid} | {fn}")
+                        print(f"      {eid} | {printable(pid)} | {printable(fn)}")
                 if len(dup_rows) > 10:
                     print(f"      ... and {len(dup_rows) - 10} more groups")
             if fix:
@@ -1306,7 +1307,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         issues_found += 1
         print(f"  ✗ {polluted_total} emails carry a trash/spam label")
         for label, account, count in polluted:
-            print(f"      {label} ({account}): {count}")
+            print(f"      {printable(label)} ({printable(account)}): {count}")
         print("\n    Archived before ownmail could tell the folder was trash/spam.")
         print("    Nothing is changed automatically — the match is by folder name,")
         print("    so check them before deleting anything.")
@@ -1482,7 +1483,7 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
         print(f"  ↓ On server but not local: {len(on_server_not_local)}")
         show_count = len(on_server_not_local) if verbose else min(len(on_server_not_local), 5)
         for msg_id in list(on_server_not_local)[:show_count]:
-            print(f"      {msg_id}")
+            print(f"      {printable(msg_id)}")
         if not verbose and len(on_server_not_local) > 5:
             print(f"      ... and {len(on_server_not_local) - 5} more (use --verbose to show all)")
         print("\n  Run 'backup' to download these emails.")
@@ -1503,7 +1504,7 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
         print(f"  ✗ On local but not on server (deleted from server?): {len(on_local_not_server)}")
         show_count = len(local_only_files) if verbose else min(len(local_only_files), 5)
         for f in local_only_files[:show_count]:
-            print(f"      {f}")
+            print(f"      {printable(f)}")
         if not verbose and len(local_only_files) > 5:
             print(f"      ... and {len(local_only_files) - 5} more (use --verbose to show all)")
 
@@ -1700,7 +1701,7 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
                             # The call failed. Leave the email alone so a
                             # later run retries it, rather than recording
                             # "no labels" and clearing it.
-                            print(f"\n  Could not fetch labels for {provider_id}")
+                            print(f"\n  Could not fetch labels for {printable(provider_id)}")
                             error_count += 1
                             continue
                     else:
@@ -1730,7 +1731,7 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
                         conn.commit()
 
                 except Exception as e:
-                    print(f"\n  Error processing {provider_id}: {e}")
+                    print(f"\n  Error processing {printable(provider_id)}: {printable(e)}")
                     error_count += 1
 
     finally:
@@ -1946,9 +1947,9 @@ def _relabel_source(
         print(f"  Not found on the server: {unmatched} (left untouched)")
 
     for filename, old, new in changed[:10]:
-        print(f"\n    {filename}")
-        print(f"      before: {', '.join(old) or '(none)'}")
-        print(f"      after:  {', '.join(new)}")
+        print(f"\n    {printable(filename)}")
+        print(f"      before: {printable(', '.join(old)) or '(none)'}")
+        print(f"      after:  {printable(', '.join(new))}")
     if len(changed) > 10:
         print(f"\n    ... and {len(changed) - 10} more")
 
@@ -1999,24 +2000,26 @@ def cmd_reconcile(
         total = sum(count for _, count in plan.unconfigured)
         print(f"\n  Skipped {total} archived emails belonging to no configured source:")
         for account, count in plan.unconfigured:
-            print(f"      {account}: {count}")
+            print(f"      {printable(account)}: {count}")
 
     print(f"\n{'Moving' if apply else 'Would move'} to ownmail's bin: {len(plan.sweep)} emails")
     for label, account, count in reconcile.counts_by_label(plan.sweep):
-        print(f"      {label} ({account}): {count}")
+        print(f"      {printable(label)} ({printable(account)}): {count}")
     if verbose:
         for candidate in plan.sweep:
-            print(f"        {candidate.email_id}  {', '.join(candidate.rejected)}")
+            print(f"        {candidate.email_id}  {printable(', '.join(candidate.rejected))}")
 
     if plan.reported:
         print(f"\nReported only — filed elsewhere too: {len(plan.reported)} emails")
         for label, account, count in reconcile.counts_by_label(plan.reported):
-            print(f"      {label} ({account}): {count}")
+            print(f"      {printable(label)} ({printable(account)}): {count}")
         print("\n  These carry a real label alongside the rejected one, so the")
         print("  archive holds them for a reason the filter doesn't see. Left alone.")
         if verbose:
             for candidate in plan.reported:
-                print(f"        {candidate.email_id}  {', '.join(candidate.rejected)} + {', '.join(candidate.kept)}")
+                print(
+                    f"        {candidate.email_id}  {printable(', '.join(candidate.rejected))} + {printable(', '.join(candidate.kept))}"
+                )
 
     print("\n" + "-" * 50)
     if not plan.sweep:
@@ -2086,7 +2089,7 @@ def _print_file_list(files: list, label: str, verbose: bool, max_show: int = 5) 
     print(f"  {label}: {len(files)}")
     show_count = len(files) if verbose else min(len(files), max_show)
     for f in files[:show_count]:
-        print(f"      {f}")
+        print(f"      {printable(f)}")
     if not verbose and len(files) > max_show:
         print(f"      ... and {len(files) - max_show} more (use --verbose to show all)")
 
@@ -2136,10 +2139,10 @@ def cmd_list_unknown(
         by_account[account].append((email_id, filename))
 
     for account, emails in sorted(by_account.items()):
-        print(f"  {account}: {len(emails)} emails")
+        print(f"  {printable(account)}: {len(emails)} emails")
         if verbose:
             for _email_id, filename in emails:
-                print(f"    - {filename}")
+                print(f"    - {printable(filename)}")
                 # Try to extract date from email file
                 filepath = archive.archive_dir / filename
                 if filepath.exists():
@@ -2150,10 +2153,10 @@ def cmd_list_unknown(
                             msg = email.message_from_binary_file(f)
                         date_header = msg.get("Date", "")
                         subject = msg.get("Subject", "")[:50]
-                        print(f"      Date header: {date_header}")
-                        print(f"      Subject: {subject}...")
+                        print(f"      Date header: {printable(date_header)}")
+                        print(f"      Subject: {printable(subject)}...")
                     except Exception as e:
-                        print(f"      Error reading: {e}")
+                        print(f"      Error reading: {printable(e)}")
         print()
 
     print("-" * 50)
