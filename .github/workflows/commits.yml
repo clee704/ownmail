@@ -7,6 +7,9 @@ on:
   pull_request:
     types: [opened, edited, synchronize, reopened]
 
+permissions:
+  contents: read
+
 jobs:
   # PRs are squash-merged with the title as the commit header; direct pushes
   # land their own headers.
