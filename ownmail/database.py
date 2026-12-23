@@ -141,6 +141,19 @@ class ArchiveDatabase:
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
             yield conn
 
+    @contextmanager
+    def writing(self, conn: sqlite3.Connection | None = None):
+        """Hold the write lock, so that what is read here cannot change before it is updated.
+
+        A given connection must hold the lock already. Its owner commits.
+        """
+        if conn is not None:
+            yield conn
+            return
+        with closing(sqlite3.connect(self.db_path)) as own, own:
+            own.execute("BEGIN IMMEDIATE")
+            yield own
+
     @staticmethod
     def make_email_id(account: str, provider_id: str) -> str:
         """Generate a stable email_id from account and provider_id.
@@ -816,17 +829,18 @@ class ArchiveDatabase:
     # Trash operations
     # -------------------------------------------------------------------------
 
-    def trash_email(self, email_id: str, trash_filename: str) -> str | None:
+    def trash_email(self, email_id: str, trash_filename: str, conn: sqlite3.Connection | None = None) -> str | None:
         """Move an email to trash.
 
         Args:
             email_id: Email ID to trash
             trash_filename: New relative path in trash directory
+            conn: Connection that holds the write lock, to move the file under the same lock
 
         Returns:
             Original filename (for file move), or None if not found
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with self.writing(conn) as conn:
             row = conn.execute(
                 "SELECT filename FROM emails WHERE email_id = ? AND trashed_at IS NULL", (email_id,)
             ).fetchone()
@@ -842,17 +856,20 @@ class ArchiveDatabase:
                    WHERE email_id = ?""",
                 (trash_filename, email_id),
             )
-            conn.commit()
             return original_filename
 
-    def restore_email(self, email_id: str) -> tuple | None:
+    def restore_email(self, email_id: str, conn: sqlite3.Connection | None = None) -> tuple | None:
         """Restore an email from trash.
+
+        Args:
+            email_id: Email ID to restore
+            conn: Connection that holds the write lock, to move the file under the same lock
 
         Returns:
             Tuple of (current_filename, original_filename) for file move,
             or None if not found/not trashed
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with self.writing(conn) as conn:
             row = conn.execute(
                 "SELECT filename, original_filename FROM emails WHERE email_id = ? AND trashed_at IS NOT NULL",
                 (email_id,),
@@ -868,7 +885,6 @@ class ArchiveDatabase:
                    WHERE email_id = ?""",
                 (email_id,),
             )
-            conn.commit()
             return row  # (current_filename, original_filename)
 
     def permanently_delete_emails(self, email_ids: list[str]) -> int:
