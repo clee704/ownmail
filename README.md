@@ -214,7 +214,7 @@ ownmail search --json -- '-is:active'
 ```
 
 Stdout is one JSON document; configuration and search diagnostics go to stderr.
-Success contains `results` and `pagination`. Each result has `id`, `sender`,
+Success contains `results`, `pagination` and `index_outdated`. Each result has `id`, `sender`,
 `subject`, `date`, `snippet`, `has_attachments`, `archived`, and `active`. Indexed
 headers can be null. Snippets are capped at 200 Unicode characters; file paths
 and full bodies are omitted. `active` is null for archive-only messages, otherwise
@@ -231,6 +231,11 @@ prerequisites, and unexpected failures return `{"error":{"code":"...","message":
 with codes `invalid_query`, `invalid_pagination`, `unavailable`, or `search_failed`
 and exit status 1; Ctrl-C returns `search_failed` and status 130. CLI syntax/help
 handling retains the normal argparse behavior.
+
+`index_outdated` is true when an older version of ownmail wrote an index that the
+search read, so some messages can be missing. Run `ownmail rebuild` for archived
+mail. The index of cached Active mail is renewed when `ownmail download` or
+`ownmail serve` next opens it.
 
 JSON search requires existing compatible indexes. It opens live SQLite data
 read-only, including committed WAL contents; normal WAL/SHM coordination files

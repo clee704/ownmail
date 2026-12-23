@@ -1061,28 +1061,7 @@ This is a test email body.
         cmd_rebuild(archive, file_path=Path(email_path))
 
         captured = capsys.readouterr()
-        # Should still try to index using filename as email_id
-        assert "Indexing:" in captured.out
-
-    def test_rebuild_single_file_not_in_db(self, temp_dir, sample_eml_simple, capsys):
-        """Test rebuild with file not in database."""
-        from pathlib import Path
-
-        from ownmail.commands import cmd_rebuild
-
-        archive = EmailArchive(temp_dir, {})
-
-        # Create email file but don't add to DB
-        emails_dir = temp_dir / "emails" / "2024" / "01"
-        emails_dir.mkdir(parents=True)
-        email_path = emails_dir / "newfile.eml"
-        email_path.write_bytes(sample_eml_simple)
-
-        cmd_rebuild(archive, file_path=Path(email_path))
-
-        captured = capsys.readouterr()
-        # Should use filename as email_id and index it
-        assert "Indexing:" in captured.out
+        assert "Not in the archive's index: outside.eml" in captured.out
 
     def test_rebuild_single_file_index_fails(self, temp_dir, sample_eml_simple, capsys):
         """Test rebuild single file when indexing fails - file in DB."""
@@ -1099,29 +1078,6 @@ This is a test email body.
         email_path.write_bytes(sample_eml_simple)
 
         archive.db.mark_downloaded(_eid("test123"), "test123", "emails/2024/01/test.eml", content_hash="abc")
-
-        # Mock the parser to raise an exception
-        with patch("ownmail.commands.EmailParser.parse_file", side_effect=Exception("Parse error")):
-            cmd_rebuild(archive, file_path=Path(email_path))
-
-        captured = capsys.readouterr()
-        assert "Failed to index" in captured.out
-
-    def test_rebuild_single_file_not_in_db_fails(self, temp_dir, sample_eml_simple, capsys):
-        """Test rebuild single file when indexing fails - file not in DB."""
-        from pathlib import Path
-
-        from ownmail.commands import cmd_rebuild
-
-        archive = EmailArchive(temp_dir, {})
-
-        # Create a valid email file (not in DB)
-        emails_dir = temp_dir / "emails" / "2024" / "01"
-        emails_dir.mkdir(parents=True)
-        email_path = emails_dir / "newfile.eml"
-        email_path.write_bytes(sample_eml_simple)
-
-        # Don't add to DB, so it uses filename as email_id
 
         # Mock the parser to raise an exception
         with patch("ownmail.commands.EmailParser.parse_file", side_effect=Exception("Parse error")):

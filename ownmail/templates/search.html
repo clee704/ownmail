@@ -72,6 +72,9 @@
     })();
     </script>
 
+    {% if index_outdated %}
+        <p class="ownmail-index-notice">An older version of ownmail indexed this mail, so some searches miss messages. Run <code>ownmail rebuild</code> on the server to index it again.</p>
+    {% endif %}
     {% if search_error %}
         <div class="ownmail-search-error" role="alert">
             <strong>Search error:</strong> {{ search_error }}

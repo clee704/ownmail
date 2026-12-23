@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ownmail import roles
 from ownmail.query import parse_query
+from ownmail.search_text import INDEX_FORMAT, index_text
 from ownmail.threads import set_thread_inputs, thread_member_ids
 
 
@@ -22,6 +23,61 @@ def set_db_labels(conn: sqlite3.Connection, rowid: int, labels: list[str], email
             "INSERT OR IGNORE INTO email_labels (email_rowid, label, email_date) VALUES (?, ?, ?)",
             (rowid, label, email_date),
         )
+
+
+def record_index_format(conn: sqlite3.Connection) -> None:
+    """Record that this version wrote all text in the full-text index."""
+    conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('search_index', ?)", (INDEX_FORMAT,))
+
+
+def _needs_new_search_index(conn: sqlite3.Connection) -> bool:
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'emails_fts'").fetchone():
+        return True
+    # An older version can leave text of deleted mail behind, for rows that new mail reuses.
+    return not conn.execute(
+        "SELECT EXISTS (SELECT 1 FROM emails) OR EXISTS (SELECT 1 FROM sync_state WHERE key = 'search_index' AND value = ?)",
+        (INDEX_FORMAT,),
+    ).fetchone()[0]
+
+
+def _create_search_index(conn: sqlite3.Connection) -> None:
+    """Create the full-text index if it is missing, or renew an older one that holds no mail."""
+    if _needs_new_search_index(conn):
+        conn.execute("BEGIN IMMEDIATE")
+        if _needs_new_search_index(conn):  # Another process may have created it meanwhile
+            reset_search_index(conn)
+
+
+def reset_search_index(conn: sqlite3.Connection) -> None:
+    """Empty the full-text index, so that a rebuild indexes every message again.
+
+    The table is contentless, because message bodies are too large to store twice.
+    It cannot delete rows without their original text, so it is replaced.
+    """
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    conn.execute("UPDATE emails SET indexed_hash = NULL")
+    conn.execute("DROP TABLE IF EXISTS emails_fts")
+    conn.execute("""
+        CREATE VIRTUAL TABLE emails_fts USING fts5(
+            subject,
+            sender,
+            recipients,
+            body,
+            attachments,
+            content='',
+            tokenize='porter unicode61'
+        )
+    """)
+    record_index_format(conn)
+
+
+def insert_search_text(conn: sqlite3.Connection, rowid: int, *columns: str | None) -> None:
+    """Index one message's subject, sender, recipients, body and attachment names."""
+    conn.execute(
+        "INSERT INTO emails_fts (rowid, subject, sender, recipients, body, attachments) VALUES (?, ?, ?, ?, ?, ?)",
+        (rowid, *map(index_text, columns)),
+    )
 
 
 @contextmanager
@@ -171,20 +227,7 @@ class ArchiveDatabase:
                 )
             """)
 
-            # Full-text search index using FTS5 - contentless mode
-            # We don't store body in emails table (too large), so use contentless FTS
-            # This means we manually manage inserts/deletes in index_email()
-            conn.execute("""
-                CREATE VIRTUAL TABLE IF NOT EXISTS emails_fts USING fts5(
-                    subject,
-                    sender,
-                    recipients,
-                    body,
-                    attachments,
-                    content='',
-                    tokenize='porter unicode61'
-                )
-            """)
+            _create_search_index(conn)
 
             # Note: With contentless FTS (content=''), we manually manage FTS entries
             # in index_email() rather than using triggers. This is because:
@@ -1055,11 +1098,7 @@ class ArchiveDatabase:
                 # For simplicity, we skip delete and just insert. Rebuild handles cleanup.
                 pass
             # Insert new FTS entry
-            conn.execute(
-                "INSERT INTO emails_fts(rowid, subject, sender, recipients, body, attachments) "
-                "VALUES (?, ?, ?, ?, ?, ?)",
-                (rowid, subject, sender, recipients, body, attachments),
-            )
+            insert_search_text(conn, rowid, subject, sender, recipients, body, attachments)
 
             if should_close:
                 conn.commit()
@@ -1432,6 +1471,17 @@ class ArchiveDatabase:
                 "trash_count": trash_count,
             }
 
+    def has_outdated_index(self) -> bool:
+        """Return whether mail was indexed before a change in the form of the index's text."""
+        with self._connect() as conn:
+            return bool(
+                conn.execute(
+                    """SELECT EXISTS (SELECT 1 FROM emails)
+                       AND NOT EXISTS (SELECT 1 FROM sync_state WHERE key = 'search_index' AND value = ?)""",
+                    (INDEX_FORMAT,),
+                ).fetchone()[0]
+            )
+
     def clear_index(self) -> None:
         """Clear the full-text search index.
 
@@ -1439,23 +1489,11 @@ class ArchiveDatabase:
         We also clear the indexed metadata in the emails table.
         """
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            # Drop and recreate FTS table (can't DELETE from contentless FTS)
-            conn.execute("DROP TABLE IF EXISTS emails_fts")
-            conn.execute("""
-                CREATE VIRTUAL TABLE emails_fts USING fts5(
-                    subject,
-                    sender,
-                    recipients,
-                    body,
-                    attachments,
-                    content='',
-                    tokenize='porter unicode61'
-                )
-            """)
             # Clear indexed metadata in emails table
             conn.execute(
-                "UPDATE emails SET subject = NULL, sender = NULL, recipients = NULL, date_str = NULL, snippet = NULL, indexed_hash = NULL"
+                "UPDATE emails SET subject = NULL, sender = NULL, recipients = NULL, date_str = NULL, snippet = NULL"
             )
+            reset_search_index(conn)
             conn.commit()
 
     # -------------------------------------------------------------------------

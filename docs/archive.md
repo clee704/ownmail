@@ -503,6 +503,31 @@ If Active downloads are off but the cache remains, load any page in
 `ownmail rebuild --threads-only` again. The upgrade is complete when the last
 of these commands finishes.
 
+## Search index
+
+The index stores each message's text in a normal form, and searches use the same
+form. Stored subjects, senders and previews keep their spelling.
+
+- Case, accents and Unicode variants do not matter: `lodz` finds Łódź, `strasse`
+  finds Straße, and fullwidth or decomposed text matches its usual form. Marks
+  that make a different letter do matter, such as й and が.
+- Chinese, Japanese, Korean, Thai, Lao, Burmese and Khmer text is matched by
+  character sequence, so a word is found inside a sentence. It can also match
+  across a word boundary.
+- `*` matches words by their beginning, for example `invitati*`. Directly after
+  punctuation or a character of the scripts above it matches the stem instead, so
+  `team-meetin*` misses "team-meeting" but `team-meet*` finds it.
+- Signs such as ™ and ㎡ are not searchable. Fractions and raised digits are
+  separate numbers.
+
+A new version of ownmail can change this form. `ownmail search`, `verify`, the
+web interface and JSON search results then say that an older version wrote the
+index. Until it is rebuilt, searches with accents, in the scripts above, or with
+`*` can miss older mail. Run `ownmail rebuild` once to index all mail again.
+Ctrl-C pauses it, and the next `ownmail rebuild` continues. While it runs,
+searches find only the mail indexed so far, except that a search that an exclusion
+alone can satisfy, such as `-invoice`, also lists mail that is still waiting.
+
 ## Integrity verification
 
 ```bash

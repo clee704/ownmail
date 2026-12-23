@@ -23,7 +23,13 @@ from pathlib import Path
 
 from ownmail import reconcile, roles, sidecar
 from ownmail.archive import EmailArchive
-from ownmail.database import ArchiveDatabase, interruptible_batch, set_db_labels
+from ownmail.database import (
+    ArchiveDatabase,
+    insert_search_text,
+    interruptible_batch,
+    reset_search_index,
+    set_db_labels,
+)
 from ownmail.parser import EmailParser
 from ownmail.threads import set_thread_inputs
 
@@ -91,33 +97,37 @@ def _rebuild_index(
             print(f"File not found: {file_path}")
             return
 
-        # Find email_id for this file
-        rel_path = None
-        try:
-            rel_path = file_path.relative_to(archive.archive_dir)
-        except ValueError:
-            # file_path might be absolute from different base
-            pass
+        result = None
+        file_path, root = file_path.resolve(), archive.archive_dir.resolve()
+        if file_path.is_relative_to(root):
+            with closing(sqlite3.connect(db_path)) as conn:
+                result = conn.execute(
+                    "SELECT email_id FROM emails WHERE filename = ?", (str(file_path.relative_to(root)),)
+                ).fetchone()
+        if not result:
+            print(f"Not in the archive's index: {file_path.name}")
+            print("Run 'ownmail scan' to register untracked files in the archive directory.")
+            return
 
-        if rel_path:
-            with closing(sqlite3.connect(db_path)) as conn, conn:
-                result = conn.execute("SELECT email_id FROM emails WHERE filename = ?", (str(rel_path),)).fetchone()
-                if result:
-                    email_id = result[0]
-                    print(f"Indexing: {file_path.name}")
-                    if _index_single_email(archive, email_id, file_path, debug):
-                        print("✓ Indexed successfully")
-                    else:
-                        print("✗ Failed to index")
-                    return
-
-        # If not in DB, use filename as email_id
         print(f"Indexing: {file_path.name}")
-        if _index_single_email(archive, file_path.stem, file_path, debug):
+        if _index_single_email(archive, result[0], file_path, debug):
             print("✓ Indexed successfully")
         else:
             print("✗ Failed to index")
         return
+
+    if not pattern and not force and archive.db.has_outdated_index():
+        print("An older version of ownmail wrote the search index, so all mail is indexed again.")
+        force = True
+
+    # A full rebuild starts from an empty index. Mail that another process adds
+    # after this point is indexed there, so the search below leaves it out.
+    if force and not pattern:
+        print("Rebuilding FTS index...", end="", flush=True)
+        with closing(sqlite3.connect(db_path)) as conn, conn:
+            reset_search_index(conn)
+            conn.execute("UPDATE emails SET subject = NULL")
+        print(" done")
 
     # Build the pattern for matching
     like_pattern = None
@@ -151,50 +161,20 @@ def _rebuild_index(
                 ).fetchone()[0]
                 print(f" {len(emails)} of {total_matching} matching '{pattern}' ({time.time() - t0:.1f}s)")
         else:
-            if force:
-                # Force mode: select ALL emails
-                emails = conn.execute(
-                    """SELECT email_id, filename, content_hash, indexed_hash
-                       FROM emails"""
-                ).fetchall()
-                print(f" {len(emails)} emails (force) ({time.time() - t0:.1f}s)")
-            else:
-                emails = conn.execute(
-                    """SELECT email_id, filename, content_hash, indexed_hash
+            emails = conn.execute(
+                """SELECT email_id, filename, content_hash, indexed_hash
                    FROM emails
                    WHERE indexed_hash IS NULL OR content_hash IS NULL OR indexed_hash != content_hash"""
-                ).fetchall()
+            ).fetchall()
             total_emails = conn.execute("SELECT COUNT(*) FROM emails").fetchone()[0]
             already_indexed = total_emails - len(emails)
-            print(f" {len(emails)} emails ({time.time() - t0:.1f}s)")
+            print(f" {len(emails)} emails{' (force)' if force else ''} ({time.time() - t0:.1f}s)")
             if already_indexed > 0:
                 print(f"  (skipping {already_indexed} already-indexed)")
 
     if not emails:
         print("\nAll emails are already indexed. Use --force to rebuild everything.")
         return
-
-    # For full rebuild with force mode, rebuild FTS table from scratch
-    # This is necessary because contentless FTS5 can't delete without original content
-    if force and not pattern and not file_path:
-        print("Rebuilding FTS index...", end="", flush=True)
-        with closing(sqlite3.connect(db_path)) as conn, conn:
-            conn.execute("DROP TABLE IF EXISTS emails_fts")
-            conn.execute("""
-                CREATE VIRTUAL TABLE emails_fts USING fts5(
-                    subject,
-                    sender,
-                    recipients,
-                    body,
-                    attachments,
-                    content='',
-                    tokenize='porter unicode61'
-                )
-            """)
-            # Also clear indexed_hash so all emails get reindexed
-            conn.execute("UPDATE emails SET indexed_hash = NULL, subject = NULL")
-            conn.commit()
-        print(" done")
 
     print(f"\nIndexing {len(emails)} emails...")
     print("(Press Ctrl-C to pause - progress is saved, run again to resume)\n")
@@ -654,7 +634,9 @@ def _index_single_email(
 ) -> bool:
     """Index a single email file."""
     try:
-        parsed = EmailParser.parse_file(filepath=filepath)
+        content = filepath.read_bytes()
+        content_hash = hashlib.sha256(content).hexdigest()
+        parsed = EmailParser.parse_file(content=content)
 
         # Compute email_date from parsed date_str
         email_date_iso = None
@@ -667,19 +649,25 @@ def _index_single_email(
             except Exception:
                 pass
 
-        archive.db.index_email(
-            email_id=email_id,
-            subject=parsed["subject"],
-            sender=parsed["sender"],
-            recipients=parsed["recipients"],
-            date_str=parsed["date_str"],
-            body=parsed["body"],
-            snippet=parsed["snippet"],
-            attachments=parsed["attachments"],
-            labels=sidecar.read_labels(filepath),
-            email_date=email_date_iso,
-            thread_inputs=parsed["thread_inputs"],
-        )
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+            archive.db.index_email(
+                email_id=email_id,
+                subject=parsed["subject"],
+                sender=parsed["sender"],
+                recipients=parsed["recipients"],
+                date_str=parsed["date_str"],
+                body=parsed["body"],
+                snippet=parsed["snippet"],
+                attachments=parsed["attachments"],
+                labels=sidecar.read_labels(filepath),
+                conn=conn,
+                email_date=email_date_iso,
+                thread_inputs=parsed["thread_inputs"],
+            )
+            conn.execute(
+                "UPDATE emails SET indexed_hash = ?, content_hash = COALESCE(content_hash, ?) WHERE email_id = ?",
+                (content_hash, content_hash, email_id),
+            )
         return True
     except Exception as e:
         print(f"\n  Error indexing {filepath.name}: {e}")
@@ -702,6 +690,16 @@ def _index_email_for_rebuild(
         content_hash = hashlib.sha256(content).hexdigest()
         parsed = EmailParser.parse_file(content=content)
 
+        if not conn.in_transaction:
+            # A transaction that starts by reading fails once another process writes.
+            # Parsing comes first, because other writers wait from here on.
+            conn.execute("BEGIN IMMEDIATE")
+        # A message that fails partway must not count as indexed, or later rebuilds skip it.
+        conn.execute("SAVEPOINT message")
+    except Exception as e:
+        print(f"\n  Error indexing {filepath.name}: {e}")
+        return False
+    try:
         labels_list = sidecar.read_labels(filepath)
         if labels_list is None:
             existing_labels_rows = conn.execute(
@@ -762,12 +760,8 @@ def _index_email_for_rebuild(
         if row:
             rowid = row[0]
 
-            conn.execute(
-                """
-                INSERT INTO emails_fts (rowid, subject, sender, recipients, body, attachments)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (rowid, parsed["subject"], parsed["sender"], recipients, parsed["body"], attachments),
+            insert_search_text(
+                conn, rowid, parsed["subject"], parsed["sender"], recipients, parsed["body"], attachments
             )
 
             # Populate email_recipients normalized table
@@ -793,8 +787,11 @@ def _index_email_for_rebuild(
 
         return True
     except Exception as e:
+        conn.execute("ROLLBACK TO message")
         print(f"\n  Error indexing {filepath.name}: {e}")
         return False
+    finally:
+        conn.execute("RELEASE message")
 
 
 # Ends the name of a file that verify is about to delete. It is not .eml, so no
@@ -865,17 +862,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
                     continue
                 removed_files += 1
             if not removed_entries:
-                # Rebuild FTS since we can't delete from contentless FTS5
-                conn.execute("DROP TABLE IF EXISTS emails_fts")
-                conn.execute("""
-                    CREATE VIRTUAL TABLE emails_fts USING fts5(
-                        subject, sender, recipients, body, attachments,
-                        content='', tokenize='porter unicode61'
-                    )
-                """)
-                # Clear indexed_hash so 'rebuild' will re-parse .eml files
-                # and restore full body text in FTS
-                conn.execute("UPDATE emails SET indexed_hash = NULL WHERE subject IS NOT NULL")
+                reset_search_index(conn)
             for rowid in rowids:
                 conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
                 conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
@@ -1232,9 +1219,13 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     print("\n2. Checking database...\n")
 
+    outdated_index = archive.db.has_outdated_index()
+
     with closing(sqlite3.connect(db_path)) as conn, conn:
         # Missing metadata
-        missing_metadata = conn.execute("SELECT COUNT(*) FROM emails WHERE subject IS NULL").fetchone()[0]
+        missing_metadata = conn.execute(
+            "SELECT COUNT(*) FROM emails WHERE subject IS NULL OR indexed_hash IS NULL"
+        ).fetchone()[0]
 
         if missing_metadata > 0:
             issues_found += 1
@@ -1255,6 +1246,12 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
             print(f"  ✗ {hash_mismatches} emails with stale index")
         else:
             print("  ✓ All indexed emails up to date")
+
+        if outdated_index:
+            issues_found += 1
+            print("  ✗ Search index written by an older version of ownmail; some searches miss mail")
+        else:
+            print("  ✓ Search index has the current form")
 
         # Missing hashes
         null_content_hash = conn.execute("SELECT COUNT(*) FROM emails WHERE content_hash IS NULL").fetchone()[0]
@@ -1343,7 +1340,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                         f"  • Compare each {_ASIDE} file with the file that has its name, and delete one. "
                         "If one is a link to the other, delete the link. If no file has the name, rename it back"
                     )
-                if missing_metadata > 0 or hash_mismatches > 0:
+                if missing_metadata > 0 or hash_mismatches > 0 or outdated_index:
                     suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")
                 if len(orphaned_files) > 0:
                     suggestions.append("  • 'ownmail scan' to index orphaned files")
@@ -1374,7 +1371,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                     "  • Open the corrupted files. Move a damaged one out of the archive, then run "
                     "'ownmail verify --fix' and 'ownmail download' to fetch it again"
                 )
-            if missing_metadata > 0 or hash_mismatches > 0:
+            if missing_metadata > 0 or hash_mismatches > 0 or outdated_index:
                 suggestions.append("  • 'ownmail rebuild' to populate metadata / update stale index")
             if dup_count > 0:
                 suggestions.append("  • 'ownmail verify --fix' to remove duplicate emails")

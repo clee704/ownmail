@@ -256,6 +256,7 @@ def test_empty_and_terminal_pages_succeed(tmp_path, monkeypatch, capsys, query, 
     assert payload == {
         "results": [],
         "pagination": {"limit": 1, "offset": offset, "has_more": False, "next_offset": None},
+        "index_outdated": False,
     }
     assert not (tmp_path / ".archive-active").exists()
 

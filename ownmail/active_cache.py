@@ -15,7 +15,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 
-from ownmail.database import ArchiveDatabase
+from ownmail.database import ArchiveDatabase, record_index_format
 from ownmail.parser import EmailParser
 
 _LOG = logging.getLogger(__name__)
@@ -457,5 +457,6 @@ class ActiveCache:
                 "CREATE VIRTUAL TABLE emails_fts USING fts5(subject, sender, recipients, body, attachments, tokenize='porter unicode61')"
             )
             conn.execute("DELETE FROM emails")
+            record_index_format(conn)
             for entry in self.list_entries():
                 self._index_entry(entry, self.read(entry["id"]), conn)

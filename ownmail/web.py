@@ -1031,6 +1031,9 @@ def create_app(
         # message — it's a tokenizer over one short string, so it costs nothing.
         parse_error = parse_query(query, tz=app.config.get("timezone")).error
 
+        # Read before searching, so results from an older index carry the notice
+        index_outdated = archive.db.has_outdated_index()
+
         # Fetch per_page + 1 to know if there are more results
         conversation_count = None
         if parse_error:
@@ -1082,6 +1085,7 @@ def create_app(
             has_prev=page > 1,
             search_time=search_time,
             search_error=search_error,
+            index_outdated=index_outdated,
             # The quoting hint only helps with cryptic FTS5 errors. Parse errors
             # already say what's wrong, and the hint reads as a non-sequitur next
             # to one.

@@ -1,9 +1,10 @@
 ---
 id: TASK-166
 title: Fold accents and Unicode forms the search index keeps distinct
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-22 11:19'
+updated_date: '2026-12-22 17:31'
 labels:
   - search
 dependencies: []
@@ -28,7 +29,19 @@ Recommendation: option 1, together with TASK-165 because both change index conte
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each pair listed above matches in both directions
-- [ ] #2 Stored subjects, senders and snippets keep their original spelling
-- [ ] #3 Remove the strict xfail marks naming this task in tests/test_search_recall.py
+- [x] #1 Each pair listed above matches in both directions
+- [x] #2 Stored subjects, senders and snippets keep their original spelling
+- [x] #3 Remove the strict xfail marks naming this task in tests/test_search_recall.py
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Approved by the maintainer on 2026-12-22. Implemented together with TASK-165, TASK-166 and TASK-167 in ownmail/search_text.py, which prepares both the indexed text and the search values, so the two always meet in one form. No schema or tokenizer change.
+
+- NFKC, case folding, removal of accents, and a table for letters without a decomposition (æ ð ø þ đ ħ ı ł œ).
+- Accents stay on Cyrillic letters, where й and ї are letters of their own. Only ё is read as е, its common spelling.
+- NFKC alone would join a sign to the word before it, so Acme™ would become acmetm. Signs stay unsearchable, as before, and fractions and raised digits are separate numbers.
+- Private use characters, which icon fonts use, are dropped, so an icon no longer hides the word it touches.
+- The table and the stored columns are unchanged; only the text given to FTS5 is folded.
+<!-- SECTION:NOTES:END -->
