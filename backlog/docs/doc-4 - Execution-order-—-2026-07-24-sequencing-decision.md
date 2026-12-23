@@ -287,6 +287,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23y | TASK-180 | low | Found by TASK-178: a null character in a charset name makes the message page fail and leaves the body out of the index |
 | 23z | TASK-181 | low | Found while running the suite under heavy load: the shared test browser can stay behind when its server is killed |
 | 23za | TASK-182 | low | Found during TASK-6.2: shift-clicking a second row checkbox leaves out the rows between the two |
+| 23zb | TASK-183 | high | Found in the TASK-165 review: `verify --fix` deletes a duplicate by its recorded hash without comparing the files; needs approval because it changes when mail files are deleted |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

@@ -2,7 +2,10 @@
 
 import argparse
 import sys
+from contextlib import nullcontext
 from pathlib import Path
+
+from keyring.errors import NoKeyringError
 
 from ownmail import __version__, roles
 from ownmail.archive import EmailArchive
@@ -14,7 +17,9 @@ from ownmail.config import (
     load_config,
     parse_secret_ref,
     validate_config,
+    validate_credential_store,
 )
+from ownmail.credential_file import STORE_ERRORS, use_credential_file
 from ownmail.download_lock import DownloadInProgress, DownloadLock
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
@@ -277,7 +282,7 @@ def _setup_imap(
 
     # Save password to keychain
     keychain.save_imap_password(account_email, password)
-    print(f"✓ Password saved to system keychain for {account_email}")
+    print(f"✓ Password saved for {account_email}")
 
     # Get source name
     if not source_name:
@@ -380,7 +385,7 @@ def _setup_oauth(
             print(f"❌ Error: {e}")
             sys.exit(1)
 
-        print("✓ OAuth client credentials saved to keychain")
+        print("✓ OAuth client credentials saved")
         print()
 
     # Now set up an account
@@ -691,6 +696,8 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
     except LiveLookupError as error:
         print(f"Error: {error}")
         return False
+    except STORE_ERRORS:
+        raise
     except Exception:
         print("Error: Cleanup authorization failed. Check the connection and retry authorize-cleanup.")
         return False
@@ -729,6 +736,8 @@ def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bo
         except LiveLookupError as error:
             print(f"Error: {error}")
             return False
+        except STORE_ERRORS:
+            raise
         except Exception:
             print("Error: Cleanup authentication failed. Check the connection and stored authorization, then retry.")
             return False
@@ -1185,7 +1194,11 @@ Examples:
         help="Verify archive integrity (files, hashes, database)",
         description="Check file integrity, detect orphans, and validate database health.",
     )
-    verify_parser.add_argument("--fix", action="store_true", help="Fix issues (remove stale DB entries, rebuild FTS)")
+    verify_parser.add_argument(
+        "--fix",
+        action="store_true",
+        help="Fix issues: update moved paths, remove stale entries, and delete duplicate mail files",
+    )
     _add_global_opts(verify_parser)
 
     # sync-check command
@@ -1436,16 +1449,18 @@ Examples:
         # Load config
         config = load_config(args.config, SCRIPT_DIR)
 
-        # Validate config (skip for setup, which may create it)
-        if args.command != "setup":
-            errors = validate_config(config)
-            if errors:
-                print("❌ Configuration errors:")
-                for error in errors:
-                    print(f"   - {error}")
-                if progress:
-                    progress.fail("config")
-                sys.exit(1)
+        # Setup may still complete the rest of the config
+        errors = validate_credential_store(config) if args.command == "setup" else validate_config(config)
+        if errors:
+            print("❌ Configuration errors:")
+            for error in errors:
+                print(f"   - {error}")
+            if progress:
+                progress.fail("config")
+            sys.exit(1)
+
+        if config.get("credential_store") == "file":
+            use_credential_file()
 
         # Determine config file path for potential updates
         config_path = args.config.resolve() if args.config else None
@@ -1466,6 +1481,7 @@ Examples:
         operation = None
         if args.command == "setup":
             keychain = KeychainStorage()
+            keychain.check_available()
             cmd_setup(keychain, config, config_path, method=getattr(args, "method", None))
             if not cmd_setup_web():
                 sys.exit(1)
@@ -1521,7 +1537,9 @@ Examples:
             elif args.command == "verify":
                 from ownmail.commands import cmd_verify
 
-                cmd_verify(archive, args.fix, args.verbose)
+                # A download can replace the copy that --fix is about to keep
+                with DownloadLock(archive_root) if args.fix else nullcontext():
+                    cmd_verify(archive, args.fix, args.verbose)
             elif args.command == "sync-check":
                 from ownmail.commands import cmd_sync_check
 
@@ -1596,6 +1614,13 @@ Examples:
                     conversations=conversations,
                 )
 
+    except NoKeyringError as e:
+        if progress:
+            progress.fail_exception(e, context=operation)
+        print("\n❌ Error: This system has no keychain where ownmail can store credentials.")
+        print("   To store them in an encrypted file, add 'credential_store: file' to config.yaml.")
+        print("   See 'Servers without a keychain' in docs/setup.md.")
+        sys.exit(1)
     except DownloadInProgress as e:
         if progress:
             progress.fail("busy")
