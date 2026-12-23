@@ -606,7 +606,7 @@ class TestCmdVerify:
         archive.db.mark_downloaded(_eid("a"), "a", "a.eml", content_hash="a")
         if action == "restore_email":
             archive.trash_email(_eid("a"))
-        rename = Path.rename
+        rename = archive_module._rename_exclusively
         runs = []
 
         def verify_first(path, target):
@@ -615,7 +615,7 @@ class TestCmdVerify:
             return rename(path, target)
 
         with ThreadPoolExecutor(1) as executor:
-            with patch.object(Path, "rename", verify_first):
+            with patch("ownmail.archive._rename_exclusively", verify_first):
                 assert getattr(archive, action)(_eid("a"))
             runs[0].result()
         (filename,) = archive.db.get_tracked_filenames()
@@ -2369,14 +2369,14 @@ class TestCmdVerifyDedup:
     @pytest.mark.parametrize("changed", ["old", "new"])
     def test_verify_fix_keeps_a_file_that_changes_meanwhile(self, same_hash, temp_dir, capsys, changed):
         archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
-        rename = Path.rename
+        rename = archive_module._rename_exclusively
 
         def change_first(path, target):
-            if path.parent == temp_dir.resolve():
+            if path.name == "old.eml":
                 (temp_dir / f"{changed}.eml").write_bytes(b"Subject: replaced\n\n")
             return rename(path, target)
 
-        with patch.object(Path, "rename", change_first):
+        with patch("ownmail.archive._rename_exclusively", change_first):
             cmd_verify(archive, fix=True)
         assert self._state(archive, changed=[changed]) == (["new", "old"], ["new", "old"])
         assert (temp_dir / f"{changed}.eml").read_bytes() == b"Subject: replaced\n\n"
@@ -2417,7 +2417,7 @@ class TestCmdVerifyDedup:
         assert "Verify complete — 1 issue(s) found" in output
         assert "Fixed: 1\n" in output and "Remaining" not in output
 
-    @pytest.mark.parametrize("step", ["rename", "unlink"])
+    @pytest.mark.parametrize("step", ["archive._rename_exclusively", "Path.unlink"])
     @pytest.mark.parametrize("recorded", ["right", "wrong"])
     @pytest.mark.parametrize("folder", ["emails", "trash"])
     def test_verify_fix_finishes_after_a_kill(self, temp_dir, step, recorded, folder):
@@ -2434,14 +2434,13 @@ class TestCmdVerifyDedup:
         script = f"""
 import os, sys
 from pathlib import Path
-from ownmail.archive import EmailArchive
+from ownmail import archive
 from ownmail.commands import cmd_verify
-original = Path.{step}
+original = {step}
 def kill_after(path, *args):
-    original(path, *args)
-    os._exit(9)
-Path.{step} = kill_after
-cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
+    os._exit(1 if original(path, *args) is False else 9)  # The rename tells whether it worked
+{step} = kill_after
+cmd_verify(archive.EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
 """
         source = Path(commands.__file__).parent.parent
         killed = subprocess.run([sys.executable, "-c", script, str(temp_dir)], cwd=source, capture_output=True)
@@ -2453,17 +2452,10 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
             assert conn.execute("SELECT provider_id FROM emails").fetchall() == [("emails/new.eml",)]
         assert archive.db.get_labels_for_email(_eid("emails/new.eml")) == ["Work"]
 
-    def test_verify_fix_finishes_a_restore_that_was_killed(self, same_hash, temp_dir):
-        archive = same_hash(old=b"Subject: a\n\n", new=b"Subject: a\n\n")
-        (temp_dir / "old.eml.duplicate").hardlink_to(temp_dir / "old.eml")
-        cmd_verify(archive, fix=True)
-        assert self._state(archive) == (["new"], ["new"])
-        assert not (temp_dir / "old.eml.duplicate").exists()
-
-    def test_verify_fix_restores_a_name_without_hard_links(self, same_hash, temp_dir):
+    def test_verify_fix_restores_a_name_without_an_exclusive_rename(self, same_hash, temp_dir):
         archive = same_hash(old=b"Subject: a\n\n")
         (temp_dir / "old.eml").rename(temp_dir / "old.eml.duplicate")
-        with patch.object(Path, "hardlink_to", side_effect=OSError(45, "Operation not supported")):
+        with patch("ownmail.archive._rename_exclusively", return_value=False):
             cmd_verify(archive, fix=True)
         assert self._state(archive) == (["old"], ["old"])
 
@@ -2479,27 +2471,23 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
     def test_verify_fix_continues_when_a_name_cannot_be_restored(self, same_hash, temp_dir, capsys):
         archive = same_hash(old=b"Subject: a\n\n", first=b"Subject: b\n\n", second=b"Subject: b\n\n")
         (temp_dir / "old.eml").rename(temp_dir / "old.eml.duplicate")
-        hardlink_to = Path.hardlink_to
-        rename = Path.rename
+        rename = archive_module._rename_exclusively
 
-        def refuse(original, source, path, other):
-            if source.name == "old.eml.duplicate":
+        def refuse(path, new):
+            if path.name == "old.eml.duplicate":
                 raise PermissionError(1, "Operation not permitted")
-            return original(path, other)
+            return rename(path, new)
 
-        with (
-            patch.object(Path, "hardlink_to", lambda path, target: refuse(hardlink_to, target, path, target)),
-            patch.object(Path, "rename", lambda path, target: refuse(rename, path, path, target)),
-        ):
+        with patch("ownmail.archive._rename_exclusively", refuse):
             cmd_verify(archive, fix=True)
         assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: a\n\n"
         assert self._state(archive) == (["old", "second"], ["second"])
         assert "Set aside by an interrupted --fix: 1\n      old.eml.duplicate" in capsys.readouterr().out
 
-    def test_verify_fix_never_replaces_a_file_without_hard_links(self, same_hash, temp_dir):
+    def test_verify_fix_never_replaces_a_file_without_an_exclusive_rename(self, same_hash, temp_dir):
         archive = same_hash(old=b"Subject: a\n\n")
         (temp_dir / "old.eml.duplicate").write_bytes(b"Subject: earlier\n\n")
-        with patch.object(Path, "hardlink_to", side_effect=OSError(45, "Operation not supported")):
+        with patch("ownmail.archive._rename_exclusively", return_value=False):
             cmd_verify(archive, fix=True)
         assert (temp_dir / "old.eml.duplicate").read_bytes() == b"Subject: earlier\n\n"
         assert self._state(archive) == (["old"], ["old"])
@@ -2535,7 +2523,7 @@ cmd_verify(EmailArchive(Path(sys.argv[1]), {{}}), fix=True)
             return lstat(path)
 
         with (
-            patch.object(Path, "hardlink_to", side_effect=OSError(45, "Operation not supported")),
+            patch("ownmail.archive._rename_exclusively", return_value=False),
             patch.object(Path, "exists", lambda path: path.name != hidden and exists(path)),
             patch.object(Path, "lstat", fail),
         ):

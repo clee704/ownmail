@@ -1,16 +1,20 @@
 """Tests for EmailArchive class."""
 
+import errno
 import os
+import resource
 import sqlite3
 import subprocess
 import sys
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from ownmail import GmailArchive, sidecar
+from ownmail import archive as archive_module
 from ownmail.archive import EmailArchive
 from ownmail.commands import cmd_rebuild
 from ownmail.database import ArchiveDatabase
@@ -19,6 +23,12 @@ from ownmail.database import ArchiveDatabase
 def _eid(provider_id, account=""):
     """Compute email_id from provider_id for tests."""
     return ArchiveDatabase.make_email_id(account, provider_id)
+
+
+def _save(archive, raw_data, msg_id, emails_dir):
+    """Save a message as a download does, but without an entry for it."""
+    with closing(sqlite3.connect(archive.db.db_path)) as conn:
+        return archive._save_email(raw_data, msg_id, emails_dir, conn)
 
 
 class TestEmailArchiveInit:
@@ -212,7 +222,7 @@ Date: Mon, 15 Jan 2024 10:00:00 +0000
 
 Body
 """
-        filepath, email_date = archive._save_email(raw_data, "msg123", "test@example.com", emails_dir)
+        filepath, email_date = _save(archive, raw_data, "msg123", emails_dir)
 
         assert filepath is not None
         assert filepath.exists()
@@ -234,7 +244,7 @@ Date: Mon, 15 Jan 2024 10:00:00 +0000
 
 Body
 """
-        filepath, email_date = archive._save_email(raw_data, "msg123", "test@example.com", emails_dir)
+        filepath, email_date = _save(archive, raw_data, "msg123", emails_dir)
 
         # File should exist and have correct content
         assert filepath.read_bytes() == raw_data
@@ -378,9 +388,7 @@ Body content
 """
         mock_provider.download_message.return_value = (raw_email, labels)
         if orphan_sidecar:
-            filepath, _ = archive._save_email(
-                raw_email, "msg1", mock_provider.account, archive.get_emails_dir(mock_provider.source_name)
-            )
+            filepath, _ = _save(archive, raw_email, "msg1", archive.get_emails_dir(mock_provider.source_name))
             sidecar.write_labels(filepath, ["Old label"])
 
         result = archive.backup(mock_provider)
@@ -414,7 +422,7 @@ Date: not a valid date
 
 Body
 """
-        filepath, email_date = archive._save_email(raw_data, "msg123", "test@example.com", emails_dir)
+        filepath, email_date = _save(archive, raw_data, "msg123", emails_dir)
 
         assert filepath is not None
         assert filepath.exists()
@@ -434,7 +442,7 @@ Subject: No Date
 
 Body
 """
-        filepath, email_date = archive._save_email(raw_data, "msg123", "test@example.com", emails_dir)
+        filepath, email_date = _save(archive, raw_data, "msg123", emails_dir)
 
         assert filepath is not None
         assert filepath.exists()
@@ -452,7 +460,7 @@ Date: Mon, 15 Jan 2024 10:00:00 +0000
 
 Body
 """
-        filepath, email_date = archive._save_email(raw_data, "msg123", "test@example.com", emails_dir)
+        filepath, email_date = _save(archive, raw_data, "msg123", emails_dir)
 
         assert filepath is not None
         assert filepath.exists()
@@ -471,8 +479,8 @@ Body
         # EST (-0500): Feb 8, 23:00 EST = Feb 9, 04:00 UTC
         raw_est = b"From: b@test.com\nDate: Sun, 08 Feb 2026 23:00:00 -0500\n\nBody"
 
-        _, date_kst = archive._save_email(raw_kst, "msg_kst", "a@test.com", emails_dir)
-        _, date_est = archive._save_email(raw_est, "msg_est", "b@test.com", emails_dir)
+        _, date_kst = _save(archive, raw_kst, "msg_kst", emails_dir)
+        _, date_est = _save(archive, raw_est, "msg_est", emails_dir)
 
         assert date_kst is not None
         assert date_est is not None
@@ -925,6 +933,19 @@ class TestBackupSidecarFailure:
             rows = conn.execute("SELECT provider_id, filename FROM emails").fetchall()
         return {provider_id: archive.archive_dir / filename for provider_id, filename in rows}
 
+    def test_download_for_another_account_leaves_the_names_of_the_first(self, temp_dir):
+        archive = EmailArchive(temp_dir, {})
+        provider = self._provider()
+        archive.backup(provider)
+        first = self._files(archive)
+        first["msg0"].unlink()
+        provider.account = "other@example.com"
+        archive.backup(provider)
+        with closing(sqlite3.connect(archive.db.db_path)) as conn:
+            rows = conn.execute("SELECT filename FROM emails WHERE account = 'other@example.com'").fetchall()
+        assert {temp_dir / name for (name,) in rows} == {path.with_stem(f"{path.stem}_2") for path in first.values()}
+        assert not first["msg0"].exists()
+
     def test_failed_sidecar_write_stays_retryable(self, temp_dir):
         from unittest.mock import MagicMock, patch
 
@@ -1299,8 +1320,61 @@ class TestArchiveTrash:
         assert count == 1
 
 
+def test_exclusive_rename_works_without_the_fallback(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.write_bytes(b"old")
+    assert archive_module._rename_exclusively(old, new)
+    old.write_bytes(b"newer")
+    with pytest.raises(FileExistsError):
+        archive_module._rename_exclusively(old, new)
+    assert (old.read_bytes(), new.read_bytes()) == (b"newer", b"old")
+
+
+@contextmanager
+def _file_appears_late(path):
+    """Create a file right before another one is renamed to its name."""
+    rename = archive_module._rename_exclusively
+
+    def rename_after_the_file(old, new):
+        if new == path:
+            path.write_bytes(b"late")
+        return rename(old, new)
+
+    with patch("ownmail.archive._rename_exclusively", rename_after_the_file):
+        yield
+
+
+@contextmanager
+def _exclusive_rename_fails(error):
+    """Let the rename that never replaces a file fail, or be missing if there is no error."""
+    with patch("ownmail.archive.ctypes") as ctypes:
+        if not error:
+            ctypes.CDLL.return_value = object()
+        ctypes.get_errno.return_value = error
+        yield
+
+
+def _imported(archive):
+    """List the account, file name, body and labels of every entry."""
+    with closing(sqlite3.connect(archive.db.db_path)) as conn:
+        entries = conn.execute("SELECT account, filename FROM emails ORDER BY account").fetchall()
+    files = [(account, archive.archive_dir / filename) for account, filename in entries]
+    return [
+        (account, file.name, file.read_bytes().split(b"\n\n")[1], sidecar.read_labels(file)) for account, file in files
+    ]
+
+
 class TestImportEmail:
     """Tests for import_email (single-file import)."""
+
+    @pytest.fixture
+    def copies(self, temp_dir):
+        """Copies of one message that three accounts received, two of them equal."""
+        paths = {}
+        for account, body in (("a", b"first"), ("b", b"second"), ("c", b"second")):
+            paths[account] = temp_dir / f"{account}.eml"
+            paths[account].write_bytes(b"Message-ID: <1@example.com>\nDate: Mon, 1 Jan 2024 10:00:00 +0000\n\n" + body)
+        return paths
 
     def test_import_derives_local_provider_id_from_message_id(self, temp_dir, sample_eml_simple):
         """Imported email gets a local:{Message-ID} provider_id."""
@@ -1423,6 +1497,131 @@ class TestImportEmail:
         copied = list((temp_dir / "sources" / "local").rglob("*.eml"))
         assert len(copied) == 1
         assert sidecar.read_labels(copied[0]) == ["Original, label"]
+
+    @pytest.mark.parametrize("case", ["", "no exclusive rename", "linked mail folder"])
+    def test_import_keeps_the_copies_of_several_accounts(self, temp_dir, copies, case):
+        archive = EmailArchive(temp_dir / "archive", {})
+        if case == "linked mail folder":
+            (temp_dir / "mail").mkdir()
+            (archive.archive_dir / "sources").symlink_to(temp_dir / "mail")
+        with _exclusive_rename_fails(errno.ENOTSUP) if case == "no exclusive rename" else nullcontext():
+            for account, source in copies.items():
+                sidecar.write_labels(source, [account])
+                assert archive.import_email(source, account=account, move=True) == "imported"
+        assert _imported(archive) == [
+            ("a", "20240101_100000_35864ce4dba7.eml", b"first", ["a"]),
+            ("b", "20240101_100000_35864ce4dba7_2.eml", b"second", ["b"]),
+            ("c", "20240101_100000_35864ce4dba7_3.eml", b"second", ["c"]),
+        ]
+
+    def test_import_again_after_an_interruption_leaves_no_extra_copy(self, temp_dir, copies):
+        archive = EmailArchive(temp_dir / "archive", {})
+        for account, source in copies.items():
+            assert archive.import_email(source, account=account) == "imported"
+        before = _imported(archive)
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+            conn.execute("DELETE FROM emails WHERE account != 'a'")
+        folder = next(archive.archive_dir.rglob("*.eml")).parent
+        files = {path: path.stat().st_ino for path in folder.iterdir()}
+        for account, source in copies.items():
+            archive.import_email(source, account=account)
+        assert _imported(archive) == before
+        assert {path: path.stat().st_ino for path in folder.iterdir()} == files
+        assert len(files) == 3
+
+    def test_import_leaves_the_name_of_a_missing_file(self, temp_dir, copies):
+        archive = EmailArchive(temp_dir / "archive", {})
+        archive.import_email(copies["a"], account="a")
+        (path,) = archive.archive_dir.rglob("*.eml")
+        content = path.read_bytes()
+        path.unlink()
+        assert archive.import_email(copies["b"], account="b") == "imported"
+        path.write_bytes(content)
+        assert [body for _, _, body, _ in _imported(archive)] == [b"first", b"second"]
+
+    @pytest.mark.parametrize("kind", ["file", "late file", "link", "folder"])
+    def test_import_leaves_whatever_else_has_the_name(self, temp_dir, copies, kind):
+        archive = EmailArchive(temp_dir / "archive", {})
+        taken = archive.get_emails_dir("local") / "2024" / "01" / "20240101_100000_35864ce4dba7.eml"
+        taken.parent.mkdir(parents=True)
+        if kind == "link":
+            taken.symlink_to(copies["a"])
+        elif kind == "folder":
+            taken.mkdir()
+        elif kind == "file":
+            taken.write_bytes(b"late")
+        with _file_appears_late(taken) if kind == "late file" else nullcontext():
+            assert archive.import_email(copies["a"], account="a") == "imported"
+        assert _imported(archive) == [("a", "20240101_100000_35864ce4dba7_2.eml", b"first", None)]
+        if kind.endswith("file"):
+            assert taken.read_bytes() == b"late"
+        else:
+            assert taken.is_symlink() == (kind == "link") and taken.is_dir() == (kind == "folder")
+
+    @pytest.mark.parametrize("account, status, files", [("c", "imported", 2), ("b", "duplicate", 1)])
+    def test_import_does_not_share_a_file_with_another_import(self, temp_dir, copies, account, status, files):
+        archive = EmailArchive(temp_dir / "archive", {})
+        read_metadata = sidecar.read_metadata
+        runs = []
+
+        def import_meanwhile(path):  # The file of the first import has no entry yet
+            if not runs:
+                other = EmailArchive(archive.archive_dir, {})
+                runs.append(executor.submit(other.import_email, copies["c"], account=account))
+                wait(runs, timeout=1)  # The other import waits for the lock
+            return read_metadata(path)
+
+        with ThreadPoolExecutor(1) as executor, patch.object(sidecar, "read_metadata", import_meanwhile):
+            assert archive.import_email(copies["b"], account="b") == "imported"
+            assert runs[0].result() == status
+        assert len({name for _, name, _, _ in _imported(archive)}) == files
+        assert len(list(archive.archive_dir.rglob("*.eml"))) == files
+
+    def test_import_move_keeps_a_file_that_is_in_its_place_already(self, temp_dir, copies):
+        archive = EmailArchive(temp_dir / "archive", {})
+        archive.import_email(copies["a"], account="a")
+        before = _imported(archive)
+        (path,) = archive.archive_dir.rglob("*.eml")
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+            conn.execute("DELETE FROM emails")
+        in_other_case = path.with_name(path.name.upper())
+        source = in_other_case if in_other_case.exists() else path  # Some disks ignore case
+        assert archive.import_email(source, account="a", move=True) == "imported"
+        assert _imported(archive) == before
+
+    @pytest.mark.parametrize("link", [None, b"link", b"\xff"])
+    def test_import_move_keeps_a_file_that_another_entry_names(self, temp_dir, copies, link):
+        archive = EmailArchive(temp_dir / "archive", {})
+        archive.import_email(copies["a"], account="a")
+        (path,) = archive.archive_dir.rglob("*.eml")
+        if link:
+            folder = temp_dir / os.fsdecode(link)
+            try:
+                folder.symlink_to(archive.archive_dir)
+            except OSError:
+                pytest.skip("This disk allows only UTF-8 names")
+            path = folder / path.relative_to(archive.archive_dir)
+        assert archive.import_email(path, account="b", move=True) == "imported"
+        assert _imported(archive) == [
+            ("a", "20240101_100000_35864ce4dba7.eml", b"first", None),
+            ("b", "20240101_100000_35864ce4dba7_2.eml", b"first", None),
+        ]
+
+    def test_import_move_takes_a_file_whose_name_is_not_utf8(self, temp_dir, copies):
+        source = temp_dir / os.fsdecode(b"\xff.eml")
+        try:
+            copies["a"].rename(source)
+        except OSError:
+            pytest.skip("This disk allows only UTF-8 names")
+        assert EmailArchive(temp_dir / "archive", {}).import_email(source, account="a", move=True) == "imported"
+        assert not source.exists()
+
+    def test_import_finds_a_duplicate_while_another_command_writes(self, temp_dir, copies):
+        archive = EmailArchive(temp_dir / "archive", {})
+        archive.import_email(copies["a"], account="a")
+        with closing(sqlite3.connect(archive.db.db_path)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            assert archive.import_email(copies["a"], account="a") == "duplicate"
 
     def test_import_missing_file_is_an_error(self, temp_dir):
         """Importing a nonexistent file returns 'error', not a crash."""
@@ -1763,7 +1962,7 @@ class TestSaveEmailAtomicWrite:
         emails_dir = archive.get_emails_dir("src")
         emails_dir.mkdir(parents=True, exist_ok=True)
 
-        filepath, date_iso = archive._save_email(self.RAW, "msg1", "a@example.com", emails_dir)
+        filepath, date_iso = _save(archive, self.RAW, "msg1", emails_dir)
 
         assert filepath is not None
         assert filepath.parts[-3:-1] == ("2024", "01")
@@ -1771,19 +1970,21 @@ class TestSaveEmailAtomicWrite:
         assert date_iso.startswith("2024-01-15")
 
     def test_temp_file_cleaned_up_on_write_failure(self, temp_dir, capsys):
-        """A failed write must not leave a .tmp file behind."""
-        from unittest.mock import patch
-
+        """A write that fails halfway must leave neither part of the message nor a .tmp file."""
         archive = EmailArchive(temp_dir, {})
         emails_dir = archive.get_emails_dir("src")
         emails_dir.mkdir(parents=True, exist_ok=True)
 
-        with patch("os.write", side_effect=OSError("disk full")):
-            filepath, date_iso = archive._save_email(self.RAW, "msg1", "a@example.com", emails_dir)
+        limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (10, limits[1]))
+        try:
+            filepath, date_iso = _save(archive, self.RAW, "msg1", emails_dir)
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limits)
 
         assert filepath is None
         assert date_iso is None
-        assert list(emails_dir.rglob("*.tmp")) == []
+        assert [path for path in emails_dir.rglob("*") if path.is_file()] == []
         assert "Error saving msg1" in capsys.readouterr().out
 
     def test_unparseable_date_still_saves(self, temp_dir):
@@ -1793,7 +1994,7 @@ class TestSaveEmailAtomicWrite:
         emails_dir.mkdir(parents=True, exist_ok=True)
         raw = b"From: a@example.com\r\nSubject: No date\r\n\r\nbody\r\n"
 
-        filepath, _ = archive._save_email(raw, "msg1", "a@example.com", emails_dir)
+        filepath, _ = _save(archive, raw, "msg1", emails_dir)
 
         assert filepath is not None
         assert filepath.exists()
@@ -1863,18 +2064,26 @@ class TestTrashSidecarHandling:
         archive = EmailArchive(temp_dir, {})
         assert archive.trash_email("nope") is False
 
-    def test_failed_move_changes_neither_entry_nor_file(self, temp_dir):
+    @pytest.mark.parametrize("error", [errno.EACCES, errno.EIO])
+    def test_failed_move_changes_neither_entry_nor_file(self, temp_dir, error):
         archive, email_id, filepath = self._archive_with_email(temp_dir)
-        with patch.object(Path, "rename", side_effect=PermissionError), pytest.raises(PermissionError):
-            archive.trash_email(email_id)
+        if error == errno.EACCES:
+            filepath.parent.chmod(0o555)
+        try:
+            with nullcontext() if error == errno.EACCES else _exclusive_rename_fails(error):
+                with pytest.raises(OSError) as raised:
+                    archive.trash_email(email_id)
+        finally:
+            filepath.parent.chmod(0o755)
+        assert raised.value.errno == error
         assert archive.db.get_trash_count() == 0
-        assert filepath.exists()
+        assert list(temp_dir.rglob("*.eml")) == [filepath]
 
     @pytest.mark.parametrize("action", ["trash_email", "restore_email"])
-    @pytest.mark.parametrize("relative", [False, True])
-    def test_move_keeps_another_file_that_has_the_name(self, temp_dir, monkeypatch, action, relative):
+    @pytest.mark.parametrize("case", ["absolute", "relative", "late", "old system", "old disk"])
+    def test_move_keeps_another_file_that_has_the_name(self, temp_dir, monkeypatch, action, case):
         archive, email_id, filepath = self._archive_with_email(temp_dir)
-        if relative:
+        if case == "relative":
             monkeypatch.chdir(temp_dir)
             archive.archive_dir = Path(".")
         content = filepath.read_bytes()
@@ -1883,13 +2092,28 @@ class TestTrashSidecarHandling:
             archive.trash_email(email_id)
             taken = filepath
         taken.parent.mkdir(exist_ok=True)
-        taken.write_bytes(b"Subject: other\n\n")
-        assert getattr(archive, action)(email_id)
-        assert taken.read_bytes() == b"Subject: other\n\n"
+        conditions = {
+            "late": _file_appears_late(taken),
+            "old system": _exclusive_rename_fails(None),
+            "old disk": _exclusive_rename_fails(errno.ENOTSUP),
+        }
+        if case != "late":
+            taken.write_bytes(b"late")
+        with conditions.get(case, nullcontext()):
+            assert getattr(archive, action)(email_id)
+        assert taken.read_bytes() == b"late"
         moved = temp_dir / archive.db.get_email_by_id(email_id)[1]
         assert moved.read_bytes() == content
         assert (moved.name, moved.parent.parent) == (taken.name, taken.parent)
         assert sidecar.read_labels(moved) == ["Work"]
+
+    def test_trash_moves_a_link_but_not_its_target(self, temp_dir):
+        archive, email_id, filepath = self._archive_with_email(temp_dir)
+        target = filepath.rename(temp_dir / "target")
+        filepath.symlink_to(target)
+        assert archive.trash_email(email_id)
+        assert (temp_dir / "trash" / f"{email_id}.eml").readlink() == target
+        assert not filepath.is_symlink() and target.exists()
 
     def test_restore_finds_a_file_that_never_moved_to_trash(self, temp_dir):
         archive, email_id, filepath = self._archive_with_email(temp_dir)
@@ -1898,8 +2122,10 @@ class TestTrashSidecarHandling:
         assert archive.restore_email(email_id)
         assert temp_dir / archive.db.get_email_by_id(email_id)[1] == filepath
 
-    def test_failed_commit_moves_the_file_back(self, temp_dir):
+    @pytest.mark.parametrize("replaced", [False, True])
+    def test_failed_commit_moves_the_file_back(self, temp_dir, replaced):
         archive, email_id, filepath = self._archive_with_email(temp_dir)
+        content = filepath.read_bytes()
         writing = archive.db.writing
 
         @contextmanager
@@ -1908,12 +2134,15 @@ class TestTrashSidecarHandling:
                 yield own
                 if conn is None:
                     assert not filepath.exists()
+                    if replaced:
+                        filepath.write_bytes(b"late")
                     raise sqlite3.OperationalError("disk is full")
 
         with patch.object(archive.db, "writing", fail_at_the_end), pytest.raises(sqlite3.OperationalError):
             archive.trash_email(email_id)
         assert archive.db.get_trash_count() == 0
-        assert filepath.exists()
+        contents = [path.read_bytes() for path in (filepath, *(temp_dir / "trash").iterdir())]
+        assert contents == ([b"late", content] if replaced else [content])
 
     def test_restore_untrashed_email_returns_false(self, temp_dir):
         """Restoring an email that isn't trashed should report failure."""
@@ -2018,8 +2247,16 @@ class TestImportAndScanErrors:
         source = temp_dir / "incoming.eml"
         source.write_bytes(self.RAW)
 
-        with patch("pathlib.Path.unlink", side_effect=OSError("read-only")):
+        unlink = Path.unlink
+
+        def refuse(path, **kwargs):
+            if path == source:
+                raise OSError("read-only")
+            unlink(path, **kwargs)
+
+        with patch.object(Path, "unlink", refuse):
             assert archive.import_email(source, move=True) == "imported"
+        assert source.exists()
 
     def test_import_failure_is_reported(self, temp_dir, capsys):
         """An unexpected error during import should be caught and reported."""

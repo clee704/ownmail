@@ -23,7 +23,14 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from ownmail import reconcile, roles, sidecar
-from ownmail.archive import EmailArchive, full_name, is_same_file, name_key, read_file
+from ownmail.archive import (
+    EmailArchive,
+    full_name,
+    is_same_file,
+    name_key,
+    read_file,
+    rename_to_free_name,
+)
 from ownmail.database import (
     ArchiveDatabase,
     insert_search_text,
@@ -898,15 +905,6 @@ def _file_digest(archive_dir: Path, filename: str) -> bytes:
     return hashlib.sha256(path.read_bytes()).digest()
 
 
-def _name_is_free(path: Path) -> bool:
-    """Tell whether nothing has this name. Path.exists would also say so when it cannot look."""
-    try:
-        path.lstat()
-    except FileNotFoundError:
-        return True
-    return False
-
-
 def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: bytes) -> bool:
     """Delete a file if it and its survivor still have the given contents.
 
@@ -918,9 +916,8 @@ def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: byte
     if not path.name.lower().endswith(".eml"):  # The next run would not find it to give its name back
         raise OSError(None, "its name does not end in .eml")
     aside = path.with_name(path.name + _ASIDE)
-    if not _name_is_free(aside):
+    if not rename_to_free_name(path, aside):
         raise OSError(None, f"{aside.name} is in the way")
-    path.rename(aside)
     deleted = False
     try:
         if _file_digest(archive_dir, filename + _ASIDE) != contents:
@@ -941,23 +938,7 @@ def _delete_copy(archive_dir: Path, filename: str, survivor: str, contents: byte
 def _restore_name(aside: Path) -> bool:
     """Give a file that was set aside its name back, unless something newer has it."""
     path = aside.with_name(aside.name.removesuffix(_ASIDE))
-    file = aside.lstat()
-    if not stat.S_ISREG(file.st_mode):
-        return False
-    try:
-        path.hardlink_to(aside)  # Unlike a rename, never replaces a file
-    except FileExistsError:
-        # The same file has both names if a run was killed before the last step.
-        # A link to it is not the same file, and must not outlive it.
-        if not os.path.samestat(path.lstat(), file):
-            return False
-    except OSError:  # The disk has no hard links
-        if not _name_is_free(path):
-            return False
-        aside.rename(path)
-        return True
-    aside.unlink()
-    return True
+    return stat.S_ISREG(aside.lstat().st_mode) and rename_to_free_name(aside, path)
 
 
 def _verify_single_file(args: tuple) -> tuple:
