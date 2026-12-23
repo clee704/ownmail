@@ -310,8 +310,10 @@ displayed but cannot submit anything. Remote content blocking is enabled by
 default. It stops every request a message makes for remote images, fonts, audio,
 and video, including CSS and responsive images and fonts from services such as
 Google Fonts. Use **Load remote content** to reload one message with its remote
-content, or **Always trust this sender** to remember a sender. Loading remote
-content can reveal your request to the remote server.
+content, or **Always trust this sender** to remember a sender. A trusted
+sender's remote content still waits for **Load remote content** when your mail
+server recorded that the message failed DMARC, because the address may be
+forged. Loading remote content can reveal your request to the remote server.
 
 For live template and Python changes during development, see
 [Running locally](../CONTRIBUTING.md#running-locally).

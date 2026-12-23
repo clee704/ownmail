@@ -12,7 +12,7 @@ from lxml import html
 from werkzeug.serving import make_server
 
 from ownmail.message_content import BLOCKED_IMAGE_PLACEHOLDER, _has_remote_content, _hide_blocked_images
-from ownmail.web import IMAGE_BLOCKING_CSP, create_app
+from ownmail.web import FRAME_CSP, IMAGE_BLOCKING_CSP, MESSAGE_CSP, create_app
 from ownmail.web_hosts import resolve_allowed_hosts
 from tests import test_email_contrast, test_reader_spacing
 from tests.conftest import create_test_app, message_content, mock_archive_db
@@ -194,7 +194,7 @@ REMOTE_FONT = '<style>@font-face {font-family:X;src:url(https://t.test/x.woff2)}
 def test_blocked_message_sends_csp_and_offers_to_load_content(message_app, markup, images):
     app = message_app(markup, block_images=True)
     response, page = open_message(app, "?return_to=%2Fsearch%3Fq%3Dsale")
-    assert response.headers["Content-Security-Policy"] == IMAGE_BLOCKING_CSP
+    assert response.headers["Content-Security-Policy"] == f"{IMAGE_BLOCKING_CSP}; {FRAME_CSP}"
     assert "'unsafe-inline'" not in IMAGE_BLOCKING_CSP.split("script-src ")[1].split(";")[0]
     assert message_content(response.data).xpath(".//img/@src") == images
     load = "/email/message?images=load&return_to=/search?q%3Dsale"
@@ -218,7 +218,7 @@ def test_blocked_message_sends_csp_and_offers_to_load_content(message_app, marku
 )
 def test_loaded_images_restrict_scripts_and_offer_to_block_them(message_app, options, query):
     response, page = open_message(message_app(REMOTE_IMAGE, **options), query)
-    assert response.headers["Content-Security-Policy"] == "script-src 'self'"
+    assert response.headers["Content-Security-Policy"] == f"{MESSAGE_CSP}; {FRAME_CSP}"
     assert message_content(response.data).xpath(".//img/@src") == ["https://t.test/x.png"]
     assert page.xpath("//*[@id='ownmail-image-banner']") == []
     assert page.xpath("//*[@id='menu-block-images']/@data-images-url") == ["/email/message?images=block"]
@@ -227,7 +227,7 @@ def test_loaded_images_restrict_scripts_and_offer_to_block_them(message_app, opt
 @pytest.mark.parametrize("options", [{"block_images": False}, {"trusted_senders": ["sender@example.com"]}])
 def test_block_images_overrides_the_default(message_app, options):
     response, page = open_message(message_app(REMOTE_IMAGE, **options), "?images=block")
-    assert response.headers["Content-Security-Policy"] == IMAGE_BLOCKING_CSP
+    assert response.headers["Content-Security-Policy"] == f"{IMAGE_BLOCKING_CSP}; {FRAME_CSP}"
     assert "'unsafe-inline'" not in IMAGE_BLOCKING_CSP.split("script-src ")[1].split(";")[0]
     assert page.xpath("//*[@id='ownmail-image-banner']")
     trusted = "trusted_senders" in options
@@ -237,7 +237,7 @@ def test_block_images_overrides_the_default(message_app, options):
 def test_blocking_does_not_depend_on_detecting_images(message_app):
     app = message_app("<p>No remote images</p>", block_images=True)
     response, page = open_message(app, "?images=other")
-    assert response.headers["Content-Security-Policy"] == IMAGE_BLOCKING_CSP
+    assert response.headers["Content-Security-Policy"] == f"{IMAGE_BLOCKING_CSP}; {FRAME_CSP}"
     assert "'unsafe-inline'" not in IMAGE_BLOCKING_CSP.split("script-src ")[1].split(";")[0]
     assert page.xpath("//*[@id='ownmail-image-banner'] | //*[@data-images-url]") == []
 
@@ -246,7 +246,7 @@ def test_block_images_setting_applies_to_the_next_message(message_app):
     app = message_app(REMOTE_IMAGE, block_images=True)
     assert "Content-Security-Policy" in open_message(app)[0].headers
     app.config["block_images"] = False
-    assert open_message(app)[0].headers["Content-Security-Policy"] == "script-src 'self'"
+    assert open_message(app)[0].headers["Content-Security-Policy"] == f"{MESSAGE_CSP}; {FRAME_CSP}"
 
 
 # Every remote source the sanitizer keeps, each fetched from its own path. The

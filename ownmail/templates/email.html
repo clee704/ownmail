@@ -113,7 +113,7 @@
         <div class="ownmail-email-content-area" data-supports-dark="{{ 'true' if supports_dark else 'false' }}">
         {% if images_blocked and has_remote_content %}
         <div class="ownmail-image-banner" id="ownmail-image-banner" data-has-banner="true">
-            <span class="ownmail-image-banner-text" id="ownmail-image-banner-text">{{ icon('image') }} Remote content is blocked.</span>
+            <span class="ownmail-image-banner-text" id="ownmail-image-banner-text">{{ icon('image') }} Remote content is blocked{% if sender_is_trusted and sender_failed_dmarc %} because the sender's address may be forged{% endif %}.</span>
             <div class="ownmail-image-banner-buttons">
                 <button type="button" id="load-images-btn" data-images-url="{{ url_for('view_email', email_id=email_id, images='load', return_to=back_url) }}">Load remote content</button>
                 {% if sender_email and not sender_is_trusted %}

@@ -792,6 +792,18 @@ purify.addHook("uponSanitizeElement", (node, data) => {
   }
 });
 
+/**
+ * Whether a link names its own destination. Any other link would resolve
+ * against the reader's address and act on the reader. That includes "//host",
+ * which takes the reader's scheme, and "http:path", which is relative on a page
+ * with the same scheme. "#" links stay within the message.
+ */
+function isAbsoluteLink(href) {
+  // Browsers drop these characters before they read a URL.
+  const url = href.replace(/[\t\n\r]/g, "").replace(/^[\0- ]+/, "");
+  return /^(?:#|https?:\/\/|mailto:|tel:)/i.test(url);
+}
+
 purify.addHook("afterSanitizeAttributes", (node) => {
   // Sanitize inline style attributes
   if (node.hasAttribute && node.hasAttribute("style")) {
@@ -818,6 +830,8 @@ purify.addHook("afterSanitizeAttributes", (node) => {
 
   // Links, including image-map areas, open in a new tab without a referrer
   if (node.tagName === "A" || node.tagName === "AREA") {
+    const href = node.getAttribute("href");
+    if (href !== null && !isAbsoluteLink(href)) node.removeAttribute("href");
     node.setAttribute("target", "_blank");
     node.setAttribute("rel", "noopener noreferrer");
   }

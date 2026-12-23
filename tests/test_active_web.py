@@ -194,7 +194,7 @@ def test_cached_file_routes_use_external_cache(active_app, route):
         assert response.data == archive.cached_file.read_bytes()
     else:
         assert response.data.startswith(b"%PDF")
-        assert response.headers["Content-Security-Policy"] == "default-src 'none'; sandbox"
+        assert response.headers["Content-Security-Policy"] == "default-src 'none'; sandbox; frame-ancestors 'self'"
 
 
 @pytest.mark.parametrize("route", ["email", "raw", "download", "attachment"])

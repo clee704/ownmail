@@ -945,6 +945,8 @@ def is_attachment(part) -> bool:
         return False
 
 
+FILENAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+
 # Joins a folded header back onto one line, per RFC 5322 unfolding
 HEADER_UNFOLD_RE = re.compile(rb"\r?\n[ \t]+")
 
@@ -1023,8 +1025,13 @@ def _raw_content_disposition(part) -> bytes:
 
 
 def extract_attachment_filename(part) -> str:
-    """Return the part's decoded attachment filename, or "attachment" if it has none."""
-    return replace_surrogates(_decode_attachment_filename(part))
+    """Return the part's decoded attachment filename, or "attachment" if it has none.
+
+    Control characters are removed: a line break is not valid in the response
+    header or the URL that carries the name.
+    """
+    name = replace_surrogates(_decode_attachment_filename(part))
+    return FILENAME_CONTROL_RE.sub("", name) or "attachment"
 
 
 def _decode_attachment_filename(part) -> str:

@@ -519,7 +519,7 @@ def test_loaded_remote_content_imports_only_trusted_font_stylesheets(
     response = app.test_client().get("/email/synthetic?images=load")
     assert response.status_code == 200
     # Loaded remote content lifts the policy that blocks remote stylesheets.
-    assert response.headers["Content-Security-Policy"] == MESSAGE_CSP
+    assert response.headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
     test_email_contrast.run_contrast_browser(
         app,
         browser_node,

@@ -52,6 +52,34 @@ IMAGE_BLOCKING_CSP = f"default-src 'self' data:; {MESSAGE_CSP}; style-src 'self'
 # attachment cannot reach the archive around it.
 ATTACHMENT_CSP = "default-src 'none'; sandbox"
 
+# Every response refuses to be framed by another site
+FRAME_CSP = "frame-ancestors 'self'"
+
+# A DMARC failure in an Authentication-Results header
+DMARC_FAILURE_RE = re.compile(r"(?:^|;)\s*dmarc\s*=\s*fail\b", re.IGNORECASE)
+
+
+def _failed_dmarc(msg: email.message.Message) -> bool:
+    """Whether the receiving server found that the From address may be forged.
+
+    Each server adds its header above the ones that arrived, so only the first
+    is the receiving server's own. The sender could have written the others.
+    """
+    return DMARC_FAILURE_RE.search(str(msg.get("Authentication-Results", ""))) is not None
+
+
+def _protect_response(response):
+    """Keep other sites from framing a response or learning its address."""
+    # A framed search page would reveal whether a guessed query has results.
+    policy = response.headers.get("Content-Security-Policy")
+    if not policy:
+        response.headers["Content-Security-Policy"] = FRAME_CSP
+    elif "frame-ancestors" not in policy:
+        response.headers["Content-Security-Policy"] = f"{policy}; {FRAME_CSP}"
+    # Remote images and links would otherwise send the archive's host name.
+    response.headers.setdefault("Referrer-Policy", "same-origin")
+    return response
+
 
 def _get_server_timezone_name() -> str:
     """Return the server's local timezone name (e.g. 'Asia/Seoul')."""
@@ -747,6 +775,8 @@ def create_app(
     app.config["trash_expiry_days"] = 30
     app.config["allowed_hosts"] = resolve_allowed_hosts(allowed_hosts)
     app.config["allowed_origins"] = resolve_allowed_origins(allowed_origins)
+    # Flask runs these in reverse order, so the first sees the final headers.
+    app.after_request(_protect_response)
     register_host_check(app)
     register_csrf_protection(app)
     downloads = register_downloads(app, archive, config_path)
@@ -1114,18 +1144,19 @@ def create_app(
             "email_unavailable.html", stats=get_stats(), back_url=get_back_to_search_url() or "/search"
         ), 404
 
-    def remote_content_state(sender_email):
+    def remote_content_state(sender_email, msg):
         """Return whether the sender is trusted and whether remote content is blocked.
 
         Remote content loads by default when blocking is off or the sender is
-        trusted; the reader's Load and Block actions override that.
+        trusted and did not fail DMARC; the reader's Load and Block actions
+        override that.
         """
         trusted_senders = app.config.get("trusted_senders", set())
         sender_is_trusted = bool(sender_email) and sender_email.lower() in trusted_senders
         images = request.args.get("images")
         if images in ("load", "block"):
             return sender_is_trusted, images == "block"
-        return sender_is_trusted, app.config["block_images"] and not sender_is_trusted
+        return sender_is_trusted, app.config["block_images"] and (not sender_is_trusted or _failed_dmarc(msg))
 
     @app.route("/email/<email_id>")
     def view_email(email_id: str):
@@ -1210,7 +1241,7 @@ def create_app(
         sender_name, sender_email = parse_email_address(email_data["sender"])
         recipients_parsed = parse_recipients(email_data["recipients"])
 
-        sender_is_trusted, images_blocked = remote_content_state(sender_email)
+        sender_is_trusted, images_blocked = remote_content_state(sender_email, msg)
 
         # Always detect remote content so the menu can offer to load or block it
         has_remote_content = bool(body_html) and _has_remote_content(body_html)
@@ -1251,6 +1282,7 @@ def create_app(
                 images_blocked=images_blocked,
                 has_remote_content=has_remote_content,
                 sender_is_trusted=sender_is_trusted,
+                sender_failed_dmarc=_failed_dmarc(msg),
                 needs_padding=needs_padding,
                 supports_dark=supports_dark,
                 auto_scale=app.config["auto_scale"],
@@ -1303,11 +1335,13 @@ def create_app(
         from ownmail.message_render import render_message_document
 
         _, filepath = readable_email(email_id)
-        sender = EmailParser.parse_file(filepath=filepath).get("sender", "")
-        _, images_blocked = remote_content_state(parse_email_address(decode_header(sender))[1])
+        raw = filepath.read_bytes()
+        sender = EmailParser.parse_file(content=raw).get("sender", "")
+        msg = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
+        _, images_blocked = remote_content_state(parse_email_address(decode_header(sender))[1], msg)
         try:
             document = render_message_document(
-                filepath.read_bytes(),
+                raw,
                 app.config["sanitizer"],
                 app.jinja_env.get_template("pdf.html"),
                 images_blocked=images_blocked,
