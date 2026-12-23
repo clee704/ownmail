@@ -16,6 +16,7 @@ from ownmail.active_search import OwnedLookup, capture_id, owned_match
 from ownmail.database import ArchiveDatabase
 from ownmail.download_progress import FAILURE_REASONS
 from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot
+from ownmail.providers.base import ConnectionLost
 
 
 def capture_provenance(archive, path, raw, metadata):
@@ -183,6 +184,8 @@ def _read_messages(provider, message_ids, *, progress=None):
             results = reader(batch)
             if not isinstance(results, dict) or results.keys() - set(batch):
                 raise LiveLookupError("Server returned an unscoped content batch")
+        except ConnectionLost:
+            raise
         except Exception as error:
             results = dict.fromkeys(batch, error)
         for message_id in batch:
@@ -276,7 +279,7 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
         while isinstance(cause, LiveLookupError) and cause.__cause__ is not None and id(cause) not in seen:
             seen.add(id(cause))
             cause = cause.__cause__
-        if isinstance(cause, TimeoutError):
+        if isinstance(cause, TimeoutError) or isinstance(cause.__cause__, TimeoutError):
             reason = "timeout"
         elif isinstance(cause, ConnectionError):
             reason = "network"

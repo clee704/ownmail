@@ -24,6 +24,7 @@ from ownmail.download_lock import DownloadInProgress, DownloadLock
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.live import LiveLookupError
+from ownmail.providers.base import ConnectionLost
 from ownmail.providers.gmail import GmailProvider
 from ownmail.providers.imap import connect, disconnect, discover_role_folders
 from ownmail.query import parse_query
@@ -256,13 +257,13 @@ def _setup_imap(
     import imaplib
 
     excluded_folders = []
+    conn = None
     try:
         conn = connect(host)
         conn.login(account_email, password)
         # Ask the server which folders carry the excluded roles while we're
         # connected — the SPECIAL-USE flags aren't available any other time.
         excluded_folders = discover_role_folders(conn, roles.DEFAULT_EXCLUDE_ROLES)
-        disconnect(conn)
         print(" ✓ Connected successfully!")
         _report_skipped_folders(excluded_folders)
     except imaplib.IMAP4.error as e:
@@ -279,6 +280,9 @@ def _setup_imap(
     except Exception as e:
         print(f" ✗ Failed: {e}")
         sys.exit(1)
+    finally:
+        if conn:
+            disconnect(conn)
 
     # Save password to keychain
     keychain.save_imap_password(account_email, password)
@@ -604,28 +608,37 @@ def cmd_download(
 
                 if progress:
                     progress.set_phase("authenticating")
-                provider.authenticate()
+                try:
+                    provider.authenticate()
 
-                email_count = archive.db.get_email_count(account)
-                print(f"Archive location: {archive.archive_dir}", flush=True)
-                print(f"Previously downloaded: {email_count:,} emails", flush=True)
+                    email_count = archive.db.get_email_count(account)
+                    print(f"Archive location: {archive.archive_dir}", flush=True)
+                    print(f"Previously downloaded: {email_count:,} emails", flush=True)
 
-                if since or until:
-                    date_range = []
-                    if since:
-                        date_range.append(f"from {since}")
-                    if until:
-                        date_range.append(f"until {until}")
-                    print(f"Date filter: {' '.join(date_range)}", flush=True)
+                    if since or until:
+                        date_range = []
+                        if since:
+                            date_range.append(f"from {since}")
+                        if until:
+                            date_range.append(f"until {until}")
+                        print(f"Date filter: {' '.join(date_range)}", flush=True)
 
-                result = archive.backup(
-                    provider,
-                    since=since,
-                    until=until,
-                    verbose=verbose,
-                    active_downloads=source.get("active_downloads", False),
-                    **progress_options,
-                )
+                    result = archive.backup(
+                        provider,
+                        since=since,
+                        until=until,
+                        verbose=verbose,
+                        active_downloads=source.get("active_downloads", False),
+                        **progress_options,
+                    )
+                except ConnectionLost as e:
+                    print(f"❌ Error: {e}\n")
+                    total_errors += 1
+                    if progress:
+                        progress.fail_exception(e, errors=1)
+                    continue
+                finally:
+                    provider.close()
 
                 total = archive.db.get_email_count(account)
                 print("\n" + "-" * 50)
@@ -640,9 +653,6 @@ def cmd_download(
                     print(f"  Errors: {result['error_count']}")
                 print(f"  Total archived: {total:,} emails")
                 print("-" * 50 + "\n")
-
-                # Close IMAP connection
-                provider.close()
 
             else:
                 print(f"  Unknown source type: {source_type}")

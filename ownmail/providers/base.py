@@ -21,7 +21,11 @@ class TrashResult:
 
 
 class ConnectionLost(ConnectionError):
-    """The connection ended, so no later request of this provider can succeed."""
+    """The server cannot be reached or stopped answering, so no later request can succeed."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.results: dict = {}  # What a batch received before the connection ended
 
 
 class EmailProvider(ABC):

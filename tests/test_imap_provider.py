@@ -105,7 +105,7 @@ class TestImapProviderAuthentication:
         )
 
         mock_conn = MagicMock()
-        with patch("ownmail.providers.imap.imaplib.IMAP4_SSL", return_value=mock_conn):
+        with patch("ownmail.providers.imap.Connection", return_value=mock_conn):
             provider.authenticate()
 
         mock_conn.login.assert_called_once_with("alice@gmail.com", "test-app-password")
@@ -144,7 +144,7 @@ class TestImapProviderAuthentication:
         mock_conn = MagicMock()
         mock_conn.login.side_effect = imaplib.IMAP4.error("AUTHENTICATIONFAILED")
 
-        with patch("ownmail.providers.imap.imaplib.IMAP4_SSL", return_value=mock_conn):
+        with patch("ownmail.providers.imap.Connection", return_value=mock_conn):
             with pytest.raises(RuntimeError, match="Authentication failed"):
                 provider.authenticate()
 
@@ -165,7 +165,7 @@ class TestImapProviderAuthentication:
         mock_conn = MagicMock()
         mock_conn.login.side_effect = imaplib.IMAP4.error("Connection refused")
 
-        with patch("ownmail.providers.imap.imaplib.IMAP4_SSL", return_value=mock_conn):
+        with patch("ownmail.providers.imap.Connection", return_value=mock_conn):
             with pytest.raises(RuntimeError, match="IMAP connection failed"):
                 provider.authenticate()
 

@@ -15,6 +15,7 @@ from dataclasses import dataclass, replace
 
 from ownmail import capture, roles
 from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot, message_state
+from ownmail.providers.base import ConnectionLost
 
 _STRING = r'"(?:[^"\\]|\\.)*"|[^\s()"]+'
 _LIST = re.compile(r'^\(([^)]*)\) ("(?:[^"\\]|\\.)*"|NIL) (' + _STRING + r")$")
@@ -293,6 +294,8 @@ def _metadata_messages(provider, folder, validity, folder_state, uids, *, on_che
         batch = uids[offset : offset + FETCH_BATCH_SIZE]
         try:
             fetched = _fetch_many(provider, folder, validity, batch, folder_state)
+        except ConnectionLost:
+            raise
         except Exception as error:
             fetched = dict.fromkeys(batch, error)
         for uid in batch:
@@ -364,6 +367,8 @@ def _active_uids(provider, folder, folder_state):
         if provider._is_gmail():
             selected.update(_uids(provider, 'X-GM-RAW "in:inbox"'))
         return sorted(selected)
+    except ConnectionLost:
+        raise
     except Exception:
         return None
 
@@ -498,6 +503,8 @@ def list_messages(provider, *, on_progress=None, incremental=False, sync_state=N
                         continue
                     seen[message.identity_token] = len(result.messages)
                     result.messages.append(message)
+            except ConnectionLost:
+                raise
             except Exception:
                 failed = True
                 membership_failed |= exceptional
@@ -523,6 +530,8 @@ def list_messages(provider, *, on_progress=None, incremental=False, sync_state=N
             reason="Some IMAP messages could not be checked" if failed else None,
             sync_state=proposed,
         )
+    except ConnectionLost:
+        raise
     except Exception:
         return replace(result, reason="IMAP live enumeration failed")
 
@@ -559,6 +568,8 @@ def read_messages(provider, message_ids):
             result[message_id] = LiveLookupError("Invalid IMAP identity")
     try:
         folders = _folders(provider)
+    except ConnectionLost:
+        raise
     except Exception as error:
         for message_id in message_ids:
             result[message_id] = LiveLookupError("IMAP folder listing failed")
@@ -583,9 +594,13 @@ def read_messages(provider, message_ids):
                         _fetch_many(provider, folder, validity, present, folders[folder], raw=True) if present else {}
                     )
                     result.update({ids[uid]: fetched.get(uid) for uid in batch})
+                except ConnectionLost:
+                    raise
                 except Exception as error:
                     result.update(dict.fromkeys((ids[uid] for uid in batch), error))
             checked_groups.append((folder, validity, ids))
+        except ConnectionLost:
+            raise
         except Exception as error:
             result.update(dict.fromkeys(ids.values(), error))
     exceptional = {folder: state for folder, state in folders.items() if state.unfinished or state.uncertain}
@@ -614,6 +629,8 @@ def read_messages(provider, message_ids):
             for message_id, message in result.items():
                 if isinstance(message, LiveMessage):
                     result[message_id] = _membership_state(message, memberships)
+        except ConnectionLost:
+            raise
         except Exception as error:
             for message_id, message in result.items():
                 if isinstance(message, LiveMessage) and message.state == "eligible":
@@ -622,6 +639,8 @@ def read_messages(provider, message_ids):
             try:
                 if _select(provider, folder) != validity:
                     raise LiveLookupError("IMAP UIDVALIDITY changed during state checks")
+            except ConnectionLost:
+                raise
             except Exception as error:
                 result.update(dict.fromkeys(ids.values(), error))
     return result
