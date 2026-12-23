@@ -37,7 +37,13 @@ from ownmail.parser import (
 )
 from ownmail.query import parse_query
 from ownmail.web_csrf import register_csrf_protection, resolve_allowed_origins
-from ownmail.web_downloads import DOWNLOAD_INTERVALS, register_downloads, save_web_config, serialize_config_writes
+from ownmail.web_downloads import (
+    DOWNLOAD_INTERVALS,
+    register_downloads,
+    save_web_config,
+    serialize_config_writes,
+    web_section,
+)
 from ownmail.web_hosts import browser_url, register_host_check, resolve_allowed_hosts
 
 # While remote content is blocked, the page loads only from the archive's host
@@ -731,7 +737,7 @@ def create_app(
         verbose: Enable request timing logs
         block_images: Block remote content by default
         page_size: Number of results per page
-        trusted_senders: Email addresses whose remote content always loads
+        trusted_senders: Email addresses whose remote content loads unless DMARC failed
         config_path: Path to config.yaml for updating trusted senders
         date_format: strftime format for search result dates (default: "%b %d, %Y")
         auto_scale: Scale down wide emails to fit viewport
@@ -1457,7 +1463,7 @@ def create_app(
             try:
                 from ownmail.yaml_util import load_yaml
 
-                web_config = load_yaml(config_path).get("web") or {}
+                web_config = web_section(load_yaml(config_path))
             except Exception:
                 pass
         return render_settings(web_config)
@@ -1529,9 +1535,7 @@ def create_app(
         # sources, so it must never be replaced.
         try:
             config_data = load_yaml(config_path)
-            if config_data.get("web") is None:
-                config_data["web"] = {}
-            config_data["web"].update(settings)
+            web_section(config_data).update(settings)
             save_web_config(config_data, config_path)
         except Exception as e:
             if verbose:
@@ -1681,7 +1685,7 @@ def create_app(
             config_data = load_yaml(config_path)
 
             # Add to trusted_senders
-            web_config = config_data.setdefault("web", {})
+            web_config = web_section(config_data)
             trusted_list = web_config.setdefault("trusted_senders", [])
             if sender_email not in trusted_list:
                 trusted_list.append(sender_email)
@@ -1727,7 +1731,7 @@ def create_app(
                 config_data = load_yaml(config_path)
 
                 # Remove from trusted_senders
-                web_config = config_data.get("web", {})
+                web_config = web_section(config_data)
                 trusted_list = web_config.get("trusted_senders", [])
                 if sender_email in trusted_list:
                     trusted_list.remove(sender_email)
@@ -1782,7 +1786,7 @@ def run_server(
         verbose: Enable request timing logs
         block_images: Block remote content by default
         page_size: Number of results per page
-        trusted_senders: Email addresses whose remote content always loads
+        trusted_senders: Email addresses whose remote content loads unless DMARC failed
         config_path: Path to config.yaml for updating trusted senders
         date_format: strftime format for search result dates (default: "%b %d, %Y")
         auto_scale: Scale down wide emails to fit viewport

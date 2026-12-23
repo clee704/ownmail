@@ -23,7 +23,7 @@ When config.yaml could not be read, Settings replaced it with only the web secti
 - [x] #1 Saving with an unreadable config leaves the file and the running settings unchanged and says that nothing was saved
 - [x] #2 A failed write is reported and does not change the running settings
 - [x] #3 The submitted values stay in the form after a failure
-- [x] #4 A config with an empty web section can be saved
+- [x] #4 A config with an empty web section starts the web interface and can be saved
 <!-- AC:END -->
 
 ## Implementation Notes

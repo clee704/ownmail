@@ -1773,12 +1773,13 @@ class TestTrustedSenderPersistence:
         archive.auto_expire_trash.return_value = 0
         return archive
 
-    def test_trust_sender_writes_config(self, archive, tmp_path):
+    @pytest.mark.parametrize("section", ["web: {}\n", "web:\n"], ids=["no settings", "empty"])
+    def test_trust_sender_writes_config(self, archive, tmp_path, section):
         """Trusting a sender should append it to config.yaml."""
         from ownmail.yaml_util import load_yaml
 
         config = tmp_path / "config.yaml"
-        config.write_text("web: {}\n")
+        config.write_text(section)
         app = create_test_app(archive, config_path=str(config), verbose=True)
         with app.test_client() as client:
             response = client.post("/trust-sender", data={"email": "New@Example.com", "redirect": "/search"})

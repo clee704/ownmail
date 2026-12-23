@@ -1754,11 +1754,12 @@ class TestMainServeCommand:
         assert kwargs["allowed_origins"] == ["https://mail.example"]
         assert kwargs["conversations"] is False
 
-    def test_serve_defaults_without_web_config(self, temp_dir, monkeypatch):
-        """With no [web] section, run_server should get the documented defaults."""
+    @pytest.mark.parametrize("section", ["", "web:\n"], ids=["no section", "empty section"])
+    def test_serve_defaults_without_web_config(self, temp_dir, monkeypatch, section):
+        """With no [web] settings, run_server should get the documented defaults."""
         from ownmail.cli import main
 
-        self._write_config(temp_dir, "archive_root: .\n")
+        self._write_config(temp_dir, "archive_root: .\n" + section)
         monkeypatch.chdir(temp_dir)
 
         with patch("ownmail.web.run_server") as mock_run:

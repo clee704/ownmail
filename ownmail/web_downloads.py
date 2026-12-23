@@ -34,6 +34,13 @@ def serialize_config_writes(view):
     return wrapped
 
 
+def web_section(data):
+    """Return the web section of a config, adding one where it is missing or empty."""
+    if data.get("web") is None:
+        data["web"] = {}
+    return data["web"]
+
+
 def save_web_config(data, config_path):
     """Replace the config only after the updated YAML has been written."""
     from ownmail.yaml_util import save_yaml
@@ -52,7 +59,7 @@ def save_web_config(data, config_path):
 
 def _save_interval(config_path, minutes):
     data = load_yaml(config_path)
-    data.setdefault("web", {})["download_interval_minutes"] = minutes
+    web_section(data)["download_interval_minutes"] = minutes
     save_web_config(data, config_path)
 
 
@@ -61,7 +68,7 @@ def register_downloads(app, archive, config_path):
     interval = 0
     if config_path:
         try:
-            interval = load_yaml(config_path).get("web", {}).get("download_interval_minutes", 0)
+            interval = web_section(load_yaml(config_path)).get("download_interval_minutes", 0)
         except Exception:
             pass
     if type(interval) is not int or interval not in dict(DOWNLOAD_INTERVALS):

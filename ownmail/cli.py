@@ -1599,12 +1599,13 @@ Examples:
                 cmd_scan(archive, args.account, args.dry_run)
             elif args.command == "serve":
                 from ownmail.web import run_server
+                from ownmail.web_downloads import web_section
 
                 # serve can use its own archive-dir or fall back to global
                 serve_archive_root = args.archive_dir if args.archive_dir else archive_root
                 serve_archive = EmailArchive(serve_archive_root, config)
                 # Get web config from config.yaml, CLI args override
-                web_config = config.get("web", {})
+                web_config = web_section(config)
                 block_images = args.block_images or web_config.get("block_images", True)
                 page_size = web_config.get("page_size", 20)
                 trusted_senders = web_config.get("trusted_senders", [])
