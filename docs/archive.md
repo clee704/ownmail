@@ -137,8 +137,8 @@ Unrecognized states and failed checks hold the affected message for a later run.
 | Provider | Active and unfinished-state detection | Capture eligibility |
 |---|---|---|
 | Gmail API | Current `INBOX` and `DRAFT` labels | Filed and Sent mail with recognized system labels or verified user labels is eligible. Unknown system labels and failed required label-catalog reads hold affected messages. |
-| Gmail over IMAP | Current Gmail labels, `\Draft`, advertised `\Scheduled` folder membership, and `$SubmitPending` | Filed and Sent mail is eligible after complete identity, flag, and label reads. Unrecognized system labels, mailbox attributes, or keywords remain held. |
-| Standard IMAP | Inbox/Drafts folder roles, `\Draft`, advertised `\Scheduled`, and `$SubmitPending` | Other successfully checked mail is eligible. Unrecognized mailbox attributes or keywords remain held. |
+| Gmail over IMAP | Current Gmail labels, `\Draft`, advertised `\Scheduled` folder membership, and `$SubmitPending` | Filed and Sent mail is eligible after complete identity, flag, and label reads. Unrecognized system labels, mailbox attributes, or flags that start with a backslash remain held. |
+| Standard IMAP | Inbox/Drafts folder roles, `\Draft`, advertised `\Scheduled`, and `$SubmitPending` | Other successfully checked mail is eligible. Unrecognized mailbox attributes or flags that start with a backslash remain held. |
 
 Gmail's unread, starred, important, category, and verified user labels do not
 make a message Active. The published [Message schema](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages#Message)
@@ -150,10 +150,11 @@ IMAP's [`\Scheduled` attribute](https://www.rfc-editor.org/rfc/rfc9979.html#sect
 and [`$SubmitPending` keyword](https://www.rfc-editor.org/rfc/rfc5550.html#section-5.10)
 keep a message Active without assigning it a Drafts role. `$SubmitPending` wins
 even when `$Submitted` or Sent is also present. Folder names such as `Outbox` or
-`Submission` alone do not establish these roles. The nonstate keywords
-`$Forwarded`, `$Submitted`, `$MDNSent`, and `$Important` are accepted
-case-insensitively; other unknown keywords remain held. Optional server
-attributes only describe state the server advertises. A Gmail IMAP label spelled
+`Submission` alone do not establish these roles. Every other keyword, such as
+`$Forwarded`, `$NotJunk`, `$purchases`, or a tag you made yourself, is an
+ordinary tag and does not hold a message. If a server marks unsent mail outside
+Drafts only with its own keyword, ownmail archives that mail as if it were
+filed. Optional server attributes only describe state the server advertises. A Gmail IMAP label spelled
 `\Scheduled` alone stays unconfirmed; ownmail recognizes the advertised folder
 attribute and checks membership through the message's immutable Gmail ID.
 

@@ -1,9 +1,11 @@
 """Strict, read-only IMAP lifecycle observations with UIDVALIDITY identity.
 
 Inbox, Drafts, the Draft flag, Scheduled (RFC 9979), and SubmitPending
-(RFC 5550) keep mail Active. Other successfully checked mail is eligible;
-unrecognized state is held. Optional attributes cannot expose a provider's
-unadvertised state. Folder names such as Outbox have ambiguous semantics.
+(RFC 5550) keep mail Active. Other keywords are tags that people and mail
+programs set, and do not affect state. Other successfully checked mail is
+eligible; unrecognized state is held. Optional attributes cannot expose a
+provider's unadvertised state. Folder names such as Outbox have ambiguous
+semantics.
 """
 
 import base64
@@ -26,18 +28,6 @@ _GMAIL_ROLES = {
 }
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
-_KNOWN_KEYWORDS = {
-    "$forwarded",
-    "$submitted",
-    "$submitpending",
-    "$mdnsent",
-    "$important",
-    # Spam-filter bookkeeping does not indicate unfinished mail (RFC 5232).
-    "$notjunk",
-    "notjunk",
-    "nonjunk",
-    "junkrecorded",
-}
 # \Archive marks a filing place, not a state; see roles.ROLES.
 _NONSTATE_ATTRIBUTES = {
     "\\archive",
@@ -52,6 +42,11 @@ _NONSTATE_ATTRIBUTES = {
     "\\subscribed",
     "\\unmarked",
 }
+
+
+def _has_unknown_flag(flags) -> bool:
+    """Report a system flag with no known meaning; keywords have no backslash."""
+    return any("\\" in flag and flag not in _STANDARD_FLAGS for flag in flags)
 
 
 @dataclass(frozen=True)
@@ -185,7 +180,7 @@ def _parse_message(provider, folder, validity, folder_state, entry, *, raw=False
     token, thread_id = message_id, None
     labels = [folder]
     unfinished = folder_state.unfinished or "$submitpending" in flag_set
-    uncertain = folder_state.uncertain or bool(flag_set - _STANDARD_FLAGS - _KNOWN_KEYWORDS)
+    uncertain = folder_state.uncertain or _has_unknown_flag(flag_set)
     if gmail:
         gmail_id = re.search(rb"\bX-GM-MSGID ([1-9][0-9]*)\b", metadata)
         thread = re.search(rb"\bX-GM-THRID ([1-9][0-9]*)\b", metadata)
@@ -359,16 +354,13 @@ def _active_uids(provider, folder, folder_state):
         text = data[0].decode("ascii")
         if not re.fullmatch(r"\((?:[^\s(){}%*\"\x00-\x1f\x7f]+(?: [^\s(){}%*\"\x00-\x1f\x7f]+)*)?\)", text):
             return None
-        flags = set(text[1:-1].lower().split())
-        unknown = flags - _STANDARD_FLAGS - _KNOWN_KEYWORDS
-        if any("\\" in flag or "]" in flag for flag in unknown):
+        if _has_unknown_flag(text[1:-1].lower().split()):
             return None
     except (AttributeError, TypeError, ValueError, UnicodeError):
         return None
     try:
         selected = set(_uids(provider, "DRAFT"))
-        for keyword in sorted(unknown | {"$submitpending"}):
-            selected.update(_uids(provider, "KEYWORD " + keyword))
+        selected.update(_uids(provider, "KEYWORD $submitpending"))
         if provider._is_gmail():
             selected.update(_uids(provider, 'X-GM-RAW "in:inbox"'))
         return sorted(selected)

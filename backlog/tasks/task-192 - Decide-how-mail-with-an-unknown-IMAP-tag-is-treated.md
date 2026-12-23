@@ -1,9 +1,10 @@
 ---
 id: TASK-192
 title: Decide how mail with an unknown IMAP tag is treated
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-23 18:45'
+updated_date: '2026-12-23 19:28'
 labels:
   - bug
 dependencies: []
@@ -24,8 +25,14 @@ Options:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Option A or B is chosen by the maintainer
-- [ ] #2 A filed message with a category tag is archived and its source's refresh completes
-- [ ] #3 Mail marked $SubmitPending stays Active
-- [ ] #4 docs/archive.md and docs/philosophy.md describe the chosen rule
+- [x] #1 Option A or B is chosen by the maintainer
+- [x] #2 A filed message with a category tag is archived and its source's refresh completes
+- [x] #3 Mail marked $SubmitPending stays Active
+- [x] #4 docs/archive.md and docs/philosophy.md describe the chosen rule
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The maintainer chose option A. Only $SubmitPending holds a message by keyword; an unknown flag that starts with a backslash still does. The incremental check no longer searches a folder for each unknown tag. A message held before this change is archived on the next run. Tests that expected an unknown keyword to be held now use an unknown system flag, and one case about a malformed keyword was removed because ownmail no longer puts keywords from the server into a command. The accepted risk is described in docs/archive.md.
+<!-- SECTION:NOTES:END -->

@@ -15,6 +15,7 @@ from tests.test_live_imap_batch import provider_for
 def test_default_repeat_skips_retained_history_without_exclusions(gmail):
     provider = provider_for({"Archive": list(range(1, 1001)), "INBOX": [1001]}, gmail=gmail)
     provider._conn.labels[1001] = [r"\Inbox"]
+    provider._conn.flags[4] = "$purchases"
     snapshot = provider.list_live_messages(
         incremental=True, sync_state=state_for(provider, {"Archive": 1000, "INBOX": 1001})
     )
@@ -24,16 +25,14 @@ def test_default_repeat_skips_retained_history_without_exclusions(gmail):
     assert len(metadata_fetches(provider, "INBOX")) == 1
 
 
-@pytest.mark.parametrize(
-    "flag,state", [(r"\Draft", "active"), ("$SubmitPending", "active"), ("$Unrecognized", "unknown")]
-)
-def test_old_uid_flag_change_is_discovered_outside_inbox(flag, state):
+@pytest.mark.parametrize("flag", [r"\Draft", "$SubmitPending"])
+def test_old_uid_flag_change_is_discovered_outside_inbox(flag):
     provider = provider_for({"Archive": list(range(1, 1001))})
     provider._conn.flags[4] = flag
     snapshot = provider.list_live_messages(incremental=True, sync_state=state_for(provider, {"Archive": 1000}))
     assert snapshot.complete
     assert len(snapshot.messages) == 1
-    assert snapshot.messages[0].state == state
+    assert snapshot.messages[0].state == "active"
     assert metadata_fetches(provider, "Archive")[0][2] == "4"
     assert capture.load(snapshot.sync_state).excluded == frozenset({snapshot.messages[0].identity_token})
 
@@ -41,7 +40,7 @@ def test_old_uid_flag_change_is_discovered_outside_inbox(flag, state):
 def test_unresolved_identity_is_rechecked_without_holding_other_arrivals(tmp_path):
     archive = EmailArchive(tmp_path / "archive")
     provider = provider_for({"Archive": list(range(1, 21))}, active_exclude_folders=["Archive"])
-    provider._conn.flags[1] = "$Unrecognized"
+    provider._conn.flags[1] = r"\Unrecognized"
     first = archive.backup(provider, active_downloads=True)
     assert first["success_count"] == 19 and first["active_refreshed"] == 0
     assert len(capture.load(capture_state(archive, provider)).excluded) == 1
@@ -51,10 +50,10 @@ def test_unresolved_identity_is_rechecked_without_holding_other_arrivals(tmp_pat
     assert second["success_count"] == 1 and second["error_count"] == 0
     assert metadata_fetches(provider, "Archive")[0][2] == "1,21"
     assert json.loads(capture.load(capture_state(archive, provider)).cursor)["Archive"]["max_uid"] == 21
-    provider._conn.flags[1] = "$NotJunk NotJunk JunkRecorded"
+    provider._conn.flags[1] = "$NotJunk $purchases"
     provider._conn.commands.clear()
     third = archive.backup(provider, active_downloads=True)
-    assert third["success_count"] == 1
+    assert third["success_count"] == 1 and third["active_complete"]
     assert capture.load(capture_state(archive, provider)).excluded == frozenset()
     provider._conn.commands.clear()
     assert archive.backup(provider, active_downloads=True)["success_count"] == 0
@@ -75,9 +74,7 @@ def test_gmail_scheduled_departure_is_found_in_all_mail_under_same_identity(tmp_
     assert capture.load(capture_state(archive, provider)).excluded == frozenset()
 
 
-@pytest.mark.parametrize(
-    "flags", [None, b"garbage", b"(\\Unknown)", b"(bad\\keyword)", b"(bad]keyword)", b'(bad"keyword)', b"(\xff)"]
-)
+@pytest.mark.parametrize("flags", [None, b"garbage", b"(\\Unknown)", b"(bad\\keyword)", b'(bad"keyword)', b"(\xff)"])
 def test_unusable_flag_catalog_falls_back_to_complete_metadata(flags):
     provider = provider_for({"Archive": [1, 2]})
     response = provider._conn.response

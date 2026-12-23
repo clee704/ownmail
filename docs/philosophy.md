@@ -89,9 +89,10 @@ incomplete while confirmed candidates can still be captured. Sending can
 complete capture while a thread remains active.
 
 Provider observations have limits. IMAP's advertised Scheduled attribute and
-SubmitPending keyword establish unfinished outgoing state. Gmail's Scheduled
-API semantics remain unverified, and hidden or unadvertised state may be
-unavailable through either provider. See the [provider details](archive.md#download-filters).
+SubmitPending keyword establish unfinished outgoing state; other keywords are
+ordinary tags. Gmail's Scheduled API semantics remain unverified, and hidden or
+unadvertised state may be unavailable through either provider. See the
+[provider details](archive.md#download-filters).
 
 `ownmail cleanup --source NAME` verifies and previews; `--apply` explicitly
 requests Gmail Trash moves. Each run rechecks current evidence, including after

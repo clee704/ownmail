@@ -292,7 +292,9 @@ def imap(folder="INBOX", flags=b"", *, gmail_labels=None, **kwargs):
         ("Sent", b"", "eligible"),
         ("Archive", b"", "eligible"),
         ("Archive", b"\\Seen $NotJunk NotJunk NonJunk JunkRecorded", "eligible"),
+        ("Archive", b"$purchases MyTag", "eligible"),
         ("Archive", b"\\Draft $NotJunk NotJunk", "active"),
+        ("Archive", b"$SubmitPending $purchases", "active"),
         ("Archive", b"$SubmitPending JunkRecorded", "active"),
         ("Trash", b"$NotJunk NotJunk", "discarded"),
         ("Outbox", b"", "eligible"),
@@ -336,6 +338,7 @@ def test_imap_folder_exclusion_keeps_state_but_disables_downloads():
         (b'\\Sent \\Important \\Starred "Project (A)"', b"", "eligible"),
         (b"\\Sent \\Scheduled", b"", "unknown"),
         (b"", b"", "eligible"),
+        (b"\\Sent", b"$purchases MyTag", "eligible"),
         (b"\\Sent", b"$SubmitPending $Submitted", "active"),
     ],
 )
@@ -491,11 +494,10 @@ def test_imap_unexpected_search_identity_never_fetches_another_message():
     assert not any(command[0] == "fetch" for command in provider._conn.commands)
 
 
-@pytest.mark.parametrize("flags", [b"$Scheduled", b"\\Unknown"])
-def test_unrecognized_imap_flags_cannot_establish_finished_state(flags):
-    provider = imap("Sent", flags)
+def test_unrecognized_imap_system_flag_cannot_establish_finished_state():
+    provider = imap("Sent", b"\\Unknown")
     assert provider.list_live_messages().messages[0].state == "unknown"
-    provider = imap("All Mail", flags, gmail_labels=b"\\Sent")
+    provider = imap("All Mail", b"\\Unknown", gmail_labels=b"\\Sent")
     assert provider.list_live_messages().messages[0].state == "unknown"
 
 
