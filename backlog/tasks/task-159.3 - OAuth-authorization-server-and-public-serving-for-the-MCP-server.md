@@ -1,10 +1,10 @@
 ---
 id: TASK-159.3
 title: OAuth authorization server and public serving for the MCP server
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-11 05:46'
-updated_date: '2026-12-22 20:23'
+updated_date: '2026-12-23 19:41'
 labels: []
 dependencies:
   - TASK-159.2
@@ -24,7 +24,7 @@ Implement the SDK OAuth provider with passkey consent, hashed rotating tokens, t
 - [x] #2 Every /mcp request without a valid token gets 401 with resource_metadata
 - [x] #3 revoke ends all tokens and clients
 - [x] #4 Setup docs cover HTTPS exposure, the connector, and the untrusted-content warning
-- [ ] #5 Maintainer connected a real Claude custom connector end to end
+- [x] #5 Maintainer connected a real Claude custom connector end to end
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -82,4 +82,10 @@ Pending decision on these gaps: leave them until the connector test (AC #5) show
 Pending decision for PR #6: a third review, by a Gemini model, was tried again on 2026-12-22 and cannot run before 2026-12-26. Options: merge on the two finished reviews (recommended), or wait for it.
 
 After the merge: run a second server process with --public-url, add the tunnel route, then the maintainer enrolls a passkey and adds the connector in Claude (AC #5).
+
+Connector test on 2026-12-23 (AC #5): the maintainer added ownmail as a custom connector in Claude, behind a Cloudflare Tunnel, and approved it with a passkey. Claude found and read a message. More than an hour later, after the access token had expired, Claude renewed it without a new approval and read a message again. The log has no 421 or 403, so the tunnel passes the original Host header and Claude is not stopped by the Origin check.
+
+Compatibility gaps: Claude needed none of them fixed, so they stay as they are. Settled as recommended above.
+
+Still unknown: whether Claude checks iss, and whether it ever sends one refresh token twice at once. Tailscale Funnel is untested. The advice stands to approve the page only while connecting ownmail itself.
 <!-- SECTION:NOTES:END -->

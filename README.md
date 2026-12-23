@@ -344,9 +344,12 @@ Before you connect one, consider what it can do:
    ```
 
 2. Forward public HTTPS traffic for that name to `http://127.0.0.1:8081`. The
-   proxy must pass the original `Host` header. Claude requires port 443. Two
-   options, neither tested with ownmail yet:
+   proxy must pass the original `Host` header. Claude requires port 443. Three
+   options; only Cloudflare Tunnel has been tested with ownmail and Claude:
 
+   - [Cloudflare Tunnel](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/),
+     which needs no open ports and a domain on Cloudflare: add a public hostname
+     to the tunnel with the service `http://127.0.0.1:8081`
    - [Caddy](https://caddyserver.com/docs/quick-starts/reverse-proxy) on a host
      whose ports 80 and 443 are public:
      `caddy reverse-proxy --from mail.example --to 127.0.0.1:8081`

@@ -1,10 +1,10 @@
 ---
 id: TASK-159
 title: Read-only MCP server for search and reading over HTTPS
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-11 05:40'
-updated_date: '2026-12-15 05:49'
+updated_date: '2026-12-23 19:41'
 labels:
   - feature
 dependencies: []
@@ -22,9 +22,9 @@ Let MCP clients search and read the archive, including Claude as a custom connec
 <!-- AC:BEGIN -->
 - [x] #1 Tools search_messages, read_message, read_thread and list_recent return bounded JSON from read-only indexes
 - [x] #2 No tool writes the archive, index or sidecars
-- [ ] #3 Every request without valid credentials is rejected
-- [ ] #4 Documented setup for HTTPS exposure and adding the custom connector
-- [ ] #5 Tests cover each tool, auth rejection and protocol errors
+- [x] #3 Every request without valid credentials is rejected
+- [x] #4 Documented setup for HTTPS exposure and adding the custom connector
+- [x] #5 Tests cover each tool, auth rejection and protocol errors
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -37,4 +37,6 @@ The maintainer chose OAuth with passkey consent before public exposure. The MCP 
 TASK-159.2 covers passkeys. TASK-159.3 depends on it for OAuth and public serving.
 
 TASK-159.2 is implemented on feat/mcp-passkeys. Start TASK-159.3 from master after the passkey PR merges. The existing loopback endpoint grants no remote access.
+
+TASK-159.3 finished the work; a real Claude connector searched, read and renewed its access on 2026-12-23. AC #3 applies to public mode: a test sends every method to /mcp without a valid token and gets 401, and the live server does the same. Loopback mode has no sign-in by design and accepts only loopback addresses. AC #5: tests cover the four tools, their error results, rejected tokens, foreign Host and Origin headers, and invalid OAuth requests.
 <!-- SECTION:NOTES:END -->
