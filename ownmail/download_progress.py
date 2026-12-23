@@ -16,7 +16,7 @@ FAILURE_REASONS = {
     "busy": "Another download is already running for this archive.",
     "interrupted": "Download interrupted. Start again to resume.",
     "keychain_locked": "Keychain is locked or access was denied. Unlock it and try again.",
-    "keychain": "Could not access saved credentials. Check the system keychain.",
+    "keychain": "Could not access saved credentials. Check the system keychain or the credential file.",
     "authentication": "Could not sign in. Check your mail source setup.",
     "network": "Could not connect to the mail server. Check your connection.",
     "timeout": "Mail server request timed out. Try again.",

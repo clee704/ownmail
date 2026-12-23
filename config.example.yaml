@@ -20,6 +20,11 @@ archive_root: /path/to/emails
 # Choose an empty directory or this archive's existing ownmail Active cache.
 # active_cache_dir: /path/to/live-cache
 
+# Optional: keep credentials in an encrypted file instead of the system
+# keychain, for servers that have none. See docs/setup.md.
+# Default: keychain
+# credential_store: file
+
 # ─── Email Sources ────────────────────────────────────────────
 #
 # Inbox, Drafts, other observed unfinished mail, and unconfirmed states use

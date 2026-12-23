@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import ANY, MagicMock, patch
 
 from lxml import html as lxml_html
 
@@ -1826,6 +1826,7 @@ class TestSanitizerDeps(unittest.TestCase):
                     ["/usr/bin/npm", "install", scope, "--no-fund", "--no-audit", "--no-update-notifier"]
                     + self.NETWORK_ARGS,
                     cwd=self.dir,
+                    env=ANY,
                     capture_output=True,
                     text=True,
                     timeout=300,

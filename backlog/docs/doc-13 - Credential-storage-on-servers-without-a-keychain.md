@@ -5,8 +5,8 @@ type: other
 created_date: '2026-12-22 17:33'
 ---
 
-Status: proposed for TASK-10 on 2026-12-22. Nothing is built. It changes how
-credentials are stored, so the maintainer decides before implementation.
+Status: approved by the maintainer on 2026-12-22 and built in TASK-10 as
+`ownmail/credential_file.py`.
 
 ## Problem
 
@@ -35,8 +35,8 @@ Recommendation: A.
   ownmail never switches by itself, so a keychain that is only locked is not
   replaced by a second set of secrets.
 - **File.** `~/.config/ownmail/credentials`, or under `XDG_CONFIG_HOME`, with
-  mode 0600 in a directory with mode 0700. ownmail refuses a file that others can
-  read. It stays outside the archive, which people copy and back up. Each write
+  mode 0600 in a directory with mode 0700, which ownmail also gives to a directory
+  that exists. ownmail refuses a file that others can read. It stays outside the archive, which people copy and back up. Each write
   goes to a temporary file that replaces the old one, under a lock, because a
   scheduled download and the web server can both refresh a token.
 - **Encryption.** AES-256-GCM over the whole record set with a new random nonce
@@ -55,6 +55,8 @@ Recommendation: A.
   There is no command-line option, because other users can read process
   arguments. A scheduled run without a passphrase stops with an error that names
   these choices. Neither the passphrase nor any secret is printed or logged.
+  Only the main thread prompts, so a web request never waits for a terminal. The
+  sanitizer, Chromium and npm start without the two variables.
 - **Lost passphrase.** The secrets cannot be recovered. Delete the file and run
   `ownmail setup` again. Mail is not affected.
 
@@ -74,7 +76,7 @@ to the machine. The documentation would say so.
   Whether to support remote consent is a separate decision, because it changes
   the OAuth flow.
 
-## Decisions needed
+## Decisions
 
-1. Option A, with `cryptography` as a direct dependency.
-2. The passphrase order above: file, then variable, then prompt.
+The maintainer approved option A, with `cryptography` as a direct dependency, and
+the passphrase order above.

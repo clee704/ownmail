@@ -1,10 +1,10 @@
 ---
 id: TASK-10
 title: Headless server support — encrypted file fallback for keyring-less hosts
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-07-24 20:29'
-updated_date: '2026-12-22 17:34'
+updated_date: '2026-12-22 18:38'
 labels: []
 milestone: m-4
 dependencies: []
@@ -24,13 +24,19 @@ Touches credential handling, which is a STOP-and-ask area per AGENTS.md: get the
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Credentials can be stored and loaded on a host with no keyring backend available
-- [ ] #2 Keyring remains the default when one is available; the file fallback is opt-in or auto-detected, never silently preferred
-- [ ] #3 Credential file is encrypted at rest with restrictive permissions, and the passphrase never lands in argv or logs
+- [x] #1 Credentials can be stored and loaded on a host with no keyring backend available
+- [x] #2 Keyring remains the default when one is available; the file fallback is opt-in or auto-detected, never silently preferred
+- [x] #3 Credential file is encrypted at rest with restrictive permissions, and the passphrase never lands in argv or logs
 <!-- AC:END -->
 
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-Design proposed in doc-13 on 2026-12-22. The maintainer confirmed that ownmail should support servers without a keychain. The design still needs approval before implementation.
+Design: doc-13, approved by the maintainer on 2026-12-22 with cryptography as a direct dependency. google-auth already installs it.
+
+- ownmail/credential_file.py is a keyring backend for one AES-256-GCM encrypted file. credential_store: file turns it on, so every secret and secret_ref works as with a system keychain. (#1, tests/test_credential_file.py)
+- keyring never selects it by itself, and a system without a keychain gets an error that names the setting, before setup asks for anything. (#2)
+- The file has mode 0600 in a directory with mode 0700, and a file that other users can open is refused. The passphrase comes from a file, a variable or a prompt, never from an argument, and is not printed. (#3)
+- Setup was run end to end against a stubbed IMAP server with invented credentials. It has not been run on a real server without a keychain, or under systemd or Docker.
+- Reading the first secret takes about a second per process, by design.
 <!-- SECTION:NOTES:END -->
