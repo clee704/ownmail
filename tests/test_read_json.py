@@ -374,6 +374,43 @@ def test_reader_prefers_plain_and_skips_nested_or_inline_attachment_text():
     assert "Inline attachment secret" in EmailParser.parse_file(content=msg.as_bytes())["body"]
 
 
+def _alternative(plain, html):
+    msg = EmailMessage()
+    msg.set_content(plain)
+    if html:
+        msg.add_alternative(html, subtype="html")
+    return EmailParser.parse_file(content=msg.as_bytes(), for_reading=True)["body"].strip()
+
+
+PASTED_BUTTON = (
+    '<!--[if mso]><v:roundrect href="https://example.com/x"><center>Open</center></v:roundrect><![endif]-->'
+    '<!--[if !mso]><!--><a href="https://example.com/x">Open</a><!--<![endif]-->'
+)
+
+
+def test_reader_removes_html_pasted_into_the_plain_part():
+    plain = f"Invoice <https://example.com/i?a=1&b=2> from <jo@example.com>\n<td>{PASTED_BUTTON}</td> 5 < 6 done"
+    assert _alternative(plain, f"<p>Invoice</p>{PASTED_BUTTON}") == (
+        "Invoice https://example.com/i?a=1&b=2 from jo@example.com Open 5 < 6 done"
+    )
+    # A plain part with nothing but markup leaves the HTML part's text.
+    assert _alternative("<!--[if mso]><v:rect></v:rect><![endif]-->", "<p>Visible HTML</p>") == "Visible HTML"
+
+
+@pytest.mark.parametrize(
+    "plain,html",
+    [
+        (f"Use this:\n{PASTED_BUTTON}", "<p>Use this:</p><pre>&lt;!--[if mso]&gt; ...</pre>"),
+        (f"Use this:\n{PASTED_BUTTON}", None),
+        ("Start <!--[if mso]> never closed, more text", "<p>Start</p>"),
+        ("Use <b> for bold", "<p>Use &lt;b&gt; for bold</p>"),
+    ],
+    ids=["quoted in both parts", "no HTML part", "unclosed comment", "ordinary tag"],
+)
+def test_reader_keeps_markup_that_is_the_message(plain, html):
+    assert _alternative(plain, html) == plain
+
+
 def test_empty_plain_alternative_falls_back_to_html_and_root_attachment_has_no_body():
     msg = EmailMessage()
     msg.set_content("")

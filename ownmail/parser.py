@@ -48,6 +48,8 @@ NUMERIC_DATE_RE = re.compile(r"(\d{1,2})\s+(\d{1,2})\s+(\d{2,4})\s+(\d{1,2}):(\d
 STYLE_TAG_RE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
 SCRIPT_TAG_RE = re.compile(r"<script[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"<[^>]+>")
+CONDITIONAL_COMMENT = "<!--[if"  # Outlook-only HTML
+BRACKETED_LINK_RE = re.compile(r"<(https?://[^<>\s]+|[^<>\s@]+@[^<>\s@]+)>")
 # Start of a tag that a browser shows as a break between words
 BLOCK_TAG_RE = re.compile(
     r"<(?=/?(?:address|article|aside|blockquote|body|br|button|caption|center|dd|details|dialog|dir|div|dl|dt|fieldset"
@@ -729,6 +731,18 @@ class EmailParser:
             return " ".join(text.split())
 
     @staticmethod
+    def _strip_pasted_html(text: str) -> str:
+        """Extract the text of a plain part that its sender filled with HTML.
+
+        Outlook's conditional comments identify such a part. Text after a
+        comment that never closes would be lost, so that part stays as it is.
+        """
+        if CONDITIONAL_COMMENT not in text or text.rfind("<!--") > text.rfind("-->"):
+            return text
+        # Links and addresses in angle brackets would be removed as tags.
+        return EmailParser._strip_html(BRACKETED_LINK_RE.sub(r" \1 ", text))
+
+    @staticmethod
     def parse_file(filepath: Path = None, content: bytes = None, *, for_reading: bool = False) -> dict:
         """Parse an .eml file and extract searchable content.
 
@@ -830,6 +844,10 @@ class EmailParser:
                             rich.append(EmailParser._strip_html(text))
 
             visit(msg)
+            # Mail that quotes such markup as its content shows it in the HTML
+            # part's text too, and keeps it.
+            if rich and not any(CONDITIONAL_COMMENT in text for text in rich):
+                plain = [text for text in map(EmailParser._strip_pasted_html, plain) if text]
             return {
                 "subject": subject,
                 "sender": sender,
