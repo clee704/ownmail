@@ -2396,10 +2396,23 @@ for line in sys.stdin:
     def test_positive_response_deadline_restarts_partial_worker(self):
         self._response_deadline(True)
 
-    def test_silent_startup_has_a_positive_deadline(self):
+    def test_startup_can_take_longer_than_a_response(self):
         san = HtmlSanitizer(timeout=0.1)
+        script = """
+import time
+time.sleep(0.5)
+print('{"ready":true}', flush=True)
+time.sleep(10)
+"""
+        processes, expired = self._start_worker(san, script)
+        self.assertFalse(expired.is_set())
+        self.assertIsNone(processes[0].poll())
+
+    def test_silent_startup_has_a_positive_deadline(self):
+        san = HtmlSanitizer()
         start = time.monotonic()
-        processes, expired = self._start_worker(san, "import time; time.sleep(10)", ready=False)
+        with patch("ownmail.sanitizer._READY_TIMEOUT", 0.1):
+            processes, expired = self._start_worker(san, "import time; time.sleep(10)", ready=False)
         self.assertLess(time.monotonic() - start, 2.5)
         self.assertFalse(expired.is_set())
         self.assertFalse(san.available)

@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 # Directory containing this module (and worker.js, package.json)
 _SANITIZER_DIR = os.path.dirname(os.path.abspath(__file__))
 
+# The worker is normally ready in under a second, but a busy computer can need
+# much longer. No HTML message can be shown without it, so allow plenty of time.
+_READY_TIMEOUT = 60  # seconds
+
 # A last resort: the network limits below end most failed installs sooner.
 _NPM_TIMEOUT = 300  # seconds
 # npm waits up to 5 minutes for a stalled download and about 70 seconds for
@@ -180,7 +184,7 @@ class HtmlSanitizer:
         """Initialize sanitizer.
 
         Args:
-            timeout: Seconds to wait for worker readiness or a sanitization response.
+            timeout: Seconds to wait for a sanitization response.
             verbose: Print detailed timing and activity logs.
         """
         self._process: subprocess.Popen | None = None
@@ -417,7 +421,7 @@ class HtmlSanitizer:
             stderr_thread.start()
 
             # Wait for ready signal
-            ready_line = _readline(process, self._timeout)
+            ready_line = _readline(process, _READY_TIMEOUT)
             unsupported_node = None
             if ready_line:
                 try:
@@ -458,7 +462,7 @@ class HtmlSanitizer:
                 self._error = diagnostic[0] + "\n" + self._error
 
         except Empty:
-            self._error = f"The sanitizer worker did not become ready within {self._timeout:g} seconds."
+            self._error = f"The sanitizer worker did not become ready within {_READY_TIMEOUT} seconds."
             self._kill_process()
         except FileNotFoundError:
             self._error = _NODE_MISSING

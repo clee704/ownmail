@@ -290,6 +290,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zb | TASK-183 | high | Found in the TASK-165 review: `verify --fix` deletes a duplicate by its recorded hash without comparing the files; needs approval because it changes when mail files are deleted |
 | 23zc | TASK-186 | high | Found in the TASK-185 review: importing another account's copy of a message replaces the first file; needs approval because it changes how mail files are written |
 | 23zd | TASK-187 | medium | Found in the TASK-186 review: `scan` can register a file that a running import or download has saved but not yet registered, so two entries name one file |
+| 23ze | TASK-188 | medium | Found while TASK-187 landed: a server restarted on a busy computer gives up on the sanitizer worker after 5 seconds and does not start |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
