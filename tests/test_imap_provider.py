@@ -2384,6 +2384,37 @@ class TestImapAllMailMembership:
         assert ids == ["[Gmail]/All Mail:2"]
         assert capture.load(state).excluded == frozenset()
 
+    def _held_state(self, provider):
+        """State from a run that held All Mail's UID 2 back in the inbox."""
+        return capture.dump(
+            capture.CaptureState(
+                cursor=json.dumps({"[Gmail]/All Mail": {"max_uid": 2, "uidvalidity": "100"}}),
+                excluded=frozenset({"[Gmail]/All Mail:2"}),
+                fingerprint=provider._filter_fingerprint(),
+            )
+        )
+
+    def test_a_message_deleted_from_the_inbox_is_forgotten(self):
+        """It left All Mail too, so requesting it would fail on every run."""
+        provider = _imap_provider(self._conn([1], {'X-GM-RAW "in:inbox"': []}))
+
+        with patch("time.sleep"):
+            ids, state = provider.get_new_message_ids(self._held_state(provider))
+
+        assert ids == []
+        assert capture.load(state).excluded == frozenset()
+
+    @pytest.mark.parametrize("answer", [("NO", [b""]), ("OK", [None])])
+    def test_a_failed_listing_does_not_forget_held_messages(self, answer):
+        """Forgetting a message that was only filed would lose it for good."""
+        conn = self._conn([1, 2], {'X-GM-RAW "in:inbox"': []})
+        search = conn.uid.side_effect
+        conn.uid.side_effect = lambda *args: answer if args[-1] == "ALL" else search(*args)
+        provider = _imap_provider(conn)
+
+        with patch("time.sleep"), pytest.raises(RuntimeError, match="still in"):
+            provider.get_new_message_ids(self._held_state(provider))
+
     def test_a_message_still_in_the_inbox_is_not_a_candidate(self):
         conn = self._conn([1, 2], {'X-GM-RAW "in:inbox"': [2]})
         provider = _imap_provider(conn)

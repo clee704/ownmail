@@ -353,6 +353,24 @@ class ImapProvider(EmailProvider):
 
         return frozenset(ids)
 
+    def _still_listed(self, all_mail: str, ids: frozenset[str]) -> frozenset[str]:
+        """The ids All Mail still holds.
+
+        A message deleted from the inbox leaves All Mail as well. Asking for
+        it fails on every run, and a failed run never stores the state that
+        would forget it.
+
+        A failed SEARCH raises: reading it as "all deleted" would drop
+        messages that were only filed, and nothing would list them again.
+        """
+        status, _ = self._conn.select(f'"{all_mail}"', readonly=True)
+        if status != "OK":
+            raise RuntimeError(f"Cannot select folder: {all_mail}")
+        status, data = self._conn.uid("search", None, "ALL")
+        if status != "OK" or not data or data[0] is None:
+            raise RuntimeError(f"Cannot determine which messages are still in {all_mail}")
+        return ids & {f"{all_mail}:{int(uid)}" for uid in data[0].split()}
+
     def _get_message_ids_for_uids(self, folder: str, uids: list[int]) -> dict[int, str]:
         """Fetch Message-ID headers for a batch of UIDs.
 
@@ -809,7 +827,8 @@ class ImapProvider(EmailProvider):
             # They never moved, so no watermark saw them — the set difference
             # is the only evidence there is.
             if not all_mail_rebuilt:
-                recovered = sorted(prior.departed(self._excluded_ids) - set(new_ids))
+                departed = prior.departed(self._excluded_ids) - set(new_ids)
+                recovered = sorted(self._still_listed(all_mail, departed)) if departed else []
                 if recovered:
                     print(f"  {len(recovered)} message(s) became eligible since last sync")
                     new_ids.extend(recovered)
