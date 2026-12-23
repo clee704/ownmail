@@ -1,6 +1,8 @@
 """Tests for CLI module."""
 
 import json
+import os
+import stat
 import subprocess
 import sys
 from unittest.mock import MagicMock, patch
@@ -502,6 +504,8 @@ class TestCmdSetup:
 
         config_file = temp_dir / "config.yaml"
         assert config_file.exists()
+        if os.name != "nt":
+            assert stat.S_IMODE(config_file.stat().st_mode) == 0o600
         content = config_file.read_text()
         # Source is present
         assert "my_source" in content
@@ -528,6 +532,7 @@ class TestCmdSetup:
         config_path.write_text(
             "archive_root: /tmp/mail\n\nsources:\n  - name: existing\n    type: imap\n    host: imap.old.com\n    account: old@example.com\n    auth:\n      secret_ref: keychain:imap-password/old@example.com\n"
         )
+        config_path.chmod(0o600)
 
         config = {
             "archive_root": "/tmp/mail",
@@ -560,6 +565,8 @@ class TestCmdSetup:
         content = config_path.read_text()
         assert "new_source" in content
         assert "existing" in content  # Original source still there
+        if os.name != "nt":
+            assert stat.S_IMODE(config_path.stat().st_mode) == 0o600
 
     def test_setup_skips_existing_source(self, temp_dir, capsys, monkeypatch):
         """Test that setup skips config update when source already exists."""

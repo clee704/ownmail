@@ -5,6 +5,7 @@ import json
 import re
 import signal
 import sqlite3
+import stat
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -125,15 +126,35 @@ class ArchiveDatabase:
         self.gmail_accounts = gmail_accounts
         effective_db_dir = db_dir or archive_dir
         self.db_path = effective_db_dir / "ownmail.db"
-        archive_dir.mkdir(parents=True, exist_ok=True)
+        archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if db_dir:
-            db_dir.mkdir(parents=True, exist_ok=True)
+            db_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
         is_new_db = not self.db_path.exists()
         if is_new_db:
             print(f"Creating new database: {self.db_path}")
 
+        self._make_private()
         self._init_db()
+
+    def _make_private(self) -> None:
+        """Let only the owner open the database, which holds subjects, addresses and message text.
+
+        SQLite gives the -wal and -shm files it creates the mode of the main file.
+        """
+        try:
+            self.db_path.touch(mode=0o600, exist_ok=False)
+        except OSError:
+            pass  # It exists, or opening it reports why it cannot be created.
+        path = self.db_path.resolve()  # SQLite puts the other files beside a symlink's target
+        for name in (path.name, f"{path.name}-wal", f"{path.name}-shm"):
+            file = path.with_name(name)
+            try:
+                mode = stat.S_IMODE(file.stat().st_mode)
+                if mode & 0o077:
+                    file.chmod(mode & 0o700)
+            except OSError:
+                continue  # Missing, owned by another user, or on a file system without modes
 
     @contextmanager
     def _connect(self):

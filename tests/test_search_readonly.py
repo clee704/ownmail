@@ -350,6 +350,8 @@ def test_standalone_cli_reads_separate_index_and_keeps_stdout_json(tmp_path):
     config = tmp_path / "synthetic.yaml"
     config.write_text(f"sources: []\narchive_root: {json.dumps(str(root))}\ndb_dir: {json.dumps(str(index))}\n")
     before = substantive_files(tmp_path)
+    archive.db.db_path.chmod(0o644)  # Only commands that write tighten it
+    mode = archive.db.db_path.stat().st_mode
     result = subprocess.run(
         [sys.executable, "-B", "-m", "ownmail", "--config", str(config), "search", "standalone", "--json"],
         capture_output=True,
@@ -360,6 +362,7 @@ def test_standalone_cli_reads_separate_index_and_keeps_stdout_json(tmp_path):
     assert [row["id"] for row in json.loads(result.stdout)["results"]] == ["standalone"]
     assert "Loaded config" in result.stderr
     assert substantive_files(tmp_path) == before
+    assert archive.db.db_path.stat().st_mode == mode
 
 
 @pytest.mark.parametrize("kind", ["missing-config", "invalid-config", "unreadable-config"])

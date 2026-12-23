@@ -178,6 +178,7 @@ def _update_or_create_config(
             archive_root=archive_root_line,
             sources=source_snippet,
         )
+        new_path.touch(mode=0o600)  # It names accounts and the archive's location
         new_path.write_text(content)
         print(f"\n✓ Created {new_path}")
 
@@ -1522,6 +1523,9 @@ Examples:
 
         elif args.command == "download":
             operation = "archive"
+            archive_root.mkdir(
+                mode=0o700, parents=True, exist_ok=True
+            )  # The lock would create it with the default mode
             with DownloadLock(archive_root):
                 archive = EmailArchive(archive_root, config)
                 operation = None

@@ -2,6 +2,7 @@
 
 import errno
 import os
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -50,6 +51,15 @@ def test_terminated_process_does_not_leave_archive_locked(tmp_path):
     assert result.returncode == 42, result.stderr
     with DownloadLock(tmp_path):
         pass
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX file modes")
+def test_download_creates_a_private_archive_directory(tmp_path, monkeypatch):
+    archive = tmp_path / "archive"
+    monkeypatch.setattr(sys, "argv", ["ownmail", "--archive-root", str(archive), "download"])
+    with patch("ownmail.cli.load_config", return_value={}), patch("ownmail.cli.cmd_download", return_value=True):
+        main()
+    assert stat.S_IMODE(archive.stat().st_mode) == 0o700
 
 
 @pytest.mark.parametrize("result", [True, False, KeyboardInterrupt(), RuntimeError("failed"), SystemExit(7)])

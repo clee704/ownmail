@@ -1,8 +1,12 @@
 """Tests for ArchiveDatabase class."""
 
+import os
 import sqlite3
+import stat
 import sys
+from contextlib import closing
 from pathlib import Path
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -16,6 +20,55 @@ from ownmail import ArchiveDatabase
 def _eid(provider_id, account=""):
     """Compute email_id from provider_id for tests."""
     return ArchiveDatabase.make_email_id(account, provider_id)
+
+
+def _mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs POSIX file modes")
+class TestDatabasePrivacy:
+    """Only the owner can open the database and the directories ownmail creates for it."""
+
+    @pytest.fixture(autouse=True)
+    def umask(self):
+        previous = os.umask(0o022)
+        yield
+        os.umask(previous)
+
+    def test_new_database_and_directories_are_private(self, temp_dir):
+        archive, index = temp_dir / "archive", temp_dir / "index"
+        db = ArchiveDatabase(archive, db_dir=index)
+        assert (_mode(archive), _mode(index)) == (0o700, 0o700)
+        with closing(sqlite3.connect(db.db_path)) as conn, conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("INSERT INTO sync_state (key, value) VALUES ('k', 'v')")
+            files = sorted(index.iterdir())
+            assert [file.name for file in files] == ["ownmail.db", "ownmail.db-shm", "ownmail.db-wal"]
+            assert [_mode(file) for file in files] == [0o600] * 3
+
+    def test_existing_database_is_tightened_but_not_its_directory(self, temp_dir):
+        temp_dir.chmod(0o755)
+        target = temp_dir / "elsewhere.db"
+        (temp_dir / "ownmail.db").symlink_to(target)
+        with closing(sqlite3.connect(target)) as conn, conn:
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("CREATE TABLE t (x)")
+            conn.commit()
+            files = [target, *temp_dir.glob("elsewhere.db-*")]
+            assert len(files) == 3
+            for file in files:
+                file.chmod(0o644)
+            ArchiveDatabase(temp_dir)
+            assert [_mode(file) for file in files] == [0o600] * 3
+        assert _mode(temp_dir) == 0o755
+
+    def test_database_whose_mode_cannot_change_still_opens(self, temp_dir):
+        path = ArchiveDatabase(temp_dir).db_path
+        path.chmod(0o644)
+        with patch.object(Path, "chmod", side_effect=PermissionError("not the owner")) as chmod:
+            assert ArchiveDatabase(temp_dir).get_email_count() == 0
+        chmod.assert_called()
 
 
 class TestArchiveDatabaseInit:

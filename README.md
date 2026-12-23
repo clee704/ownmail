@@ -550,7 +550,10 @@ Credentials are stored in the system keychain, or in an
 [encrypted file](docs/setup.md#servers-without-a-keychain) if you choose it. Messages, attachments, label
 sidecars, the search index, and account configuration remain on your filesystem
 and can contain sensitive information. Use encrypted storage and protect your
-backups; ownmail does not encrypt the archive itself.
+backups; ownmail does not encrypt the archive itself. On macOS and Linux, only
+your user can open the archive directory, search index and configuration that
+ownmail creates. An archive directory from an earlier version keeps its
+permissions; run `chmod 700` on it to keep other users of the computer out.
 
 The web interface sanitizes message HTML with
 [DOMPurify](https://github.com/cure53/DOMPurify). Form controls in a message
