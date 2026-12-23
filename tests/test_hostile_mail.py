@@ -1,0 +1,173 @@
+"""Crafted messages stay readable and take bounded time and space."""
+
+import base64
+import email
+import time
+from email.message import EmailMessage
+from unittest.mock import MagicMock
+
+import pytest
+from lxml import html
+
+from ownmail import message_content
+from ownmail.message_content import (
+    MAX_MIME_DEPTH,
+    SRCSET_URL_RE,
+    _attachment_parts,
+    _css_has_remote_urls,
+    _inline_cid_images,
+    _message_body,
+)
+from ownmail.parser import MAX_PARSED_HEADER_LENGTH, MESSAGE_POLICY, EmailParser
+from ownmail.web import _linkify, parse_recipients
+from tests.conftest import create_test_app, mock_archive_db
+from tests.conftest import message_content as displayed_message
+
+# Linear work on these inputs takes milliseconds and quadratic work takes far
+# longer than this, so a slow test machine does not matter.
+GENEROUS_SECONDS = 4
+
+
+@pytest.fixture
+def bounded_time():
+    start = time.perf_counter()
+    yield
+    assert time.perf_counter() - start < GENEROUS_SECONDS
+
+
+def image_message(content_type, markup='<p>Text</p><img src="cid:one">', content_id="one"):
+    return email.message_from_bytes(
+        b"Content-Type: multipart/related; boundary=b\r\n\r\n"
+        b"--b\r\nContent-Type: text/html\r\n\r\n" + markup.encode() + b"\r\n"
+        b"--b\r\nContent-Type: " + content_type.encode() + b"\r\nContent-ID: <" + content_id.encode() + b">\r\n"
+        b"Content-Transfer-Encoding: base64\r\n\r\n" + base64.b64encode(b"pixels") + b"\r\n--b--\r\n",
+        policy=MESSAGE_POLICY,
+    )
+
+
+@pytest.mark.parametrize(
+    ("declared", "served"),
+    [("image/png", "image/png"), ("image/jpg", "image/jpeg"), ("image/cid:one", None), ("image/svg+xml", None)],
+)
+def test_only_safe_image_types_are_inlined(declared, served):
+    images = _message_body(image_message(declared))["cid_images"]
+    expected = {"one": f"data:{served};base64,{base64.b64encode(b'pixels').decode()}"} if served else {}
+    assert images == expected
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ('<img src="cid:a">', '<img src="data:A">'),
+        ("<img src='cid:a'><img src=cid:a>", "<img src='data:A'><img src=data:A>"),
+        ('<img src="cid:a10">', '<img src="cid:a10">'),
+        ('<img src="cid:photo(1)">', '<img src="data:P">'),
+        ('<td style="background:url(cid:a);color:red">', '<td style="background:url(data:A);color:red">'),
+        ('<td style="background:url(&quot;cid:a&quot;)">', '<td style="background:url(&quot;data:A&quot;)">'),
+        # Inserted data is not searched for further references.
+        ('<img src="cid:nested">', '<img src="data:cid:a">'),
+    ],
+)
+def test_cid_references_are_replaced_once(markup, expected):
+    images = {"nested": "data:cid:a", "a": "data:A", "photo(1)": "data:P"}
+    assert _inline_cid_images(markup, images) == expected
+
+
+def test_reader_and_print_leave_out_images_over_the_limit(monkeypatch, tmp_path):
+    uri = "data:image/png;base64," + base64.b64encode(b"pixels").decode()
+    monkeypatch.setattr(message_content, "MAX_INLINE_IMAGE_LENGTH", 2 * len(uri))
+    markup = "<p>Still readable</p>" + '<img src="cid:one">' * 5
+    (tmp_path / "m.eml").write_bytes(image_message("image/png", markup).as_bytes())
+    archive = MagicMock()
+    archive.archive_dir = tmp_path
+    archive.db = mock_archive_db()
+    archive.db.get_email_by_id.return_value = ("m", "m.eml", None, None, None, None)
+    client = create_test_app(archive).test_client()
+    reader = html.tostring(displayed_message(client.get("/email/m").get_data(as_text=True)), encoding="unicode")
+    for page in (reader, client.get("/print/m").get_data(as_text=True)):
+        assert "Still readable" in page
+        assert page.count(uri) == 2
+
+
+@pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("text", ["a" * 100_000, "a@1." * 25_000])
+def test_long_lines_are_linkified_in_linear_time(text):
+    assert "a" in _linkify(text)
+
+
+def test_addresses_next_to_punctuation_still_become_links():
+    linked = _linkify("Write to <jane.doe+list@mail.example.com>, or (bob@example.com).")
+    assert 'href="mailto:jane.doe+list@mail.example.com"' in linked
+    assert 'href="mailto:bob@example.com"' in linked
+
+
+@pytest.mark.usefixtures("bounded_time")
+def test_remote_content_patterns_take_linear_time():
+    assert not any(SRCSET_URL_RE.findall("," * 100_000))
+    assert not _css_has_remote_urls("/*" * 200_000)
+
+
+def test_unclosed_css_comment_hides_the_rest():
+    assert not _css_has_remote_urls("a{} /* url(https://t.test/x.png)")
+
+
+@pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("markup", ["<", "<style>", "<script"])
+def test_html_that_lxml_rejects_is_stripped_in_linear_time(markup):
+    EmailParser._strip_html("<!--" + markup * (200_000 // len(markup)))
+
+
+@pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("filler", ['"', ",", "\\", ".", "a ", " =?x?q?"])
+def test_long_headers_are_read_in_linear_time(filler):
+    value = (filler * 60_000)[:60_000]
+    raw = f"Subject: Hello\r\nFrom: {value} a@example.com\r\nTo: {value} b@example.com\r\n\r\nBody\r\n".encode()
+    parsed = EmailParser.parse_file(content=raw)
+    assert parsed["subject"] == "Hello"
+    assert parsed["sender"].endswith("a@example.com")
+    assert parsed["recipients"].endswith("b@example.com")
+    assert "Body" in parsed["body"]
+    assert parse_recipients(parsed["recipients"])
+
+
+def test_every_recipient_of_a_large_list_is_kept():
+    people = [(f"Doe, Jane {number}", f"jane{number}@example.com") for number in range(700)]
+    people.append(("김철수", "kim@example.com"))
+    encoded = "=?utf-8?B?" + base64.b64encode("김철수".encode()).decode() + "?="
+    to = ",\r\n ".join([*(f'"{name}" <{address}>' for name, address in people[:-1]), f"{encoded} <kim@example.com>"])
+    assert len(to) > MAX_PARSED_HEADER_LENGTH
+    parsed = EmailParser.parse_file(content=f"To: {to}\r\n\r\nBody\r\n".encode())
+    assert [(entry["name"], entry["email"]) for entry in parse_recipients(parsed["recipients"])] == people
+
+
+def nested_messages(levels, header=b""):
+    return (header + b"Content-Type: message/rfc822\r\n\r\n") * levels + b"Subject: Inner\r\n\r\nInner text\r\n"
+
+
+@pytest.mark.usefixtures("bounded_time")
+def test_deeply_nested_messages_are_shown_down_to_the_limit():
+    raw = b"Subject: Outer\r\n" + nested_messages(600)
+    body = _message_body(email.message_from_bytes(raw, policy=MESSAGE_POLICY))["body"]
+    assert body.count("-" * 60) == MAX_MIME_DEPTH + 1
+
+
+def test_forwards_within_the_limit_show_the_innermost_text():
+    message = email.message_from_bytes(nested_messages(10), policy=MESSAGE_POLICY)
+    assert "Inner text" in _message_body(message)["body"]
+
+
+def test_attachments_nested_too_deeply_to_write_out_are_listed():
+    raw = nested_messages(600, b"Content-Disposition: attachment\r\n")
+    message = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
+    attachments = _message_body(message)["attachments"]
+    assert len(attachments) == len(_attachment_parts(message)) == MAX_MIME_DEPTH + 1
+    assert attachments[0]["size"] == "Unknown size"
+
+
+def test_part_order_matches_the_standard_walk():
+    message = EmailMessage()
+    message.set_content("Plain")
+    message.add_alternative("<p>Rich</p>", subtype="html")
+    message.add_attachment(b"1", maintype="application", subtype="zip", filename="one.zip")
+    message.add_attachment(b"2", maintype="application", subtype="zip", filename="two.zip")
+    assert list(message_content._message_parts(message)) == list(message.walk())

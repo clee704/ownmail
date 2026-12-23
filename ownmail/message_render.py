@@ -5,10 +5,10 @@ import html
 from typing import TypedDict
 
 from ownmail.message_content import (
-    INLINE_SAFE_TYPES,
     _extract_body_content,
     _has_remote_content,
     _hide_blocked_images,
+    _inline_cid_images,
     _message_body,
     decode_header,
 )
@@ -54,9 +54,7 @@ def _render_message_content(
             sanitizer.start(install=False)
         if not sanitizer.available:
             raise OSError("HTML sanitizer unavailable; existing dependencies are required")
-        for cid, uri in content["cid_images"].items():
-            if uri.partition(";")[0].removeprefix("data:") in INLINE_SAFE_TYPES:
-                body_html = body_html.replace(f"cid:{cid}", uri)
+        body_html = _inline_cid_images(body_html, content["cid_images"])
         original = body_html
         body_html, needs_padding, _ = sanitizer.sanitize(body_html)
         # The sidecar returns escaped input on failure, even if it restarts.

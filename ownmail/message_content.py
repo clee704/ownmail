@@ -20,8 +20,8 @@ REMOTE_URL_RE = re.compile(r"https?:|//", re.IGNORECASE)
 URL_TRIMMED_CHARACTERS = "".join(chr(code) for code in range(0x21))
 
 # One candidate URL of a srcset. A URL may contain commas, as data: URIs do,
-# so a candidate ends at whitespace.
-SRCSET_URL_RE = re.compile(r"(?:^|,)[\s,]*([^\s,]\S*)")
+# so a candidate ends at whitespace. Trailing separators match as an empty URL.
+SRCSET_URL_RE = re.compile(r"(?:^|,)[\s,]*([^\s,]\S*|\Z)")
 
 # Attributes that load a URL, by element. Any element but <body> may also have
 # a background; the reader drops body attributes other than style. The
@@ -48,7 +48,7 @@ CSS_IMAGE_SET_RE = re.compile(r"""image-set\(((?:[^()"']|"[^"]*"|'[^']*'|\([^()]
 CSS_STRING_RE = re.compile(r""""([^"]*)"|'([^']*)'""")
 
 # CSS comments, which load nothing
-CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+CSS_COMMENT_RE = re.compile(r"/\*.*?(?:\*/|\Z)", re.DOTALL)
 
 # Consume each complete attribute, including non-URL attributes whose values
 # can contain image markup. The sanitizer always double-quotes values.
@@ -85,6 +85,22 @@ INLINE_SAFE_TYPES = frozenset(
 
 # A charset name may only look like this before it goes in a response header
 CHARSET_NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,39}")
+
+# Names some mailers use for types in INLINE_SAFE_TYPES
+IMAGE_TYPE_ALIASES = {"image/jpg": "image/jpeg", "image/pjpeg": "image/jpeg", "image/x-png": "image/png"}
+
+# A reference to a part by its Content-ID, up to the end of the attribute value
+# or CSS string that holds it
+CID_REFERENCE_RE = re.compile(r"""cid:([^\s"'<>]+)""")
+
+# Characters of inline image data one message may add to its HTML. A message
+# can refer to an image any number of times, and the sanitizer takes seconds
+# over more than this.
+MAX_INLINE_IMAGE_LENGTH = 12 * 1024 * 1024
+
+# Attached messages and multiparts nest, and each level is read again for every
+# level around it. Forwarding adds two levels.
+MAX_MIME_DEPTH = 32
 
 
 # Writes an attached message with the header folding and raw 8-bit bytes it
@@ -361,6 +377,35 @@ def _hide_blocked_images(html: str) -> str:
     return "".join(parts)
 
 
+def _inline_cid_images(html: str, cid_images: dict[str, str]) -> str:
+    """Replace cid: references with data URIs, leaving out images over the size limit."""
+    remaining = MAX_INLINE_IMAGE_LENGTH
+
+    def replace(match):
+        nonlocal remaining
+        cid = match[1]
+        if cid not in cid_images:
+            # An unquoted CSS url() ends at ")", and "&" starts an escaped quote.
+            cid = re.split(r"[)&]", cid, maxsplit=1)[0]
+        uri = cid_images.get(cid)
+        if uri is None or len(uri) > remaining:
+            return match[0]
+        remaining -= len(uri)
+        return uri + match[1][len(cid) :]
+
+    return CID_REFERENCE_RE.sub(replace, html)
+
+
+def _message_parts(msg):
+    """Walk the MIME parts in document order, down to MAX_MIME_DEPTH."""
+    pending = [(msg, 0)]
+    while pending:
+        part, depth = pending.pop()
+        yield part
+        if part.is_multipart() and depth < MAX_MIME_DEPTH:
+            pending.extend((child, depth + 1) for child in reversed(part.get_payload()))
+
+
 def _message_body(msg) -> dict:
     """Extract the reader's MIME body, CID images and attachment descriptions."""
     # Extract body
@@ -376,12 +421,12 @@ def _message_body(msg) -> dict:
         # which shouldn't be concatenated into the main body
         embedded_parts = set()
 
-        for part in msg.walk():
+        for part in _message_parts(msg):
             content_type = part.get_content_type()
 
             # Handle embedded message/rfc822 parts (digest entries)
             if content_type == "message/rfc822":
-                embedded_parts.update(part.walk())
+                embedded_parts.update(_message_parts(part))
                 # Extract embedded message for digest display
                 try:
                     embedded = part.get_payload(0)
@@ -394,7 +439,7 @@ def _message_body(msg) -> dict:
 
                         # Get body of embedded message
                         emb_body = ""
-                        for sub in embedded.walk():
+                        for sub in _message_parts(embedded):
                             if sub.get_content_type() == "text/plain" and not emb_body and not is_attachment(sub):
                                 payload = sub.get_payload(decode=True)
                                 if payload:
@@ -416,12 +461,13 @@ def _message_body(msg) -> dict:
 
             # Extract inline images with Content-ID (for cid: references)
             content_id = part.get("Content-ID", "")
-            if content_id and content_type.startswith("image/"):
+            image_type = IMAGE_TYPE_ALIASES.get(content_type, content_type)
+            if content_id and image_type.startswith("image/") and image_type in INLINE_SAFE_TYPES:
                 # Content-ID is often wrapped in angle brackets
                 cid = content_id.strip("<>")
                 payload = part.get_payload(decode=True)
                 if payload:
-                    data_uri = f"data:{content_type};base64,{base64.b64encode(payload).decode('ascii')}"
+                    data_uri = f"data:{image_type};base64,{base64.b64encode(payload).decode('ascii')}"
                     cid_images[cid] = data_uri
 
             # Skip content inside embedded messages (already extracted above)
@@ -522,7 +568,7 @@ def _inline_content_type(part) -> str | None:
 
 def _attachment_parts(msg) -> list:
     """Return the attachment parts in the order detail links number them."""
-    return [part for part in msg.walk() if is_attachment(part)]
+    return [part for part in _message_parts(msg) if is_attachment(part)]
 
 
 def _attachment_bytes(part) -> bytes:
@@ -538,7 +584,11 @@ def _attachment_entry(part) -> dict:
     """Describe one attachment part for the detail template."""
     filename = extract_attachment_filename(part)
     content_type = (part.get_content_type() or "").lower()
-    payload = _attachment_bytes(part)
+    try:
+        size = _format_size(len(_attachment_bytes(part)))
+    except RecursionError:
+        # Python cannot write out a message with hundreds of nested levels.
+        size = "Unknown size"
 
     # The extension is what people recognize; fall back to the MIME subtype
     # for the attachments that arrive without one.
@@ -550,7 +600,7 @@ def _attachment_entry(part) -> dict:
         # Percent-encoded for the tail of the attachment URL, so a preview tab
         # is titled with the name rather than the part's index.
         "url_name": quote(filename, safe=""),
-        "size": _format_size(len(payload) if payload else 0),
+        "size": size,
         "kind": kind,
         "previewable": _inline_content_type(part) is not None,
     }

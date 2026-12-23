@@ -25,6 +25,7 @@ from ownmail.message_content import (
     _extract_body_content,
     _has_remote_content,
     _hide_blocked_images,
+    _inline_cid_images,
     _inline_content_type,
     _message_body,
     decode_header,
@@ -348,7 +349,9 @@ def _clean_snippet_text(text: str) -> str:
 
 # Regex patterns for linkifying plain text
 URL_RE = re.compile(r'(https?://[^\s<>"\')\]]+)', re.IGNORECASE)
-EMAIL_RE = re.compile(r"([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})")
+# Matching only from the start of a word keeps a long word from being scanned
+# again from each of its characters.
+EMAIL_RE = re.compile(r"((?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})")
 # Header patterns for embedded messages
 HEADER_RE = re.compile(r"^(From|Subject|Date|To|Reply-To|Cc|Bcc):\s*", re.IGNORECASE)
 # Quote level pattern (lines starting with >)
@@ -522,9 +525,19 @@ def parse_recipients(recipients_str: str) -> list:
     if not recipients_str:
         return []
 
+    # Split on commas outside quotes: those with an even number of quotes after them
+    parts = []
+    start = 0
+    quotes_left = recipients_str.count('"')
+    for match in re.finditer(r'"|,\s*', recipients_str):
+        if match[0] == '"':
+            quotes_left -= 1
+        elif quotes_left % 2 == 0:
+            parts.append(recipients_str[start : match.start()])
+            start = match.end()
+    parts.append(recipients_str[start:])
+
     result = []
-    # Split on comma but be careful of commas inside quotes
-    parts = re.split(r',\s*(?=(?:[^"]*"[^"]*")*[^"]*$)', recipients_str)
     for part in parts:
         part = part.strip()
         if not part:
@@ -1182,9 +1195,7 @@ def create_app(
 
         # Replace cid: references with inline data URIs
         if body_html and cid_images:
-            for cid, data_uri in cid_images.items():
-                # cid references can appear as "cid:xxx" in src attributes
-                body_html = body_html.replace(f"cid:{cid}", data_uri)
+            body_html = _inline_cid_images(body_html, cid_images)
 
         # Sanitize HTML/CSS using DOMPurify sidecar
         needs_padding = True

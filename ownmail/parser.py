@@ -45,9 +45,11 @@ ENCODING_FAMILIES = [
 WHITESPACE_RE = re.compile(r"\s+")
 NON_ASCII_DATE_PREFIX_RE = re.compile(r"^[^\x00-\x7F]+,?\s*")
 NUMERIC_DATE_RE = re.compile(r"(\d{1,2})\s+(\d{1,2})\s+(\d{2,4})\s+(\d{1,2}):(\d{2}):(\d{2})\s*([+-]?\d{1,4})?")
-STYLE_TAG_RE = re.compile(r"<style[^>]*>.*?</style>", re.DOTALL | re.IGNORECASE)
-SCRIPT_TAG_RE = re.compile(r"<script[^>]*>.*?</script>", re.DOTALL | re.IGNORECASE)
-HTML_TAG_RE = re.compile(r"<[^>]+>")
+# Excluding "<" and accepting an unclosed element keep repeated tags from being
+# scanned to the end of the text each time.
+STYLE_TAG_RE = re.compile(r"<style[^<>]*>.*?(?:</style>|\Z)", re.DOTALL | re.IGNORECASE)
+SCRIPT_TAG_RE = re.compile(r"<script[^<>]*>.*?(?:</script>|\Z)", re.DOTALL | re.IGNORECASE)
+HTML_TAG_RE = re.compile(r"<[^<>]+>")
 CONDITIONAL_COMMENT = "<!--[if"  # Outlook-only HTML
 BRACKETED_LINK_RE = re.compile(r"<(https?://[^<>\s]+|[^<>\s@]+@[^<>\s@]+)>")
 # Start of a tag that a browser shows as a break between words
@@ -92,17 +94,25 @@ def replace_surrogates(text: str) -> str:
     return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
+# Python's structured header parsers take time quadratic in the length of some
+# values. 500 ordinary recipients fill about 20,000 characters, which the
+# readers here also handle as raw text.
+MAX_PARSED_HEADER_LENGTH = 4096
+
+
 def _parse_header(name: str, value: str) -> str:
-    """Parse a header, or return its raw text when Python cannot parse it.
+    """Parse a header, or return its raw text when it is too long or invalid.
 
     Python raises when a value decodes to a surrogate outside U+DC80 to U+DCFF.
     Reading a part's type or disposition would then raise too.
     """
-    try:
-        return email_policy.header_factory(name, value)
-    except Exception:
-        # Raw bytes become U+FFFD, as in the headers Python does parse.
-        return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
+    if len(value) <= MAX_PARSED_HEADER_LENGTH:
+        try:
+            return email_policy.header_factory(name, value)
+        except Exception:
+            pass
+    # Raw bytes become U+FFFD, as in the headers Python does parse.
+    return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
 class _ReadableMessage(EmailMessage):
