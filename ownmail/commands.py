@@ -10,6 +10,7 @@ This module contains commands for archive maintenance:
 """
 
 import hashlib
+import json
 import os
 import signal
 import sqlite3
@@ -804,7 +805,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     """Delete extra copies of archived files, comparing bytes because recorded hashes can be wrong.
 
     Of files with the same bytes, one outside Trash stays before one in Trash,
-    which empties itself, and then the newest. All survivors are chosen before
+    which empties itself, then the one trashed last, and then the newest. All survivors are chosen before
     anything is deleted. An entry goes only after its file, so a file that is
     kept also keeps its entry, and the next run finishes an interrupted one.
 
@@ -812,7 +813,6 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     that share a recorded hash but were kept.
     """
     archive_dir = archive_dir.resolve()
-    conn.create_function("same_name", 2, lambda a, b: a is not None and _name_key(a) == _name_key(b))
     survivors = {}  # Contents -> (rowid, filename)
     extra = {}  # (filename, contents) -> rowids
     sharing = {}  # Recorded hash -> the different contents of its files
@@ -820,7 +820,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
     for rowid, filename, recorded in conn.execute(
         """SELECT rowid, filename, content_hash FROM emails
            WHERE content_hash IN (SELECT content_hash FROM emails GROUP BY content_hash HAVING COUNT(*) > 1)
-           ORDER BY trashed_at IS NOT NULL, rowid DESC"""
+           ORDER BY trashed_at IS NOT NULL, trashed_at DESC, rowid DESC"""
     ).fetchall():
         try:
             contents = _file_digest(archive_dir, filename)
@@ -837,6 +837,11 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
         if len(different) > 1:
             kept.append(f"{', '.join(survivors[contents][1] for contents in different)} (different messages)")
 
+    similar = {}  # Name key -> rowids
+    if extra:
+        for rowid, filename in conn.execute("SELECT rowid, filename FROM emails WHERE filename IS NOT NULL"):
+            similar.setdefault(_name_key(filename), []).append(rowid)
+
     removed_entries = removed_files = 0
     for (filename, contents), rowids in extra.items():
         with conn:
@@ -847,7 +852,14 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
                 kept.append(f"{filename} and any later copies ({e})")
                 break
             # An entry that stays can name the same file in another way.
-            naming = dict(conn.execute("SELECT rowid, filename FROM emails WHERE same_name(filename, ?)", (filename,)))
+            naming = {
+                rowid: name
+                for rowid, name in conn.execute(
+                    "SELECT rowid, filename FROM emails WHERE filename = ? OR rowid IN (SELECT value FROM json_each(?))",
+                    (filename, json.dumps(similar[_name_key(filename)])),
+                )
+                if name == filename or _is_same_file(archive_dir / filename, archive_dir / name)
+            }
             rowids = [rowid for rowid in rowids if naming.get(rowid) == filename]
             if not rowids:
                 kept.append(f"{filename} (changed during this check)")
@@ -879,7 +891,7 @@ def _name_key(filename: str) -> str:
 def _is_same_file(path: Path, other: Path) -> bool:
     try:
         return os.path.samestat(path.lstat(), other.lstat())
-    except OSError:
+    except (OSError, ValueError):  # ValueError for a null character in the name
         return False
 
 
@@ -1041,7 +1053,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     - Removes DB rows for files that no longer exist on disk
     - Deletes duplicate files, which is the only step that deletes mail: a file
       goes only when another archived file holds the same bytes. A copy outside
-      Trash stays before one in Trash, then the newest.
+      Trash stays before one in Trash, then the one trashed last, then the newest.
     """
     import time
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -1058,21 +1070,26 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     # ── Phase 1: File integrity ──────────────────────────────────────────
 
-    # Files that a killed run set aside
-    leftovers = sorted(
+    # Files that a killed run set aside. One without .eml counts only if the index has
+    # its original name, and none that the index has as mail of its own.
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        named = {archive.archive_dir / row[0] for row in conn.execute("SELECT filename FROM emails")}
+    root = archive.archive_dir.resolve()
+    aside = {
+        path.with_name(path.name + _ASIDE) for path in named if path.name and path.is_relative_to(archive.archive_dir)
+    }
+    leftovers = {
+        path
+        for path in aside
+        if not path.name.lower().endswith(f".eml{_ASIDE}")
+        and os.path.lexists(path)
+        and path.parent.resolve().is_relative_to(root)
+    }
+    leftovers.update(
         path for path in archive.archive_dir.rglob(f"*{_ASIDE}") if path.name.lower().endswith(f".eml{_ASIDE}")
     )
-    with closing(sqlite3.connect(db_path)) as conn, conn:
-        emails = conn.execute("SELECT email_id, filename, content_hash FROM emails").fetchall()
-    # A name without .eml counts only if the index has it, because the file could be anything
-    leftovers += sorted(
-        archive.archive_dir / f"{filename}{_ASIDE}"
-        for filename in {filename for _, filename, _ in emails}
-        if not filename.lower().endswith(".eml")
-        and os.path.lexists(archive.archive_dir / f"{filename}{_ASIDE}")
-        and (archive.archive_dir / filename).parent.resolve().is_relative_to(archive.archive_dir.resolve())
-        and not os.path.isabs(filename)
-    )
+    own_mail = {_name_key(str(path)) for path in named}
+    leftovers = sorted(path for path in leftovers if _name_key(str(path)) not in own_mail)
     if fix:
         still_aside = []
         for path in leftovers:
@@ -1085,6 +1102,9 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         leftovers = still_aside
     set_aside = {str(path.relative_to(archive.archive_dir)).removesuffix(_ASIDE) for path in leftovers}
 
+    with closing(sqlite3.connect(db_path)) as conn, conn:
+        emails = conn.execute("SELECT email_id, filename, content_hash FROM emails").fetchall()
+
     total = len(emails)
     ok_count = 0
     missing_count = 0
@@ -1093,7 +1113,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
     corrupted_files = []
     unreadable_files = []
     missing_files = []
-    missing_email_ids = []
+    missing_entries = []  # (email_id, filename)
     missing_hashes = {}  # content_hash -> (filename, email_id)
     indexed_files = set()
 
@@ -1120,12 +1140,12 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 if status == "ok":
                     ok_count += 1
                 elif status == "set_aside":  # Keeps its entry
-                    if filename not in set_aside:
+                    if str(Path(filename)) not in set_aside:
                         unreadable_files.append(filename)
                 elif status == "missing":
                     missing_count += 1
                     missing_files.append(filename)
-                    missing_email_ids.append(eid)
+                    missing_entries.append((eid, filename))
                     if stored_hash:
                         missing_hashes[stored_hash] = (filename, eid)
                 elif status == "corrupted":
@@ -1168,7 +1188,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 old_path, eid = missing_hashes.pop(orphan_hash)
                 moved_files.append((old_path, orphan_path, eid))
                 missing_files.remove(old_path)
-                missing_email_ids.remove(eid)
+                missing_entries.remove((eid, old_path))
                 missing_count -= 1
             else:
                 remaining_orphans.append(orphan_path)
@@ -1200,11 +1220,14 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
             with closing(sqlite3.connect(db_path)) as conn, conn:
                 # Collect affected accounts before deleting
                 affected_accounts = set()
-                for eid in missing_email_ids:
-                    row = conn.execute("SELECT account FROM emails WHERE email_id = ?", (eid,)).fetchone()
-                    if row and row[0]:
-                        affected_accounts.add(row[0])
-                    conn.execute("DELETE FROM emails WHERE email_id = ?", (eid,))
+                removed = 0
+                for entry in missing_entries:  # One that got another name meanwhile stays
+                    for (account,) in conn.execute(
+                        "DELETE FROM emails WHERE email_id = ? AND filename = ? RETURNING account", entry
+                    ).fetchall():
+                        removed += 1
+                        if account:
+                            affected_accounts.add(account)
                 # Also reset sync state in the same transaction
                 for account in affected_accounts:
                     conn.execute(
@@ -1213,7 +1236,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                     )
                 conn.commit()
             issues_fixed += 1
-            print(f"    → Removed {missing_count} stale DB entries")
+            print(f"    → Removed {removed} stale DB entries")
             if affected_accounts:
                 print(
                     f"    → Reset sync state for {len(affected_accounts)} account(s) (next backup will do a full sync)"

@@ -1,0 +1,29 @@
+---
+id: TASK-185
+title: Repair the remaining mistakes that the reviews of verify found
+status: To Do
+assignee: []
+created_date: '2026-12-23 03:59'
+labels:
+  - bug
+dependencies: []
+priority: medium
+ordinal: 158000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Found by the reviews of TASK-184. All existed before it, and none deletes the only copy of a message.
+
+1. Two identical messages that are both moved to new names: verify --fix updates one entry, removes the other, and leaves its file unregistered until the next scan.
+2. Verify looks for unregistered files only in emails/ and sources/, and only for names ending in lowercase .eml, but scan also finds others. An archive with such files can report that all checks passed.
+3. An extra copy that another entry names with an absolute path, or through a linked folder, is deleted, and that entry is left without a file until the next verify --fix.
+4. If a message is deleted while a rebuild of that single message runs, and another message gets its row number, the words of the first are added to the second.
+5. An entry without a file name stops verify with an error.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 Each case above has a test and is fixed or documented
+<!-- AC:END -->

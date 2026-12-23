@@ -4,7 +4,7 @@ title: Repair the smaller mistakes in verify
 status: In Progress
 assignee: []
 created_date: '2026-12-22 18:35'
-updated_date: '2026-12-23 03:49'
+updated_date: '2026-12-23 03:59'
 labels:
   - bug
 dependencies: []
@@ -48,4 +48,8 @@ Item 9 was already fixed by TASK-165: removing duplicates clears the index marks
 Item 12: a set-aside file without .eml is restored only if the index has its original name and it is inside the archive.
 
 A test for counting fixed duplicates relied on item 1 and now uses an unreadable copy. delete_account_sync_state had no callers and is removed.
+
+Reviews (gpt-6.3-astra, Fable) found no new way to delete the only copy of a message. Fixed from them: a registered file whose name ends in .duplicate is never renamed; an entry that gets another name during the check stays; a similar name counts as the same file only if the disk says so; entries that name a folder or hold a null character no longer stop verify; duplicate removal is fast again.
+
+Among copies that are all in Trash, verify --fix now keeps the one trashed last. Before, it could keep the one that Trash deletes first, so the message disappeared too early. Dismissed: a row number at the largest possible value, which no archive reaches. Older mistakes outside this task went to a new task.
 <!-- SECTION:NOTES:END -->

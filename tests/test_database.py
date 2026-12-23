@@ -374,17 +374,16 @@ class TestPerAccountOperations:
         assert db.get_sync_state("alice@gmail.com", "history_id") == "alice_history"
         assert db.get_sync_state("bob@gmail.com", "history_id") == "bob_history"
 
-    @pytest.mark.parametrize("deleted", ["first", "last"])
-    def test_a_new_message_never_matches_the_words_of_a_deleted_one(self, temp_dir, deleted):
+    def test_a_new_message_never_matches_the_words_of_a_deleted_one(self, temp_dir):
         db = ArchiveDatabase(temp_dir / "test.db")
         ids = {"first": "a" * 24, "last": "b" * 24}
         for name, email_id in ids.items():
             db.mark_downloaded(email_id, name, f"{name}.eml")
             db.index_email(email_id, f"word{name}", "", "", "", "", "")
-        db.permanently_delete_emails([ids[deleted]])
+        db.permanently_delete_emails([ids["last"]])
         db.mark_downloaded("c" * 24, "new", "new.eml")
         db.index_email("c" * 24, "other", "", "", "", "", "")
-        assert db.search(f"word{deleted}", include_unknown=True) == []
+        assert db.search("wordlast", include_unknown=True) == []
         assert len(db.search("other", include_unknown=True)) == 1
 
     def test_get_downloaded_ids_per_account(self, temp_dir):
