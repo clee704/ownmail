@@ -31,6 +31,7 @@ from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
 from ownmail.providers.base import ConnectionLost, EmailProvider
+from ownmail.terminal import printable
 from ownmail.threads import refresh_threads
 
 
@@ -462,7 +463,7 @@ class EmailArchive:
         if progress:
             progress.set_phase("checking", provider.source_name)
         emails_dir = self.get_emails_dir(provider.source_name)
-        emails_dir.mkdir(parents=True, exist_ok=True)
+        emails_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
         # Get downloaded IDs for this account
         if verbose:
@@ -583,7 +584,7 @@ class EmailArchive:
                     except Exception as e:
                         # Entire batch failed - mark all IDs as failed and continue
                         error_msg = str(e)
-                        print(f"\n  Batch download failed: {error_msg}")
+                        print(f"\n  Batch download failed: {printable(error_msg)}")
                         for msg_id in batch_ids:
                             batch_results[msg_id] = (None, [], error_msg)
                             failed_ids.append(msg_id)
@@ -621,14 +622,14 @@ class EmailArchive:
                         # can put the same words into any error.
                         if str(error_msg).startswith("<HttpError 404 "):
                             print(
-                                f"\r\033[K  [{current_idx}/{len(new_ids)}] skipped {msg_id} (deleted from server)",
+                                f"\r\033[K  [{current_idx}/{len(new_ids)}] skipped {printable(msg_id)} (deleted from server)",
                                 end="",
                                 flush=True,
                             )
                             if progress:
                                 progress.advance(skipped=1)
                             continue
-                        print(f"\n  Error downloading {msg_id}: {error_msg}")
+                        print(f"\n  Error downloading {printable(msg_id)}: {printable(error_msg)}")
                         if msg_id not in failed_ids:
                             failed_ids.append(msg_id)
                         error_count += 1
@@ -674,7 +675,7 @@ class EmailArchive:
                             sidecar.write_labels(filepath, labels)
                         except OSError as e:
                             self._batch_conn.commit()  # The next download can take long
-                            print(f"\n  Error saving labels for {msg_id}: {e}")
+                            print(f"\n  Error saving labels for {printable(msg_id)}: {printable(e)}")
                             failed_ids.append(msg_id)
                             error_count += 1
                             if progress:
@@ -724,7 +725,7 @@ class EmailArchive:
                             # The saved copy stays recorded even if the server copy
                             # later disappears; a NULL indexed_hash lets rebuild add it
                             # to search.
-                            print(f"  Run 'ownmail rebuild' to add {msg_id} to search")
+                            print(f"  Run 'ownmail rebuild' to add {printable(msg_id)} to search")
                             failed_ids.append(msg_id)
                             error_count += 1
                             if progress:
@@ -755,7 +756,7 @@ class EmailArchive:
 
                 if lost:
                     remaining = [msg_id for msg_id in new_ids[i:] if msg_id not in batch_results]
-                    print(f"\n  Download stopped, {len(remaining)} emails left: {lost}")
+                    print(f"\n  Download stopped, {len(remaining)} emails left: {printable(lost)}")
                     failed_ids.extend(remaining)
                     error_count += len(remaining)
                     if progress:
@@ -790,7 +791,7 @@ class EmailArchive:
                 try:
                     new_state = provider.get_current_sync_state()
                 except ConnectionLost as e:
-                    print(f"\n  The next download will check all mail again: {e}")
+                    print(f"\n  The next download will check all mail again: {printable(e)}")
                     error_count += 1
                     if progress:
                         progress.fail_exception(e, errors=1)
@@ -952,7 +953,7 @@ class EmailArchive:
         try:
             raw_data = filepath.read_bytes()
         except OSError as e:
-            print(f"\n  Error reading {filepath}: {e}")
+            print(f"\n  Error reading {printable(filepath)}: {printable(e)}")
             return "error"
 
         email_msg = BytesHeaderParser().parsebytes(raw_data)
@@ -974,7 +975,7 @@ class EmailArchive:
             provider_id = untracked_id
 
             emails_dir = self.get_emails_dir("local")
-            emails_dir.mkdir(parents=True, exist_ok=True)
+            emails_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
             dest_filepath, _ = self._save_email(raw_data, provider_id, emails_dir, conn)
             if not dest_filepath:
                 return "error"
@@ -995,7 +996,7 @@ class EmailArchive:
 
             return result
         except Exception as e:
-            print(f"\n  Error importing {filepath}: {e}")
+            print(f"\n  Error importing {printable(filepath)}: {printable(e)}")
             return "error"
         finally:
             if should_close:
@@ -1024,7 +1025,7 @@ class EmailArchive:
         try:
             raw_data = read_file(filepath)
         except OSError as e:
-            print(f"\n  Error reading {filepath}: {e.strerror}")
+            print(f"\n  Error reading {printable(filepath)}: {e.strerror}")
             return "error"
 
         from ownmail.live_sync import capture_provenance
@@ -1032,7 +1033,7 @@ class EmailArchive:
         try:
             provenance = capture_provenance(self, filepath, raw_data, sidecar.read_metadata(filepath))
         except (ValueError, TypeError, OSError) as error:
-            print(f"\n  Incomplete capture: {error}")
+            print(f"\n  Incomplete capture: {printable(error)}")
             return "error"
         fallback_date = None
         if provenance:
@@ -1060,7 +1061,7 @@ class EmailArchive:
                 provider_id = untracked_id
             return self._register_and_index(filepath, raw_data, provider_id, account, conn, fallback_date=fallback_date)
         except Exception as e:
-            print(f"\n  Error registering {filepath}: {e}")
+            print(f"\n  Error registering {printable(filepath)}: {printable(e)}")
             return "error"
         finally:
             if should_close:
@@ -1101,7 +1102,7 @@ class EmailArchive:
                 if interrupted:
                     break
 
-                print(f"\r\033[K  [{i}/{len(files)}] {filepath.name[:40]}", end="", flush=True)
+                print(f"\r\033[K  [{i}/{len(files)}] {printable(filepath.name[:40])}", end="", flush=True)
 
                 status = process_fn(filepath, conn)
                 result[f"{status}_count"] += 1
@@ -1157,7 +1158,7 @@ class EmailArchive:
         print(f"Found {len(files)} .eml file(s)")
         if dry_run:
             for f in files:
-                print(f"  would import: {f}")
+                print(f"  would import: {printable(f)}")
             return self._empty_batch_result()
 
         return self._run_batch(
@@ -1214,7 +1215,7 @@ class EmailArchive:
         print(f"Found {len(files)} untracked .eml file(s)")
         if dry_run:
             for f in files:
-                print(f"  would register: {f}")
+                print(f"  would register: {printable(f)}")
             return self._empty_batch_result()
 
         return self._run_batch(
@@ -1272,7 +1273,7 @@ class EmailArchive:
                 year_month = "unknown"
 
             msg_dir = emails_dir / year_month
-            msg_dir.mkdir(parents=True, exist_ok=True)
+            msg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
             # Create filename from date + hash of message ID
             safe_id = hashlib.sha256(msg_id.encode()).hexdigest()[:12]
@@ -1296,7 +1297,7 @@ class EmailArchive:
             return filepath, email_date_iso
 
         except Exception as e:
-            print(f"\n  Error saving {msg_id}: {e}")
+            print(f"\n  Error saving {printable(msg_id)}: {printable(e)}")
             return None, None
 
     def _has_entry(self, filepath: Path, conn: sqlite3.Connection) -> bool:
@@ -1360,7 +1361,7 @@ class EmailArchive:
             return True
 
         except Exception as e:
-            print(f"\n  Error indexing {filepath}: {e}")
+            print(f"\n  Error indexing {printable(filepath)}: {printable(e)}")
             return False
 
     # -------------------------------------------------------------------------

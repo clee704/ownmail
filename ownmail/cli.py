@@ -634,7 +634,7 @@ def cmd_download(
                         **progress_options,
                     )
                 except ConnectionLost as e:
-                    print(f"❌ Error: {e}\n")
+                    print(f"❌ Error: {printable(e)}\n")
                     total_errors += 1
                     if progress:
                         if source.get("active_downloads"):

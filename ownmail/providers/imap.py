@@ -20,6 +20,7 @@ from ownmail import capture, roles
 from ownmail.providers import live_imap
 from ownmail.providers.base import ConnectionLost, EmailProvider
 from ownmail.same_message import SENDER_HEADERS, sender_headers
+from ownmail.terminal import printable
 
 # Default IMAP settings
 DEFAULT_PORT = 993  # IMAPS
@@ -661,7 +662,7 @@ class ImapProvider(EmailProvider):
         self._excluded_ids = self._enumerate_excluded(all_mail)
 
         # Phase 1: Get all UIDs from All Mail (just SEARCH, no header fetch)
-        print(f"  Scanning: {all_mail}...\033[K", end="\r", flush=True)
+        print(f"  Scanning: {printable(all_mail)}...\033[K", end="\r", flush=True)
         all_mail_uids = self._get_folder_uids(all_mail)
 
         if since or until:
@@ -678,7 +679,7 @@ class ImapProvider(EmailProvider):
         total_label_msgs = 0
 
         for folder in other_folders:
-            print(f"  Scanning labels: {folder}...\033[K", end="\r", flush=True)
+            print(f"  Scanning labels: {printable(folder)}...\033[K", end="\r", flush=True)
             uids = self._get_folder_uids(folder)
             if not uids:
                 continue
@@ -723,7 +724,7 @@ class ImapProvider(EmailProvider):
         self._excluded_ids = frozenset()
 
         for folder in self._label_folders:
-            print(f"  Scanning: {folder}...\033[K", end="\r", flush=True)
+            print(f"  Scanning: {printable(folder)}...\033[K", end="\r", flush=True)
 
             uids = self._get_folder_uids(folder)
             if not uids:
@@ -874,7 +875,7 @@ class ImapProvider(EmailProvider):
         message_id_to_folders: dict[str, list[str]] = {}
 
         for folder in self._label_folders:
-            print(f"  Checking: {folder}...\033[K", end="\r", flush=True)
+            print(f"  Checking: {printable(folder)}...\033[K", end="\r", flush=True)
 
             status, select_data = self._conn.select(f'"{folder}"', readonly=True)
             if status != "OK":
@@ -888,7 +889,7 @@ class ImapProvider(EmailProvider):
 
             if old_validity and uidvalidity != old_validity:
                 # UIDVALIDITY changed — folder was rebuilt, full rescan needed
-                print(f"  UIDVALIDITY changed for {folder}, rescanning...")
+                print(f"  UIDVALIDITY changed for {printable(folder)}, rescanning...")
                 old_max_uid = 0
                 all_mail_rebuilt = all_mail_rebuilt or folder == all_mail
 
