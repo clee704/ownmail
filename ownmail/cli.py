@@ -114,7 +114,7 @@ def cmd_setup_web() -> bool:
     try:
         sanitizer.start(install=True)
         if not sanitizer.available:
-            print("❌ The HTML sanitizer is not ready, so ownmail serve will refuse to start.")
+            print("❌ The HTML sanitizer is not ready, so ownmail serve may refuse to start.")
             for line in sanitizer.error.splitlines():
                 print(f"   {line}")
             return False

@@ -917,6 +917,7 @@ class TestSetupWeb:
         path = temp_dir / "sanitizer"
         self._install(path, "3.3.1")
         (path / "package.json").write_text(json.dumps({"dependencies": {"dompurify": "^3.4.16"}}))
+        (path / "package-lock.json").write_text("{}")
         monkeypatch.setattr("ownmail.sanitizer._SANITIZER_DIR", str(path))
         monkeypatch.chdir(temp_dir)
         return path
@@ -942,15 +943,14 @@ class TestSetupWeb:
         return worker
 
     def test_web_only_installs_under_the_install_lock_and_checks_the_worker(self, sanitizer_dir, capsys):
-        """setup --web runs npm (mocked) under the install lock and marker, then starts and stops the worker."""
+        """setup --web runs npm (mocked) under the install lock, then starts and stops the worker."""
         from ownmail.download_lock import LockHeld, ProcessLock
 
         def npm(args, **kwargs):
             with pytest.raises(LockHeld):
                 with ProcessLock(sanitizer_dir / ".install.lock"):
                     pass
-            assert (sanitizer_dir / "node_modules" / ".ownmail-install-incomplete").read_text() == "--omit=dev"
-            self._install(sanitizer_dir, "3.4.16")
+            self._install(sanitizer_dir / ".install", "3.4.16")
             return subprocess.CompletedProcess(args, 0, "", "")
 
         worker = self._worker()
@@ -964,9 +964,9 @@ class TestSetupWeb:
         ):
             self._main("--web")
         run.assert_called_once()
-        assert run.call_args.args[0][:3] == ["/usr/bin/npm", "install", "--omit=dev"]
-        assert run.call_args.kwargs["cwd"] == str(sanitizer_dir)
-        assert not (sanitizer_dir / "node_modules" / ".ownmail-install-incomplete").exists()
+        assert run.call_args.args[0][:4] == ["/usr/bin/npm", "ci", "--ignore-scripts", "--omit=dev"]
+        assert run.call_args.kwargs["cwd"] == str(sanitizer_dir / ".install")
+        assert not (sanitizer_dir / ".install").exists()
         popen.assert_called_once()
         worker.terminate.assert_called_once()
         keychain.assert_not_called()
@@ -991,8 +991,8 @@ class TestSetupWeb:
         run.assert_called_once()
         popen.assert_not_called()
         out = capsys.readouterr().out
-        assert "❌ The HTML sanitizer is not ready, so ownmail serve will refuse to start." in out
-        assert "could not be installed: npm install failed with ENOTFOUND." in out
+        assert "❌ The HTML sanitizer is not ready, so ownmail serve may refuse to start." in out
+        assert "could not be installed: npm ci failed with ENOTFOUND." in out
         assert "Check the internet connection, then run ownmail setup --web again, or install them with:" in out
 
     def test_web_only_setup_handles_interruption(self, capsys):

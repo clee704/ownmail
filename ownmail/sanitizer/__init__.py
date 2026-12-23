@@ -54,12 +54,12 @@ _NPM_NETWORK_CODES = {
     "ENOTFOUND",
     "ETIMEDOUT",
 }
-# Written to node_modules, holding the npm scope, while npm runs. An install
-# stopped partway can leave half-written packages that npm cannot repair, so a
-# start that finds the marker installs again from an empty node_modules.
-_INSTALL_MARKER = ".ownmail-install-incomplete"
-# npm writes this at the end of every install that completes.
-_NPM_HIDDEN_LOCKFILE = ".package-lock.json"
+# npm runs here, and node_modules is replaced only once it succeeds: npm ci deletes
+# the packages it finds before it downloads the new ones.
+_STAGING = ".install"
+# The versions and hashes that ownmail ships, and npm's record of what it installed.
+_LOCKFILE = "package-lock.json"
+_INSTALLED_LOCKFILE = ".package-lock.json"
 # The only range form _satisfies understands; a test keeps package.json to it.
 _CARET_RANGE = re.compile(r"\^([1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
 # npm ignores build metadata; a prerelease version does not match.
@@ -99,51 +99,39 @@ def _satisfies(version: object, spec: object) -> bool:
     return installed >= floor and installed[0] == floor[0]
 
 
-def _installed_version(name: str) -> object:
+def _installed_version(name: str, root: str | None = None) -> object:
     """The version in an installed package's package.json, or None if it cannot be read."""
     try:
-        with open(os.path.join(_SANITIZER_DIR, "node_modules", name, "package.json"), encoding="utf-8") as f:
+        path = os.path.join(root or _SANITIZER_DIR, "node_modules", name, "package.json")
+        with open(path, encoding="utf-8") as f:
             return json.load(f)["version"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
 
-def _unmet(dependencies: dict) -> list[str]:
+def _unmet(dependencies: dict, root: str | None = None) -> list[str]:
     """Name each dependency whose installed version is outside its package.json range."""
-    return [name for name, spec in dependencies.items() if not _satisfies(_installed_version(name), spec)]
+    return [name for name, spec in dependencies.items() if not _satisfies(_installed_version(name, root), spec)]
 
 
-def _recorded_scope(marker: str) -> str | None:
-    """The npm scope an unfinished install recorded in its marker, or None."""
+def _locked_packages(path: str) -> dict[str, dict]:
+    """The packages an npm lock file lists, by their path below the package directory."""
+    with open(path, encoding="utf-8") as f:
+        return {name: package for name, package in json.load(f)["packages"].items() if name}
+
+
+def _matches_lockfile() -> bool:
+    """Whether npm installed the versions that package-lock.json pins, and nothing else."""
     try:
-        with open(marker, encoding="utf-8") as f:
-            scope = f.read()
-    except OSError:
-        return None
-    return scope if scope in ("--include=dev", "--omit=dev") else None
-
-
-def _unfinished(node_modules: str) -> bool:
-    """Whether an install left its marker and npm has not completed one since, such as by hand."""
-    try:
-        started = os.stat(os.path.join(node_modules, _INSTALL_MARKER)).st_mtime_ns
-    except OSError:
+        pinned = _locked_packages(os.path.join(_SANITIZER_DIR, _LOCKFILE))
+        installed = _locked_packages(os.path.join(_SANITIZER_DIR, "node_modules", _INSTALLED_LOCKFILE))
+        required = {name for name, package in pinned.items() if not package.get("dev") and not package.get("optional")}
+        return required <= installed.keys() and all(
+            name in pinned and package.get("integrity") == pinned[name].get("integrity")
+            for name, package in installed.items()
+        )
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return False
-    try:
-        return os.stat(os.path.join(node_modules, _NPM_HIDDEN_LOCKFILE)).st_mtime_ns <= started
-    except OSError:
-        return True
-
-
-def _clear(node_modules: str) -> None:
-    """Delete everything in node_modules but the install marker, so an interrupted delete still leaves it."""
-    for entry in os.scandir(node_modules):
-        if entry.name == _INSTALL_MARKER:
-            continue
-        if entry.is_dir(follow_symlinks=False):
-            shutil.rmtree(entry.path)
-        else:
-            os.remove(entry.path)
 
 
 def _readline(process: subprocess.Popen, timeout: float) -> str:
@@ -204,9 +192,9 @@ class HtmlSanitizer:
     def _ensure_deps(self, install: bool = False) -> bool:
         """Check that the installed npm dependencies meet package.json.
 
-        With install True, npm runs when a dependency is missing or outside
-        its range, or an earlier install did not finish. Otherwise that is
-        reported, naming the setup step that installs them.
+        With install True, npm runs unless the versions that package-lock.json
+        pins are installed. Otherwise a dependency that is missing or outside
+        its range is reported, naming the setup step that installs them.
 
         Returns True if deps are ready. On failure, sets error.
         """
@@ -222,18 +210,15 @@ class HtmlSanitizer:
             self._error = f"The sanitizer's package.json could not be read ({e}).\nReinstall ownmail."
             return False
         unmet = _unmet(dependencies)
-        unfinished = _unfinished(os.path.join(_SANITIZER_DIR, "node_modules"))
-        if not unmet and not unfinished:
+        if not unmet and (not install or _matches_lockfile()):
             return True
 
         names = ", ".join(unmet or dependencies)
         if not install:
-            problem = (
-                "An earlier install of the sanitizer dependencies did not finish."
-                if unfinished
-                else f"The sanitizer dependencies ({names}) are missing or outside the package.json ranges."
+            self._error = (
+                f"The sanitizer dependencies ({names}) are missing or outside the package.json ranges.\n"
+                f"Run {SETUP_COMMAND} to install them, then restart ownmail serve."
             )
-            self._error = f"{problem}\nRun {SETUP_COMMAND} to install them, then restart ownmail serve."
             return False
 
         npm = shutil.which("npm")
@@ -260,99 +245,88 @@ class HtmlSanitizer:
         return False
 
     def _install(self, npm: str, manifest: dict) -> bool:
-        """Run npm install while holding the install lock. Returns True if deps are ready."""
+        """Install the pinned dependencies while holding the install lock. Returns True if deps are ready."""
         dependencies = manifest.get("dependencies", {})
         node_modules = os.path.join(_SANITIZER_DIR, "node_modules")
-        marker = os.path.join(node_modules, _INSTALL_MARKER)
         # Checked again under the lock, in case another process just finished.
-        unfinished = _unfinished(node_modules)
         unmet = _unmet(dependencies)
-        if not unmet and not unfinished:
+        if not unmet and _matches_lockfile():
             return True
 
         names = ", ".join(unmet or dependencies)
         # --omit=dev would remove the test dependencies of a development tree.
         dev = any(os.path.isdir(os.path.join(node_modules, name)) for name in manifest.get("devDependencies", {}))
-        scope = _recorded_scope(marker) or ("--include=dev" if dev else "--omit=dev")
-        if unfinished:
-            print("📦 Reinstalling HTML sanitizer dependencies after an unfinished install...", flush=True)
-            try:
-                _clear(node_modules)
-            except OSError as e:
-                self._error = (
-                    f"The sanitizer dependencies ({names}) could not be installed: "
-                    f"an unfinished install could not be removed ({e}).\n"
-                    f"Delete {node_modules}, then run {SETUP_COMMAND} again."
-                )
-                return False
-        elif os.path.isdir(node_modules):
+        scope = "--include=dev" if dev else "--omit=dev"
+        if os.path.isdir(node_modules):
             print(f"📦 Updating HTML sanitizer dependencies ({names}) from npm...", flush=True)
         else:
             print("📦 Installing HTML sanitizer dependencies from npm (one-time setup)...", flush=True)
 
+        staging = os.path.join(_SANITIZER_DIR, _STAGING)
+        if os.path.lexists(staging):
+            shutil.rmtree(staging)  # Left by an install that was stopped
+        os.mkdir(staging)
         try:
-            os.makedirs(node_modules, exist_ok=True)
-            with open(marker, "w", encoding="utf-8") as f:
-                f.write(scope)
-        except OSError as e:
-            hint = f"Check that {_SANITIZER_DIR} is writable"
-            return self._install_failed(names, f"the install could not start ({e})", hint, scope)
+            for name in ("package.json", _LOCKFILE):
+                shutil.copyfile(os.path.join(_SANITIZER_DIR, name), os.path.join(staging, name))
+            return self._install_in(staging, npm, dependencies, names, scope)
+        finally:
+            shutil.rmtree(staging, ignore_errors=True)
+
+    def _install_in(self, staging: str, npm: str, dependencies: dict, names: str, scope: str) -> bool:
+        """Run npm ci in staging, then put its node_modules in place. Returns True if deps are ready."""
         try:
             result = subprocess.run(
-                [npm, "install", scope, "--no-fund", "--no-audit", "--no-update-notifier", *_NPM_NETWORK_ARGS],
-                cwd=_SANITIZER_DIR,
+                # No dependency needs its install script, so none gets to run code here.
+                [npm, "ci", "--ignore-scripts", scope, "--no-fund", "--no-audit", "--no-update-notifier"]
+                + _NPM_NETWORK_ARGS,
+                cwd=staging,
                 env=helper_environment(),
                 capture_output=True,
                 text=True,
                 timeout=_NPM_TIMEOUT,
             )
         except subprocess.TimeoutExpired:
-            reason = f"npm install did not finish within {_NPM_TIMEOUT} seconds"
-            return self._abandon(names, reason, "Check the internet connection", scope)
+            reason = f"npm ci did not finish within {_NPM_TIMEOUT} seconds"
+            return self._install_failed(names, reason, "Check the internet connection", scope)
         except Exception as e:
-            os.remove(marker)
             return self._install_failed(names, f"npm could not run ({e})", "Check the npm installation", scope)
 
-        code = _NPM_ERROR_CODE.search(result.stderr)
         if result.returncode != 0:
-            logger.warning(
-                "npm install failed (exit %d): %s", result.returncode, printable(result.stderr.strip(), multiline=True)
-            )
-        if result.returncode < 0 or (result.returncode > 0 and not code):
-            # A signal, or a crash without an error code, can stop npm before it rolls back.
-            if result.returncode < 0:
-                reason = f"npm install was stopped by signal {-result.returncode}"
+            stderr = printable(result.stderr.strip(), multiline=True)
+            logger.warning("npm ci failed (exit %d): %s", result.returncode, stderr)
+            hint = "Check the internet connection and the npm output above"
+            if code := _NPM_ERROR_CODE.search(result.stderr):
+                network = code[1] in _NPM_NETWORK_CODES or code[1].endswith("TIMEOUT")
+                hint = "Check the internet connection" if network else "Fix the npm error shown above"
+                reason = f"npm ci failed with {code[1]}"
+            elif result.returncode < 0:
+                reason = f"npm ci was stopped by signal {-result.returncode}"
             else:
-                reason = f"npm install exited with code {result.returncode}"
-            return self._abandon(names, reason, "Check the internet connection and the npm output above", scope)
-        os.remove(marker)
-        if result.returncode != 0:
-            code = code[1]
-            network = code in _NPM_NETWORK_CODES or code.endswith("TIMEOUT")
-            hint = "Check the internet connection" if network else "Fix the npm error shown above"
-            return self._install_failed(names, f"npm install failed with {code}", hint, scope)
-        unmet = _unmet(dependencies)
+                reason = f"npm ci exited with code {result.returncode}"
+            return self._install_failed(names, reason, hint, scope)
+        unmet = _unmet(dependencies, staging)
         if unmet:
-            reason = f"npm install finished but left {', '.join(unmet)} outside the package.json ranges"
+            reason = f"npm ci finished but left {', '.join(unmet)} outside the package.json ranges"
             return self._install_failed(names, reason, "Check the npm configuration", scope)
+
+        node_modules = os.path.join(_SANITIZER_DIR, "node_modules")
+        previous = os.path.join(staging, "previous")
+        replaces = os.path.lexists(node_modules)
+        if replaces:
+            os.rename(node_modules, previous)
+        try:
+            os.rename(os.path.join(staging, "node_modules"), node_modules)
+        except OSError:
+            if replaces:
+                os.rename(previous, node_modules)
+            raise
         print("✓ HTML sanitizer dependencies installed")
         return True
 
-    def _abandon(self, names: str, reason: str, hint: str, scope: str) -> bool:
-        """Remove an install npm may have left half-written, then record why it failed. Returns False.
-
-        The marker stays, so the next start installs with the same scope
-        unless npm completes an install first.
-        """
-        try:
-            _clear(os.path.join(_SANITIZER_DIR, "node_modules"))
-        except OSError:
-            pass  # The next start clears what is left.
-        return self._install_failed(names, reason, hint, scope)
-
     def _install_failed(self, names: str, reason: str, hint: str, scope: str) -> bool:
         """Record why an install failed, with the command that installs by hand. Returns False."""
-        command = ["npm", "--prefix", _SANITIZER_DIR, "install", scope]
+        command = ["npm", "--prefix", _SANITIZER_DIR, "ci", "--ignore-scripts", scope]
         command = subprocess.list2cmdline(command) if os.name == "nt" else shlex.join(command)
         self._error = (
             f"The sanitizer dependencies ({names}) could not be installed: {reason}.\n"

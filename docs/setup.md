@@ -167,7 +167,9 @@ Install a supported [Node.js LTS release](https://nodejs.org/en/download) with n
 before running setup: 22.22.2 or later in the 22 line, 24.15 or later in the 24
 line, or 26 or later. With any other release, setup and `ownmail serve` stop and
 name the versions that work. Setup installs the HTML sanitizer's dependencies through
-npm, which needs internet access. To install or refresh only those dependencies,
+npm, which needs internet access. It installs the exact versions that ownmail
+ships in a lock file, checks their hashes, and does not run their install scripts.
+If an update fails, the packages you had stay in place. To install or refresh only those dependencies,
 for example after upgrading ownmail or if Node.js was missing during setup, run:
 
 ```bash

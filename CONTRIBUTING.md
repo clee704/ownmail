@@ -76,7 +76,7 @@ Message contrast tests use a real browser. Install their development dependency
 and browser once:
 
 ```bash
-npm --prefix ownmail/sanitizer install --include=dev
+npm --prefix ownmail/sanitizer ci --ignore-scripts --include=dev
 npm --prefix ownmail/sanitizer exec -- playwright install chromium
 OWNMAIL_REQUIRE_BROWSER_TESTS=1 pytest tests/test_email_contrast.py
 ```
@@ -87,9 +87,11 @@ after installing it with `playwright install webkit`.
 
 Tests and `ownmail serve` never run npm. Until the sanitizer dependencies are
 installed, the sanitizer integration tests skip and `ownmail serve` refuses to
-start. When `package.json` raises a version under `dependencies`, run
-`ownmail setup --web` again; it keeps Playwright if it is installed. A new
-Playwright version still needs the `npm install` command above.
+start. When `package-lock.json` changes, run `ownmail setup --web` again; it
+installs Playwright too if it was installed. To change a version, edit
+`package.json`, run
+`npm --prefix ownmail/sanitizer install --package-lock-only --ignore-scripts`,
+and commit both files.
 
 ### Code Coverage
 

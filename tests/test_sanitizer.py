@@ -1741,7 +1741,7 @@ class TestSanitizerDeps(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.dir = tmp.name
         self.node_modules = os.path.join(self.dir, "node_modules")
-        self.marker = os.path.join(self.node_modules, sanitizer_module._INSTALL_MARKER)
+        self.staging = os.path.join(self.dir, ".install")
         for target, value in (
             ("ownmail.sanitizer._SANITIZER_DIR", self.dir),
             # A test that forgets to fake npm fails instead of installing anything.
@@ -1752,6 +1752,15 @@ class TestSanitizerDeps(unittest.TestCase):
             self.addCleanup(patcher.stop)
         self.run = sanitizer_module.subprocess.run
         self._write("package.json", self.MANIFEST)
+        self._write("package-lock.json", self._lockfile(self.CURRENT))
+
+    @staticmethod
+    def _lockfile(versions):
+        packages = {
+            f"node_modules/{name}": {"version": version, "integrity": f"sha512-{name}-{version}"}
+            for name, version in versions.items()
+        }
+        return {"packages": packages}
 
     def _write(self, path, data):
         path = os.path.join(self.dir, path)
@@ -1759,21 +1768,25 @@ class TestSanitizerDeps(unittest.TestCase):
         with open(path, "w", encoding="utf-8") as f:
             f.write(data if isinstance(data, str) else json.dumps(data))
 
-    def _install(self, **versions):
+    def _install(self, root="", **versions):
+        """Put these packages in node_modules, with npm's record of them."""
         for name, version in versions.items():
-            self._write(os.path.join("node_modules", name, "package.json"), {"name": name, "version": version})
+            self._write(os.path.join(root, "node_modules", name, "package.json"), {"name": name, "version": version})
+        self._write(os.path.join(root, "node_modules", ".package-lock.json"), self._lockfile(versions))
 
     def _reset(self, **versions):
         shutil.rmtree(self.node_modules, ignore_errors=True)
-        self._install(**versions)
+        if versions:
+            self._install(**versions)
 
-    def _npm(self, returncode=0, stderr="", installs=None, scope="--omit=dev"):
-        """Make npm install `installs` and exit with `returncode`, checking the marker it runs under."""
+    def _npm(self, returncode=0, stderr="", installs=None):
+        """Make npm install `installs` in the staging directory and exit with `returncode`."""
 
         def run(args, **kwargs):
-            with open(self.marker, encoding="utf-8") as f:
-                self.assertEqual(f.read(), scope, "npm must run under a marker that records its scope")
-            self._install(**(installs or {}))
+            for name in ("package.json", "package-lock.json"):
+                with open(os.path.join(self.dir, name)) as shipped, open(os.path.join(self.staging, name)) as staged:
+                    self.assertEqual(staged.read(), shipped.read())
+            self._install(self.staging, **(installs or {}))
             return subprocess.CompletedProcess(args, returncode, "", stderr)
 
         self.run.side_effect = run
@@ -1785,8 +1798,8 @@ class TestSanitizerDeps(unittest.TestCase):
             return san._ensure_deps(install), out.getvalue()
 
     def test_satisfied_install_needs_no_npm(self):
-        """Installed versions within every range start without npm, even when npm is missing."""
-        self._install(dompurify="3.9.0", jsdom="26.0.0", postcss="8.5.28+build.1")
+        """The pinned versions are up to date without npm, even when npm is missing."""
+        self._install(**self.CURRENT)
         san = HtmlSanitizer()
         with patch("shutil.which", return_value=None) as which, patch("sys.stdout", new=io.StringIO()) as out:
             self.assertTrue(san._ensure_deps(install=True))
@@ -1795,6 +1808,34 @@ class TestSanitizerDeps(unittest.TestCase):
         self.run.assert_not_called()
         self.assertIsNone(san.error)
 
+    def test_setup_replaces_versions_that_are_not_pinned(self):
+        """setup installs the locked packages over others within the ranges, which serve accepts."""
+        other_hash = self._lockfile(self.CURRENT)
+        other_hash["packages"]["node_modules/jsdom"]["integrity"] = "sha512-other"
+        partial = {name: version for name, version in self.CURRENT.items() if name != "postcss"}
+        cases = [
+            ("newer version", dict(self.CURRENT, dompurify="3.9.0"), None),
+            ("extra package", dict(self.CURRENT, unlisted="1.0.0"), None),
+            ("other content", self.CURRENT, other_hash),
+            ("missing from the record", self.CURRENT, self._lockfile(partial)),
+            ("unreadable record", self.CURRENT, "{"),
+            ("unexpected record", self.CURRENT, "[]"),
+        ]
+        for label, installed, record in cases:
+            with self.subTest(label):
+                self._reset(**installed)
+                if record:
+                    self._write(os.path.join("node_modules", ".package-lock.json"), record)
+                self.run.reset_mock()
+                self.assertEqual(self._ensure(install=False), (True, ""))
+                self.run.assert_not_called()
+                self._npm(installs=self.CURRENT)
+                self.assertTrue(self._ensure()[0])
+                self.run.assert_called_once()
+                self.assertEqual(sorted(os.listdir(self.node_modules)), [".package-lock.json", *sorted(self.CURRENT)])
+                self.assertEqual(self._ensure(), (True, ""))
+                self.run.assert_called_once()
+
     def test_changed_manifest_refreshes_existing_directory(self):
         """A raised manifest floor refreshes an existing installation rather than trusting its directory."""
         self._install(**self.CURRENT)
@@ -1802,6 +1843,7 @@ class TestSanitizerDeps(unittest.TestCase):
         self.run.assert_not_called()
         manifest = dict(self.MANIFEST, dependencies=dict(self.MANIFEST["dependencies"], dompurify="^3.4.17"))
         self._write("package.json", manifest)
+        self._write("package-lock.json", self._lockfile(dict(self.CURRENT, dompurify="3.4.17")))
         self._npm(installs=dict(self.CURRENT, dompurify="3.4.17"))
 
         self.assertTrue(self._ensure()[0])
@@ -1819,13 +1861,14 @@ class TestSanitizerDeps(unittest.TestCase):
         for label, installed, scope, progress in cases:
             with self.subTest(label):
                 self._reset(**installed)
-                self._npm(installs=self.CURRENT, scope=scope)
+                self._npm(installs=self.CURRENT)
                 ready, out = self._ensure()
                 self.assertTrue(ready)
                 self.run.assert_called_once_with(
-                    ["/usr/bin/npm", "install", scope, "--no-fund", "--no-audit", "--no-update-notifier"]
+                    ["/usr/bin/npm", "ci", "--ignore-scripts", scope]
+                    + ["--no-fund", "--no-audit", "--no-update-notifier"]
                     + self.NETWORK_ARGS,
-                    cwd=self.dir,
+                    cwd=self.staging,
                     env=ANY,
                     capture_output=True,
                     text=True,
@@ -1834,52 +1877,36 @@ class TestSanitizerDeps(unittest.TestCase):
                 self.run.reset_mock()
                 self.assertIn(progress, out)
                 self.assertIn("✓ HTML sanitizer dependencies installed", out)
-                self.assertFalse(os.path.exists(self.marker))
+                self.assertFalse(os.path.exists(self.staging))
 
-    def test_unfinished_install_is_redone(self):
-        """A marker left by an interrupted install clears node_modules, keeping the marker, and installs again."""
-        # The scope comes from the marker when it recorded one, else from the tree.
-        for label, recorded, installed in (
-            ("recorded scope", "--include=dev", self.CURRENT),
-            ("unreadable scope", "", dict(self.CURRENT, playwright="1.58.0")),
-        ):
-            with self.subTest(label):
-                self._reset(**installed)
-                retired = os.path.join(self.node_modules, ".dompurify-6OOHNhdF")
-                os.makedirs(retired)
-                self._write(os.path.join("node_modules", ".package-lock.json"), "{}")
-                self._write(os.path.join("node_modules", sanitizer_module._INSTALL_MARKER), recorded)
-                self._npm(installs=self.CURRENT, scope="--include=dev")
-                ready, out = self._ensure()
-                self.assertTrue(ready)
-                self.assertEqual(sorted(os.listdir(self.node_modules)), sorted(self.CURRENT))
-                self.assertIn("--include=dev", self.run.call_args[0][0])
-                self.assertIn("Reinstalling HTML sanitizer dependencies after an unfinished install", out)
-                self.assertFalse(os.path.exists(self.marker))
+    def test_leftovers_of_a_stopped_install_are_removed(self):
+        """What a stopped install left in the staging directory does not reach node_modules."""
+        self._write(os.path.join(".install", "node_modules", "leftover", "package.json"), "{")
+        self._npm(installs=self.CURRENT)
+        self.assertTrue(self._ensure()[0])
+        self.assertEqual(sorted(os.listdir(self.node_modules)), [".package-lock.json", *sorted(self.CURRENT)])
 
-    def test_marker_counts_until_npm_completes_an_install(self):
-        """An install npm completes after the marker, such as the manual command, resolves it."""
-        self._install(**self.CURRENT)
-        open(self.marker, "w").close()
-        lockfile = os.path.join(self.node_modules, ".package-lock.json")
-        open(lockfile, "w").close()
-        started = os.stat(self.marker).st_mtime_ns
-        for label, offset, unfinished in (("completed later", 1, False), ("same time", 0, True), ("earlier", -1, True)):
-            with self.subTest(label):
-                os.utime(lockfile, ns=(started + offset * 10**9, started + offset * 10**9))
-                self.assertIs(sanitizer_module._unfinished(self.node_modules), unfinished)
-        os.remove(lockfile)
-        self.assertTrue(sanitizer_module._unfinished(self.node_modules))
-        os.utime(self.marker, ns=(started - 10**9, started - 10**9))
-        open(lockfile, "w").close()
-        self.assertEqual(self._ensure(npm=None), (True, ""))
-        self.run.assert_not_called()
+    def test_packages_that_cannot_be_replaced_are_kept(self):
+        """If the new packages cannot be put in place, the old ones go back."""
+        self._install(**self.STALE)
+        self._npm(installs=self.CURRENT)
+        rename = os.rename
+
+        def fail(source, target):
+            if source == os.path.join(self.staging, "node_modules"):
+                raise OSError("busy")
+            rename(source, target)
+
+        san = HtmlSanitizer()
+        with patch("ownmail.sanitizer.os.rename", side_effect=fail):
+            self.assertFalse(self._ensure(san)[0])
+        self.assertIn("could not be installed (busy)", san.error)
+        self.assertEqual(sanitizer_module._installed_version("dompurify"), "3.3.1")
 
     def test_install_failures_are_reported(self):
         """Each failed install leaves the sanitizer stopped with a reason, a remedy and a manual command.
 
-        A tree npm rolled back is kept. One it may have left half-written is
-        cleared down to the marker, so the next start installs with the same scope.
+        The packages that were installed before stay as they were.
         """
         internet = "Check the internet connection"
         crashed = "Check the internet connection and the npm output above"
@@ -1890,35 +1917,32 @@ class TestSanitizerDeps(unittest.TestCase):
         network += ["ENETDOWN", "ENETUNREACH", "ETIMEDOUT", "ECONNABORTED", "EIDLETIMEOUT"]
         cases = [
             *[
-                (code, (1, f"{warning}npm error code {code}"), f"npm install failed with {code}", internet, "kept")
+                (code, (1, f"{warning}npm error code {code}"), f"npm ci failed with {code}", internet)
                 for code in network
             ],
-            ("permissions", (1, "npm ERR! code EACCES"), "npm install failed with EACCES", npm_error, "kept"),
+            ("permissions", (1, "npm ERR! code EACCES"), "npm ci failed with EACCES", npm_error),
             (
                 "crash",
                 (1, "npm error Exit handler never called!"),
-                "npm install exited with code 1",
+                "npm ci exited with code 1",
                 crashed,
-                "removed",
             ),
-            ("signal", (-9, ""), "npm install was stopped by signal 9", crashed, "removed"),
+            ("signal", (-9, ""), "npm ci was stopped by signal 9", crashed),
             (
                 "still unmet",
-                (0, ""),
-                "npm install finished but left dompurify outside the package.json ranges",
+                (0, "", self.STALE),
+                "npm ci finished but left dompurify outside the package.json ranges",
                 "Check the npm configuration",
-                "kept",
             ),
-            ("timeout", timeout, "npm install did not finish within 300 seconds", internet, "removed"),
+            ("timeout", timeout, "npm ci did not finish within 300 seconds", internet),
             (
                 "npm cannot run",
                 OSError("Exec format error"),
                 "npm could not run (Exec format error)",
                 "Check the npm installation",
-                "kept",
             ),
         ]
-        for label, outcome, reason, hint, tree in cases:
+        for label, outcome, reason, hint in cases:
             with self.subTest(label):
                 self._reset(**self.STALE)
                 if isinstance(outcome, Exception):
@@ -1940,14 +1964,11 @@ class TestSanitizerDeps(unittest.TestCase):
                 cause, remedy, command = san.error.splitlines()
                 self.assertEqual(cause, f"The sanitizer dependencies (dompurify) could not be installed: {reason}.")
                 self.assertEqual(remedy, f"{hint}, then run ownmail setup --web again, or install them with:")
-                self.assertEqual(shlex.split(command), ["npm", "--prefix", self.dir, "install", "--omit=dev"])
-                if tree == "kept":
-                    self.assertFalse(os.path.exists(self.marker))
-                    self.assertEqual(sanitizer_module._installed_version("dompurify"), "3.3.1")
-                else:
-                    self.assertEqual(os.listdir(self.node_modules), [sanitizer_module._INSTALL_MARKER])
-                    with open(self.marker, encoding="utf-8") as f:
-                        self.assertEqual(f.read(), "--omit=dev")
+                self.assertEqual(
+                    shlex.split(command), ["npm", "--prefix", self.dir, "ci", "--ignore-scripts", "--omit=dev"]
+                )
+                self.assertEqual(sanitizer_module._installed_version("dompurify"), "3.3.1")
+                self.assertFalse(os.path.exists(self.staging))
                 # npm's own output is logged whenever it fails.
                 if isinstance(outcome, tuple) and outcome[0]:
                     self.assertIn(outcome[1], warning_log.call_args.args)
@@ -1957,32 +1978,22 @@ class TestSanitizerDeps(unittest.TestCase):
     def test_development_tree_failure_suggests_its_scope(self):
         """The manual command keeps a development tree's test dependencies."""
         self._reset(**dict(self.STALE, playwright="1.58.0"))
-        self._npm(1, "npm error code ENOTFOUND", scope="--include=dev")
+        self._npm(1, "npm error code ENOTFOUND")
         san = HtmlSanitizer()
         with patch.object(sanitizer_module.logger, "warning"):
             self.assertFalse(self._ensure(san)[0])
         self.assertEqual(
-            shlex.split(san.error.splitlines()[-1]), ["npm", "--prefix", self.dir, "install", "--include=dev"]
+            shlex.split(san.error.splitlines()[-1]),
+            ["npm", "--prefix", self.dir, "ci", "--ignore-scripts", "--include=dev"],
         )
 
-    def test_unremovable_half_written_install_keeps_marker(self):
-        """If a half-written install cannot be cleared, its marker stays so the next start clears it."""
-        self._reset(**self.STALE)
-        self.run.side_effect = subprocess.TimeoutExpired("npm", 300)
-        san = HtmlSanitizer()
-        with patch("ownmail.sanitizer._clear", side_effect=OSError("busy")):
-            self.assertFalse(self._ensure(san)[0])
-        self.assertTrue(os.path.exists(self.marker))
-        self.assertIn("did not finish within 300 seconds", san.error)
-
     def test_install_that_cannot_start_is_reported(self):
-        """An unwritable node_modules is reported without running npm."""
-        self._write("node_modules", "not a directory")
+        """A missing lock file is reported without running npm."""
+        os.remove(os.path.join(self.dir, "package-lock.json"))
         san = HtmlSanitizer()
         self.assertFalse(self._ensure(san)[0])
-        cause, remedy, _ = san.error.splitlines()
-        self.assertIn("could not be installed: the install could not start (", cause)
-        self.assertTrue(remedy.startswith(f"Check that {self.dir} is writable, then run ownmail setup --web again"))
+        self.assertIn("package-lock.json", san.error)
+        self.assertFalse(os.path.exists(self.staging))
         self.run.assert_not_called()
 
     def test_missing_npm_is_reported(self):
@@ -2045,18 +2056,15 @@ class TestSanitizerDeps(unittest.TestCase):
         self.run.assert_not_called()
 
     def test_start_without_install_names_setup(self):
-        """By default, start() reports unmet or unfinished dependencies with the setup step and never runs npm."""
+        """By default, start() reports unmet dependencies with the setup step and never runs npm."""
         remedy = "\nRun ownmail setup --web to install them, then restart ownmail serve."
         cases = (
             ("missing", {}, "The sanitizer dependencies (dompurify, jsdom, postcss) are missing"),
             ("stale", self.STALE, "The sanitizer dependencies (dompurify) are missing"),
-            ("unfinished", self.CURRENT, "An earlier install of the sanitizer dependencies did not finish."),
         )
         for label, installed, problem in cases:
             with self.subTest(label):
                 self._reset(**installed)
-                if label == "unfinished":
-                    open(self.marker, "w").close()
                 san = HtmlSanitizer()
                 with (
                     patch.object(san, "is_node_available", return_value=True),
@@ -2071,22 +2079,6 @@ class TestSanitizerDeps(unittest.TestCase):
                 self.assertEqual(out.getvalue(), "")
                 worker.assert_not_called()
                 self.run.assert_not_called()
-
-    def test_unremovable_unfinished_install_is_reported(self):
-        """If an unfinished install cannot be removed, the error says which directory to delete."""
-        self._install(**self.CURRENT)
-        open(self.marker, "w").close()
-        san = HtmlSanitizer()
-        with patch("shutil.rmtree", side_effect=OSError("busy")):
-            self.assertFalse(self._ensure(san)[0])
-        self.assertEqual(
-            san.error,
-            "The sanitizer dependencies (dompurify, jsdom, postcss) could not be installed: "
-            "an unfinished install could not be removed (busy).\n"
-            f"Delete {self.node_modules}, then run ownmail setup --web again.",
-        )
-        self.assertTrue(os.path.exists(self.marker))
-        self.run.assert_not_called()
 
     def test_unreadable_package_json_is_reported(self):
         """A broken shipped package.json stops the sanitizer instead of raising."""
@@ -2160,10 +2152,8 @@ class TestSanitizerDeps(unittest.TestCase):
         """The manual command quotes the path for cmd.exe on Windows."""
         san = HtmlSanitizer()
         with patch("ownmail.sanitizer.os.name", "nt"):
-            san._install_failed(
-                "dompurify", "npm install failed with EPERM", "Fix the npm error shown above", "--omit=dev"
-            )
-        expected = subprocess.list2cmdline(["npm", "--prefix", self.dir, "install", "--omit=dev"])
+            san._install_failed("dompurify", "npm ci failed with EPERM", "Fix the npm error shown above", "--omit=dev")
+        expected = subprocess.list2cmdline(["npm", "--prefix", self.dir, "ci", "--ignore-scripts", "--omit=dev"])
         self.assertEqual(san.error.splitlines()[-1], f"  {expected}")
         self.assertIn(f'"{self.dir}"', expected)
 
@@ -2213,6 +2203,23 @@ class TestSanitizerDeps(unittest.TestCase):
         for name, spec in manifest["dependencies"].items():
             with self.subTest(name):
                 self.assertIsNotNone(_caret_floor(spec), f"{name}: {spec} is not a ^X.Y.Z range with X >= 1")
+
+    def test_shipped_lockfile_pins_every_package_from_the_public_registry(self):
+        """The shipped package-lock.json matches package.json, with a registry URL and hash for each package."""
+        directory = os.path.dirname(sanitizer_module.__file__)
+        with open(os.path.join(directory, "package.json"), encoding="utf-8") as f:
+            manifest = json.load(f)
+        with open(os.path.join(directory, "package-lock.json"), encoding="utf-8") as f:
+            packages = json.load(f)["packages"]
+        root = packages.pop("")
+        for field in ("dependencies", "devDependencies"):
+            self.assertEqual(root[field], manifest[field])
+        for name, spec in manifest["dependencies"].items():
+            self.assertTrue(_satisfies(packages[f"node_modules/{name}"]["version"], spec), name)
+        for path, package in packages.items():
+            with self.subTest(path):
+                self.assertTrue(package["resolved"].startswith("https://registry.npmjs.org/"))
+                self.assertTrue(package["integrity"].startswith("sha512-"))
 
 
 class TestSanitizeErrorHandling(unittest.TestCase):

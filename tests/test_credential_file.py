@@ -412,6 +412,8 @@ def test_cleanup_reports_a_missing_passphrase(path, monkeypatch):
 def test_helper_processes_do_not_get_the_passphrase(tmp_path, monkeypatch):
     monkeypatch.setenv(credential_file.PASSPHRASE_FILE, "/run/secrets/ownmail")
     monkeypatch.setattr(sanitizer, "_SANITIZER_DIR", str(tmp_path))
+    for name in ("package.json", "package-lock.json"):
+        (tmp_path / name).write_text("{}")
     environments = []
 
     def record(*args, **kwargs):
