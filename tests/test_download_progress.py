@@ -328,7 +328,7 @@ def test_write_failure_counts_one_failed_message(tmp_path):
     path = tmp_path / "progress.json"
     progress = DownloadProgress(path)
     archive = EmailArchive(tmp_path / "archive", {})
-    with patch("ownmail.archive.os.write", side_effect=PermissionError(PRIVATE_DETAIL)):
+    with patch("ownmail.archive.rename_to_free_name", side_effect=PermissionError(PRIVATE_DETAIL)):
         result = archive.backup(provider(["failed"]), progress=progress)
     final = snapshot(path)
     assert result["error_count"] == final["errors"] == 1

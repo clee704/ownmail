@@ -4,6 +4,8 @@ This module coordinates between providers, database, and filesystem
 to backup, index, and search emails.
 """
 
+import ctypes
+import errno
 import hashlib
 import os
 import signal
@@ -61,6 +63,55 @@ def is_same_file(path: Path, other: Path) -> bool:
         return os.path.samestat(path.lstat(), other.lstat())
     except (FileNotFoundError, NotADirectoryError, ValueError):  # ValueError for a null character in the name
         return False
+
+
+def _name_is_free(path: Path) -> bool:
+    """Tell whether nothing has this name. Path.exists would also say so when it cannot look."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return True
+    return False
+
+
+def _rename_exclusively(path: Path, new: Path) -> bool:
+    """Rename a file in one step that fails if the new name is taken. Python has no function for it.
+
+    Returns:
+        False if the system or the disk cannot do this
+    """
+    names = os.fsencode(path), os.fsencode(new)
+    try:
+        libc = ctypes.CDLL(None, use_errno=True)
+        if sys.platform == "darwin":
+            result = libc.renamex_np(*names, 4)  # RENAME_EXCL
+        else:
+            result = libc.renameat2(-100, names[0], -100, names[1], 1)  # AT_FDCWD, RENAME_NOREPLACE
+    except (AttributeError, TypeError):  # Not in this C library, or Windows
+        return False
+    if result == 0:
+        return True
+    error = ctypes.get_errno()
+    if error in (errno.ENOSYS, errno.EINVAL, errno.ENOTSUP):
+        return False
+    raise OSError(error, os.strerror(error), str(path))
+
+
+def rename_to_free_name(path: Path, new: Path) -> bool:
+    """Rename a file, unless something has the new name already, which Path.rename would replace.
+
+    If the system or the disk cannot do this in one step, a file that appears
+    right after the check is still replaced.
+    """
+    try:
+        if _rename_exclusively(path, new):
+            return True
+    except FileExistsError:
+        return False
+    if not _name_is_free(new):
+        return False
+    path.rename(new)
+    return True
 
 
 def _is_any_of(path: Path, others: Iterable[Path]) -> bool:
@@ -289,17 +340,17 @@ class EmailArchive:
                     return False
                 src, dst = (self.archive_dir / name for name in names)
                 dst.parent.mkdir(parents=True, exist_ok=True)
-                if src.exists():
-                    if src != dst and os.path.lexists(dst):
+                if src != dst and src.exists():
+                    if not rename_to_free_name(src, dst):
                         folder = tempfile.mkdtemp(prefix="moved_", dir=dst.parent)  # Always an absolute name
                         dst = dst.parent / os.path.basename(folder) / dst.name
                         filename = str(dst.relative_to(self.archive_dir))
                         conn.execute("UPDATE emails SET filename = ? WHERE email_id = ?", (filename, email_id))
-                    src.rename(dst)
+                        src.rename(dst)
                     moved = True
         except BaseException:
             if moved:  # The entry kept its old name
-                dst.rename(src)
+                rename_to_free_name(dst, src)
             raise
         # The label sidecar, if any, travels with its message
         src_sidecar = sidecar.sidecar_path(src)
@@ -599,7 +650,7 @@ class EmailArchive:
                         continue
 
                     # Save to file
-                    filepath, email_date = self._save_email(raw_data, msg_id, account, emails_dir)
+                    filepath, email_date = self._save_email(raw_data, msg_id, emails_dir, self._batch_conn)
 
                     if filepath:
                         # The row marks the capture complete, so the required label
@@ -829,10 +880,10 @@ class EmailArchive:
     ) -> str:
         """Import a single external .eml file into the archive.
 
-        Copies (or moves) the file into the standard archive layout, derives
-        a provider_id as local:{Message-ID} (falling back to
-        local:sha256:{content_hash} when Message-ID is missing or holds raw
-        8-bit bytes), and registers + indexes it in the database.
+        Copies (or moves) the file into the standard archive layout, without
+        replacing a file there, derives a provider_id as local:{Message-ID}
+        (falling back to local:sha256:{content_hash} when Message-ID is missing
+        or holds raw 8-bit bytes), and registers + indexes it in the database.
 
         Args:
             filepath: Path to the source .eml file
@@ -860,12 +911,16 @@ class EmailArchive:
             conn = sqlite3.connect(self.db.db_path)
 
         try:
-            if self._is_already_tracked(conn, provider_id, account):
+            tracked = self._is_already_tracked(conn, provider_id, account)
+            if not tracked and not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")  # No other command can register the same message or file from here
+                tracked = self._is_already_tracked(conn, provider_id, account)
+            if tracked:
                 return "duplicate"
 
             emails_dir = self.get_emails_dir("local")
             emails_dir.mkdir(parents=True, exist_ok=True)
-            dest_filepath, _ = self._save_email(raw_data, provider_id, account, emails_dir)
+            dest_filepath, _ = self._save_email(raw_data, provider_id, emails_dir, conn)
             if not dest_filepath:
                 return "error"
 
@@ -877,7 +932,9 @@ class EmailArchive:
 
             if result == "imported" and move:
                 try:
-                    filepath.unlink()
+                    # The source can be a file of the archive itself
+                    if not is_same_file(filepath, dest_filepath) and not self._has_entry(filepath, conn):
+                        filepath.unlink()
                 except OSError:
                     pass
 
@@ -1124,10 +1181,14 @@ class EmailArchive:
         self,
         raw_data: bytes,
         msg_id: str,
-        account: str,
         emails_dir: Path,
+        conn: sqlite3.Connection,
     ) -> tuple:
-        """Save email to filesystem atomically.
+        """Save email to filesystem atomically, without replacing a file.
+
+        If the name is taken, the new file gets a number, such as `_2`. The name
+        of a missing file is taken as long as an entry has it. A file with the
+        same contents but no entry is from an interrupted run and is used again.
 
         Returns:
             Tuple of (filepath, email_date_iso) or (None, None) on error
@@ -1150,26 +1211,43 @@ class EmailArchive:
 
             # Create filename from date + hash of message ID
             safe_id = hashlib.sha256(msg_id.encode()).hexdigest()[:12]
-            filename = f"{date_prefix}_{safe_id}.eml"
-            filepath = msg_dir / filename
+            filepath = msg_dir / f"{date_prefix}_{safe_id}.eml"
 
             # Atomic write
-            fd, temp_path = tempfile.mkstemp(dir=msg_dir, suffix=".tmp")
+            fd, temp_name = tempfile.mkstemp(dir=msg_dir, suffix=".tmp")
+            temp_path = Path(temp_name)
             try:
-                os.write(fd, raw_data)
-                os.close(fd)
-                os.rename(temp_path, filepath)
-            except Exception:
-                os.close(fd)
-                if os.path.exists(temp_path):
-                    os.unlink(temp_path)
-                raise
+                with os.fdopen(fd, "wb") as f:
+                    f.write(raw_data)
+                number = 1
+                while self._has_entry(filepath, conn) or not (
+                    self._has_contents(filepath, raw_data) or rename_to_free_name(temp_path, filepath)
+                ):
+                    number += 1
+                    filepath = msg_dir / f"{date_prefix}_{safe_id}_{number}.eml"
+            finally:
+                temp_path.unlink(missing_ok=True)
 
             return filepath, email_date_iso
 
         except Exception as e:
             print(f"\n  Error saving {msg_id}: {e}")
             return None, None
+
+    def _has_entry(self, filepath: Path, conn: sqlite3.Connection) -> bool:
+        """Tell whether an entry names a file, even if the path leads to the archive through a link."""
+        resolved = filepath.parent.resolve() / filepath.name
+        names = (os.path.relpath(filepath, self.archive_dir), os.path.relpath(resolved, self.archive_dir.resolve()))
+        query = "SELECT 1 FROM emails WHERE filename IN (CAST(? AS TEXT), CAST(? AS TEXT))"
+        # As bytes, because sqlite3 refuses text that is not UTF-8
+        return conn.execute(query, [name.encode(errors="surrogateescape") for name in names]).fetchone() is not None
+
+    @staticmethod
+    def _has_contents(filepath: Path, raw_data: bytes) -> bool:
+        try:
+            return not filepath.is_symlink() and read_file(filepath) == raw_data
+        except OSError:
+            return False
 
     def _index_email(
         self,

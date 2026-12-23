@@ -19,6 +19,10 @@ archive/
                 └── 20260115_143022_a1b2c3d4e5f6.json
 ```
 
+A new message never replaces an existing file. If its name is taken, it gets a
+number, such as `20260115_143022_a1b2c3d4e5f6_2.eml`. This happens when you import
+different copies of one message for several accounts.
+
 This is a synthetic layout. Preserve both message files and sidecars in backups;
 the database can be rebuilt from the archive. Keep a copy of your configuration
 as well. These files can contain sensitive information; ownmail does not encrypt
@@ -449,6 +453,8 @@ ownmail scan
 ```
 
 Run `ownmail <command> --help` for source selection and dry-run options.
+After an interrupted import, run the same command again. It uses the files that
+are already saved and leaves no extra copies.
 Downloads preserve completed saves. Press Ctrl-C to stop, then run
 `ownmail download` again to retry unfinished work. An interrupted Active refresh
 retains prior copies and remains incomplete.
