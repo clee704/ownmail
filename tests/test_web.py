@@ -1711,28 +1711,53 @@ class TestSettingsRoutes:
             client.post("/settings", data={"page_size": submitted})
         assert app.config["page_size"] == expected
 
-    def test_save_settings_unloadable_config_starts_fresh(self, archive, tmp_path):
-        """A corrupt config file should be replaced rather than crash the save."""
+    @pytest.mark.parametrize(
+        "content",
+        ["archive_root: /mail\nsources: [\n", "- not\n- a mapping\n", "archive_root: /mail\nweb: text\n", None],
+    )
+    def test_save_settings_keeps_a_config_it_cannot_read(self, archive, tmp_path, content):
+        """An unreadable config stays as it is, and nothing changes until a save succeeds."""
         config = tmp_path / "config.yaml"
-        config.write_text("{{{ not yaml")
+        if content is not None:
+            config.write_text(content)
         app = create_test_app(archive, config_path=str(config))
+        before = dict(app.config)
         with app.test_client() as client:
-            response = client.post("/settings", data={"page_size": "30"})
-            assert response.status_code == 302
-        assert app.config["page_size"] == 30
+            response = client.post("/settings", data={"page_size": "30", "brand_name": "Renamed"})
+        assert response.status_code == 500
+        assert "Settings were not saved." in response.get_data(as_text=True)
+        # The form keeps what the user entered.
+        assert 'value="Renamed"' in response.get_data(as_text=True)
+        assert (config.read_text() if config.exists() else None) == content
+        assert dict(app.config) == before
 
-    def test_save_settings_write_failure_is_survivable(self, archive, tmp_path):
-        """A failing save_yaml should not break the response."""
+    def test_save_settings_reports_a_failed_write(self, archive, tmp_path):
+        """A failed write leaves the file and the running settings unchanged."""
         from unittest.mock import patch
 
         config = tmp_path / "config.yaml"
-        config.write_text("web: {}\n")
+        config.write_text("archive_root: /mail\nweb: {}\n")
         app = create_test_app(archive, config_path=str(config), verbose=True)
+        before = dict(app.config)
         with patch("ownmail.yaml_util.save_yaml", side_effect=OSError("read-only")):
             with app.test_client() as client:
                 response = client.post("/settings", data={"page_size": "30"})
-        assert response.status_code == 302
-        assert app.config["page_size"] == 30
+        assert response.status_code == 500
+        assert "Settings were not saved." in response.get_data(as_text=True)
+        assert config.read_text() == "archive_root: /mail\nweb: {}\n"
+        assert dict(app.config) == before
+
+    def test_save_settings_fills_an_empty_web_section(self, archive, tmp_path):
+        from ownmail.yaml_util import load_yaml
+
+        config = tmp_path / "config.yaml"
+        config.write_text("archive_root: /mail\nweb:\n")
+        app = create_test_app(archive, config_path=str(config))
+        with app.test_client() as client:
+            assert client.get("/settings").status_code == 200
+            assert client.post("/settings", data={"page_size": "30"}).status_code == 302
+        assert load_yaml(config)["archive_root"] == "/mail"
+        assert load_yaml(config)["web"]["page_size"] == 30
 
 
 class TestTrustedSenderPersistence:

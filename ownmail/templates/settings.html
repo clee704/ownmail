@@ -7,6 +7,9 @@
         <h2>Settings</h2>
         <p class="ownmail-settings-config-path">Config: <code>{{ config_path }}</code></p>
 
+        {% if error %}
+        <p class="ownmail-download-error" role="alert">{{ error }}</p>
+        {% endif %}
         {% if saved %}
         <div class="ownmail-settings-saved" role="status">{{ icon('check') }} Settings saved.</div>
         {% endif %}

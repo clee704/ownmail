@@ -1452,16 +1452,18 @@ def create_app(
     def settings_page():
         """Show settings page with current configuration."""
         config_path = app.config.get("config_path")
-        config_data = {}
+        web_config = {}
         if config_path:
             try:
                 from ownmail.yaml_util import load_yaml
 
-                config_data = load_yaml(config_path)
+                web_config = load_yaml(config_path).get("web") or {}
             except Exception:
                 pass
+        return render_settings(web_config)
 
-        web_config = config_data.get("web", {})
+    def render_settings(web_config, error=None):
+        """Show the settings form filled from web_config, with why a save failed."""
         current = {
             "page_size": web_config.get("page_size", 20),
             "block_images": web_config.get("block_images", True),
@@ -1480,7 +1482,8 @@ def create_app(
             "settings.html",
             settings=current,
             stats=get_stats(),
-            config_path=config_path or "(not set)",
+            config_path=app.config.get("config_path") or "(not set)",
+            error=error,
             saved=request.args.get("saved") == "1",
             server_timezone=server_tz_label,
             timezone_list=_get_timezone_list_with_offsets(),
@@ -1498,13 +1501,6 @@ def create_app(
         if not config_path:
             return redirect("/settings")
 
-        try:
-            config_data = load_yaml(config_path)
-        except Exception:
-            config_data = {}
-
-        web_config = config_data.setdefault("web", {})
-
         # Update settings from form
         try:
             page_size = int(request.form.get("page_size", 20))
@@ -1514,55 +1510,42 @@ def create_app(
                 page_size = 500
         except (ValueError, TypeError):
             page_size = 20
-        web_config["page_size"] = page_size
-        app.config["page_size"] = page_size
-
-        block_images = request.form.get("block_images") == "on"
-        web_config["block_images"] = block_images
-        app.config["block_images"] = block_images
-
-        auto_scale = request.form.get("auto_scale") == "on"
-        web_config["auto_scale"] = auto_scale
-        app.config["auto_scale"] = auto_scale
-
-        conversations = request.form.get("conversations") == "on"
-        web_config["conversations"] = conversations
-        app.config["conversations"] = conversations
-
-        date_format = request.form.get("date_format", "").strip()
-        web_config["date_format"] = date_format if date_format else None
-        if date_format:
-            app.config["date_format"] = date_format
-        else:
-            app.config["date_format"] = None
-
-        detail_date_format = request.form.get("detail_date_format", "").strip()
-        web_config["detail_date_format"] = detail_date_format if detail_date_format else None
-        if detail_date_format:
-            app.config["detail_date_format"] = detail_date_format
-        else:
-            app.config["detail_date_format"] = None
-
-        tz_name = request.form.get("timezone", "").strip()
-        web_config["timezone"] = tz_name if tz_name else None
-        app.config["timezone"] = _resolve_timezone(tz_name)
-        app.config["timezone_name"] = tz_name
-
-        brand_name = request.form.get("brand_name", "").strip() or "ownmail"
-        web_config["brand_name"] = brand_name
-        app.config["brand_name"] = brand_name
-
         # Trusted senders: textarea, one per line
         trusted_raw = request.form.get("trusted_senders", "")
         trusted_list = [s.strip().lower() for s in trusted_raw.splitlines() if s.strip()]
-        web_config["trusted_senders"] = trusted_list
-        app.config["trusted_senders"] = set(trusted_list)
+        settings = {
+            "page_size": page_size,
+            "block_images": request.form.get("block_images") == "on",
+            "auto_scale": request.form.get("auto_scale") == "on",
+            "conversations": request.form.get("conversations") == "on",
+            "date_format": request.form.get("date_format", "").strip() or None,
+            "detail_date_format": request.form.get("detail_date_format", "").strip() or None,
+            "timezone": request.form.get("timezone", "").strip() or None,
+            "brand_name": request.form.get("brand_name", "").strip() or "ownmail",
+            "trusted_senders": trusted_list,
+        }
 
+        # A config that cannot be read may still hold the archive location and
+        # sources, so it must never be replaced.
         try:
+            config_data = load_yaml(config_path)
+            if config_data.get("web") is None:
+                config_data["web"] = {}
+            config_data["web"].update(settings)
             save_web_config(config_data, config_path)
         except Exception as e:
             if verbose:
                 print(f"[verbose] Error saving settings: {e}", flush=True)
+            error = "Settings were not saved. Check the configuration file and its permissions, then retry."
+            return render_settings(settings, error), 500
+
+        timezone_name = settings["timezone"] or ""
+        app.config.update(
+            settings,
+            timezone=_resolve_timezone(timezone_name),
+            timezone_name=timezone_name,
+            trusted_senders=set(trusted_list),
+        )
 
         return redirect("/settings?saved=1")
 
