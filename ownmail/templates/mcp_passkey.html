@@ -16,7 +16,7 @@
   </style>
 </head>
 <body>
-  <main>
+  <main data-approval="{{ approval }}">
     <strong>ownmail</strong>
     <h1>Passkey</h1>
     <p id="site"></p>
@@ -24,15 +24,27 @@
     <p id="status" role="status">Enable JavaScript to use a passkey.</p>
   </main>
   <script nonce="{{ nonce }}">
+    const approval = JSON.parse(document.querySelector("main").dataset.approval);
     const token = new URLSearchParams(location.hash.slice(1)).get("enroll");
-    history.replaceState(null, "", location.pathname);
-    const action = token ? "enroll" : "sign-in";
+    const action = approval ? "approve" : token ? "enroll" : "sign-in";
+    const subject = approval ? {request: approval.request} : token ? {token} : {};
+    // Hide the enrollment link. The approval page keeps its address so that it can be reloaded.
+    if (!approval) history.replaceState(null, "", location.pathname);
     const button = document.querySelector("button");
     const status = document.querySelector("#status");
-    const title = token ? "Create a passkey" : "Verify your passkey";
+    const [title, label, done, refused] = {
+      "approve": [`Let ${approval?.destination} read your mail?`, "Approve with passkey", "Approved. Returning to your app…",
+                  "This request is no longer valid. Connect again from your app."],
+      "enroll": ["Create a passkey", "Create passkey", "Passkey created. You can close this page.",
+                 "This link is no longer valid. Run ownmail mcp passkey enroll on the host for a new link."],
+      "sign-in": ["Verify your passkey", "Verify passkey", "Passkey verified. You can close this page."]
+    }[action];
     document.querySelector("h1").textContent = title;
-    document.querySelector("#site").textContent = location.host;
-    button.textContent = token ? "Create passkey" : "Verify passkey";
+    document.querySelector("#site").textContent = approval
+      ? `An app asks to search and read every message in the archive at ${location.host}. ` +
+        "Approve only if you just started this connection. Otherwise, close this page."
+      : location.host;
+    button.textContent = label;
     status.textContent = "";
     if (window.PublicKeyCredential?.parseCreationOptionsFromJSON &&
         PublicKeyCredential.parseRequestOptionsFromJSON && PublicKeyCredential.prototype.toJSON) {
@@ -54,17 +66,18 @@
       button.disabled = true;
       status.textContent = "Waiting for your passkey…";
       try {
-        const options = await post("/options", token ? {token} : {});
-        const credential = token
+        const options = await post("/options", subject);
+        const credential = action === "enroll"
           ? await navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options)})
           : await navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options)});
-        await post("", {token, credential});
+        const result = await post("", {...subject, credential});
         button.hidden = true;
-        status.textContent = token ? "Passkey created. You can close this page." : "Passkey verified. You can close this page.";
+        status.textContent = done;
+        if (result.redirect) location.replace(result.redirect);
       } catch (error) {
-        if (error === 403 && token) {
+        if (error === 403 && refused) {
           button.hidden = true;
-          status.textContent = "This link is no longer valid. Run ownmail mcp passkey enroll on the host for a new link.";
+          status.textContent = refused;
         } else {
           status.textContent = error === 503 ? "The passkey store is unavailable." : "Could not use the passkey. Try again.";
           button.disabled = false;

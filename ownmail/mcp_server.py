@@ -1,18 +1,21 @@
-"""Read-only MCP tools over the archive, served by Streamable HTTP on loopback."""
+"""Read-only MCP tools over the archive, served by Streamable HTTP on loopback or behind OAuth."""
 
 import ipaddress
+import json
 import socket
 import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
+from mcp.server.auth.settings import AuthSettings, ClientRegistrationOptions, RevocationOptions
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from ownmail import __version__
 from ownmail.json_reads import read_config, read_document, search_document, thread_document
-from ownmail.mcp_passkeys import PasskeyStore
+from ownmail.mcp_oauth import OAuthProvider
+from ownmail.mcp_passkeys import PasskeyStore, StoreUnavailable, passkey_host
 from ownmail.mcp_webauthn import PasskeyRoutes
 from ownmail.search_readonly import SearchUnavailable
 
@@ -29,23 +32,51 @@ def _result(status: int, document: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(type="text", text=document)], is_error=status != 0)
 
 
+def _remote_result(status: int, document: str) -> CallToolResult:
+    """Leave out paths on this host: a remote client cannot open them, and they name the account and its folders."""
+    data = json.loads(document)
+    for item in [data, *data.get("messages", [])]:
+        item.pop("original", None)
+        error = item.get("error")
+        if error and error["code"] in ("unavailable", "read_failed", "search_failed"):
+            print(f"MCP tool call failed: {error['message']}", file=sys.stderr)
+            error["message"] = "The archive could not be read; the server's log has the reason"
+    return _result(status, json.dumps(data, ensure_ascii=False))
+
+
 class MailServer(MCPServer):
-    def __init__(self, root: Path, config: dict):
-        super().__init__("ownmail", version=__version__)
+    """The mail tools; public_host puts them behind OAuth for clients on the internet."""
+
+    def __init__(self, root: Path, config: dict, public_host: str | None):
         self.archive_root = root
         self.store = PasskeyStore(root, config)
+        self.oauth = OAuthProvider(self.store, public_host) if public_host else None
+        auth = {}
+        if self.oauth:
+            auth["auth_server_provider"] = self.oauth
+            auth["auth"] = AuthSettings(
+                issuer_url=self.oauth.issuer,
+                resource_server_url=self.oauth.resource,
+                validate_token_resource=True,
+                client_registration_options=ClientRegistrationOptions(enabled=True),
+                revocation_options=RevocationOptions(enabled=True),
+            )
+        super().__init__("ownmail", version=__version__, **auth)
 
     def streamable_http_app(self, **kwargs):
         app = super().streamable_http_app(**kwargs)
-        PasskeyRoutes(self.store).mount(app)
+        if self.oauth:
+            app.router.routes[:0] = self.oauth.routes(self.settings.auth)
+        PasskeyRoutes(self.store, self.oauth).mount(app)
         return app
 
 
-def build_server(config_path: Path | None, archive_root: Path | None) -> MailServer:
+def build_server(config_path: Path | None, archive_root: Path | None, public_host: str | None = None) -> MailServer:
     """Build the server; every tool call opens its own read-only archive view."""
     # Keep every tool on the archive whose passkey store the HTTP app checks.
     settings = read_config(config_path, archive_root)
-    server = MailServer(*settings)
+    server = MailServer(*settings, public_host)
+    result = _remote_result if public_host else _result
 
     def get_config():
         return settings
@@ -56,7 +87,7 @@ def build_server(config_path: Path | None, archive_root: Path | None) -> MailSer
         annotations=READ_ONLY,
     )
     def search_messages(query: str, limit: int = 50, offset: int = 0) -> CallToolResult:
-        return _result(*search_document(get_config, query, limit, offset))
+        return result(*search_document(get_config, query, limit, offset))
 
     @server.tool(
         description="Read one message by the exact id from search_messages or list_recent. Returns decoded "
@@ -65,7 +96,7 @@ def build_server(config_path: Path | None, archive_root: Path | None) -> MailSer
         annotations=READ_ONLY,
     )
     def read_message(message_id: str, body_limit: int = 20000) -> CallToolResult:
-        return _result(*read_document(get_config, message_id, body_limit))
+        return result(*read_document(get_config, message_id, body_limit))
 
     @server.tool(
         description="Read the conversation containing a message, oldest first, by the exact id from search_messages, "
@@ -76,7 +107,7 @@ def build_server(config_path: Path | None, archive_root: Path | None) -> MailSer
         annotations=READ_ONLY,
     )
     def read_thread(message_id: str, limit: int = 20, offset: int = 0, body_limit: int = 5000) -> CallToolResult:
-        return _result(*thread_document(get_config, message_id, limit, offset, body_limit))
+        return result(*thread_document(get_config, message_id, limit, offset, body_limit))
 
     @server.tool(
         description="List messages newest first, optionally filtered by a query. Messages still in a server "
@@ -85,7 +116,7 @@ def build_server(config_path: Path | None, archive_root: Path | None) -> MailSer
         annotations=READ_ONLY,
     )
     def list_recent(query: str = "", limit: int = 50, offset: int = 0) -> CallToolResult:
-        return _result(*search_document(get_config, query, limit, offset, sort="date_desc"))
+        return result(*search_document(get_config, query, limit, offset, sort="date_desc"))
 
     return server
 
@@ -109,8 +140,10 @@ def url_host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
-def transport_security(host: str) -> TransportSecuritySettings:
+def transport_security(host: str, public_host: str | None = None) -> TransportSecuritySettings:
     """Check Host and Origin for every loopback spelling; the SDK checks them only for three exact names."""
+    if public_host:
+        return TransportSecuritySettings(allowed_hosts=[public_host], allowed_origins=[f"https://{public_host}"])
     names = list(dict.fromkeys(["127.0.0.1", "localhost", "[::1]", url_host(host)]))
     return TransportSecuritySettings(
         enable_dns_rebinding_protection=True,
@@ -119,12 +152,44 @@ def transport_security(host: str) -> TransportSecuritySettings:
     )
 
 
-def serve(host: str, port: int, config_path: Path | None, archive_root: Path | None) -> int:
-    """Serve /mcp on a loopback address; public serving waits for OAuth."""
-    if not is_loopback(host):
+def parse_public_url(url: str) -> str:
+    """Return the host of an HTTPS origin."""
+    scheme, _, host = url.partition("://")
+    try:
+        if scheme.lower() == "https":
+            return passkey_host(host.removesuffix("/"))
+    except ValueError:
+        pass
+    raise ValueError("--public-url must be an HTTPS address with a DNS name and no path, such as https://mail.example")
+
+
+def _print_enrollment_hint(store: PasskeyStore, public_host: str) -> None:
+    try:
+        if store.known_host(public_host):
+            return
+    except StoreUnavailable:
+        pass
+    print(
+        f"No passkey can approve clients yet. Run: ownmail mcp passkey enroll --host {public_host} --label NAME",
+        file=sys.stderr,
+    )
+
+
+def serve(
+    host: str, port: int, config_path: Path | None, archive_root: Path | None, public_url: str | None = None
+) -> int:
+    """Serve /mcp on a loopback address, or on any address behind OAuth when given its public URL."""
+    public_host = None
+    if public_url is not None:
+        try:
+            public_host = parse_public_url(public_url)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 1
+    elif not is_loopback(host):
         print(
-            f"Refusing to bind {host}: ownmail mcp serve is loopback-only. "
-            "Public serving needs the OAuth work in TASK-159.3.",
+            f"Refusing to bind {host}: without --public-url, ownmail mcp serve is loopback-only "
+            "because clients need no sign-in.",
             file=sys.stderr,
         )
         return 1
@@ -132,14 +197,19 @@ def serve(host: str, port: int, config_path: Path | None, archive_root: Path | N
     # interleaved swaps can only restore stderr.
     with redirect_stdout(sys.stderr):
         try:
-            server = build_server(config_path, archive_root)
+            server = build_server(config_path, archive_root, public_host)
             root = server.archive_root
         except SearchUnavailable as error:
             print(f"Cannot serve: {error}", file=sys.stderr)
             return 1
         if not root.is_dir():
             print(f"Archive directory {root} is unavailable; tool calls fail until it exists.", file=sys.stderr)
-        print(f"Serving read-only MCP at http://{url_host(host)}:{port}/mcp", file=sys.stderr)
+        address = f"http://{url_host(host)}:{port}"
+        if public_host:
+            print(f"Serving read-only MCP for https://{public_host}/mcp at {address}", file=sys.stderr)
+            _print_enrollment_hint(server.store, public_host)
+        else:
+            print(f"Serving read-only MCP at {address}/mcp", file=sys.stderr)
         try:
             server.run(
                 "streamable-http",
@@ -147,7 +217,7 @@ def serve(host: str, port: int, config_path: Path | None, archive_root: Path | N
                 port=port,
                 stateless_http=True,
                 json_response=True,
-                transport_security=transport_security(host),
+                transport_security=transport_security(host, public_host),
             )
         except KeyboardInterrupt:
             pass

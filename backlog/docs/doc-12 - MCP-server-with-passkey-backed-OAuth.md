@@ -43,6 +43,9 @@ authentication is required whichever path carries the traffic.
   the protected-resource identifier, the WebAuthn relying party ID and the
   allowed Host. Without it the server binds loopback only and refuses to start
   on another address.
+- With `--public-url`, tool results leave out `original` and the text of
+  unavailable errors, because both contain paths on the host. Loopback results
+  stay identical to the CLI JSON.
 
 ## Tools
 
@@ -68,17 +71,57 @@ registration, PKCE (S256), token and revocation endpoints. ownmail implements
 storage and the consent step.
 
 1. Claude registers a client through DCR and opens `/authorize` in the user's
-   browser.
-2. `authorize()` stores the pending request and returns the URL of ownmail's
-   consent page.
-3. The consent page runs a WebAuthn sign-in with a passkey enrolled on the host.
-   On success it issues a single-use authorization code (at least 160 random
-   bits) and redirects to the client's registered `redirect_uri`.
+   browser. Redirect URIs must use HTTPS, or HTTP on a loopback host, and must
+   not contain an `iss` parameter. At most 10,000 clients that were never
+   approved are kept, and new ones push out the oldest.
+2. `authorize()` refuses a request whose `resource` parameter (RFC 8707) does not
+   name ownmail's `/mcp` address. It signs any other request and returns the URL
+   of `/passkey/approve`, which carries it.
+3. The approval page shows the redirect host. It leaves out the client's name,
+   because the client chooses it and could mislead the user with it. The page runs
+   a WebAuthn sign-in with a passkey enrolled on the host. On success it issues a
+   single-use authorization code (256 random bits, 60 seconds) and redirects to
+   the client's registered `redirect_uri`.
 4. Tokens are opaque random values. The store keeps only SHA-256 hashes.
-   Access tokens live one hour; refresh tokens rotate on every use and end
-   after 30 days.
+   Access tokens live one hour. Refresh tokens rotate on every use, and each
+   ends 30 days after it was issued. A code or refresh token that is presented
+   again within 30 days of its use ends every token of its grant. RFC 6749
+   section 4.1.2 recommends this for codes. For a reused refresh token, RFC 9700
+   section 4.14.2 ends only the current refresh token, and ownmail also ends the
+   access tokens.
 5. Every `/mcp` request without a valid access token gets 401 with
    `WWW-Authenticate: Bearer resource_metadata=...`.
+
+The redirect to a client names ownmail in the `iss` parameter (RFC 9207), and
+the server metadata announces it. Without `iss`, a malicious MCP server that the
+user also adds to Claude could send the browser to ownmail's approval page.
+After the approval, Claude could mistake ownmail's code for one from the
+malicious server and send it there. With `iss`, a client that checks it sees
+where the code came from and stops. The MCP specification requires clients to
+check it from version 2026-07-28. Claude's documentation mentions the check only
+for MCP tunnels, and a client that skips it is still exposed. The SDK does not
+announce `iss`, so ownmail replaces its metadata route.
+
+The `resource` check covers a malicious MCP server that names ownmail as its
+authorization server. A client that omits `resource` would get a token for
+ownmail and send it to that server. MCP requires clients to send `resource`, and
+[Claude's documentation](https://claude.com/docs/connectors/building/troubleshooting)
+says that Claude does.
+
+`/authorize` redirects only to the approval page. For most invalid requests the
+SDK would redirect to the client's registered address with an error code. Anyone
+can register an address, so a link to ownmail's domain could open any site
+(RFC 9700 section 4.11.2). ownmail shows the code on its own page instead. The
+client does not learn about the error, as when the user closes the approval page.
+
+Pending approvals and passkey ceremonies live in values the browser holds, signed
+with a key that lasts as long as the server process. A server-side table would
+let anyone who can reach the public address push out the owner's entry. A signed
+approval also carries the client's registration, so newer registrations cannot
+push the client out while it waits for the owner. This does not protect a client
+with a secret, because the secret must not appear in a URL.
+
+The server defines no scopes; every token can use every tool.
 
 Passkeys follow beanmanager's sign-in design: enrollment and removal only
 through host commands (`ownmail mcp passkey enroll|list|remove|reset`),
