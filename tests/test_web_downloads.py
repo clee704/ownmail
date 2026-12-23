@@ -36,17 +36,17 @@ def configured_app(archive, tmp_path):
 def test_schedule_persists_across_app_restart(configured_app, archive):
     app, config = configured_app
     with app.test_client() as client:
-        response = client.post("/downloads/schedule", json={"interval_minutes": 60})
+        response = client.post("/downloads/schedule", json={"interval_minutes": 5})
         assert response.status_code == 200
-        assert response.json["interval_minutes"] == 60
+        assert response.json["interval_minutes"] == 5
         assert response.json["next_run"] is not None
         assert client.get("/downloads").headers["Cache-Control"] == "no-store"
     assert "# Keep this comment" in config.read_text()
     assert config.stat().st_mode & 0o777 == 0o600
-    assert load_yaml(config) == {"sources": [], "web": {"page_size": 37, "download_interval_minutes": 60}}
+    assert load_yaml(config) == {"sources": [], "web": {"page_size": 37, "download_interval_minutes": 5}}
     restarted = create_test_app(archive, config_path=str(config))
     try:
-        assert restarted.test_client().get("/downloads").json["interval_minutes"] == 60
+        assert restarted.test_client().get("/downloads").json["interval_minutes"] == 5
         response = restarted.test_client().post("/downloads/schedule", json={"interval_minutes": 0})
         assert response.json["next_run"] is None
         assert load_yaml(config)["web"]["download_interval_minutes"] == 0

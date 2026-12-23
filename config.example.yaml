@@ -141,7 +141,7 @@ web:
 
   # Automatic downloads use the same Active refresh and capture lifecycle.
   # Keep ownmail serve running. Off by default (0); supported intervals:
-  # 15, 30, 60, 360, or 1440 minutes after the previous run finishes.
+  # 5, 15, 30, 60, 360, or 1440 minutes after the previous run finishes.
   # download_interval_minutes: 0
 
   # Number of search results per page (1-500).

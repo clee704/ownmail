@@ -131,7 +131,7 @@ incomplete Active refreshes remain marked incomplete when capture finishes.
 Command-line and web downloads cannot overlap for the same archive.
 
 For automatic downloads, choose an interval and **Save schedule**. Available
-intervals are 15 minutes, 30 minutes, 1 hour, 6 hours, and 1 day; **Off** disables
+intervals are 5, 15, and 30 minutes, 1 hour, 6 hours, and 1 day; **Off** disables
 the schedule. The default is Off, and the saved interval survives server restarts.
 Each interval starts after a download finishes or the server restarts.
 Keep `ownmail serve` running for scheduled downloads; the browser can be closed.

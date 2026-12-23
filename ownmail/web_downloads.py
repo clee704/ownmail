@@ -14,6 +14,7 @@ from ownmail.yaml_util import load_yaml
 
 DOWNLOAD_INTERVALS = (
     (0, "Off"),
+    (5, "Every 5 minutes"),
     (15, "Every 15 minutes"),
     (30, "Every 30 minutes"),
     (60, "Every hour"),
