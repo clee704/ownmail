@@ -7,21 +7,25 @@ Also supports any standard IMAP server (Fastmail, company mail, self-hosted, etc
 """
 
 import email
+import functools
 import imaplib
 import json
 import re
+import ssl
 import time
 from email.parser import BytesHeaderParser
 
 from ownmail import capture, roles
 from ownmail.providers import live_imap
-from ownmail.providers.base import EmailProvider
+from ownmail.providers.base import ConnectionLost, EmailProvider
 
 # Default IMAP settings
 DEFAULT_PORT = 993  # IMAPS
 FETCH_BATCH_SIZE = 500  # UIDs per FETCH command (headers)
 FETCH_BODY_BATCH_SIZE = 25  # UIDs per FETCH command (full messages)
 FOLDER_BATCH_DELAY = 0.1  # Seconds between folder scans
+CONNECTION_TIMEOUT = 60  # Seconds to connect and receive the greeting
+READ_TIMEOUT = 300  # Seconds without any data; a search of a large folder sends nothing until it ends
 
 # Gmail-specific IMAP settings
 GMAIL_IMAP_HOST = "imap.gmail.com"
@@ -41,6 +45,64 @@ _ALL_MAIL_ROLE_SEARCH = {
     roles.INBOX: 'X-GM-RAW "in:inbox"',
     roles.DRAFTS: "DRAFT",
 }
+
+
+def _close_socket(conn: imaplib.IMAP4) -> None:
+    try:
+        conn.shutdown()
+    except OSError:
+        pass
+
+
+def _request(name: str):
+    method = getattr(imaplib.IMAP4_SSL, name)
+
+    @functools.wraps(method)
+    def request(self, *args, **kwargs):
+        try:
+            return method(self, *args, **kwargs)
+        except (OSError, imaplib.IMAP4.abort) as e:
+            # The answer to a timed-out command can still arrive. The next command would
+            # take it as its own, and a message could be saved under the ID of another.
+            _close_socket(self)
+            # imaplib hides a timeout while sending behind an abort
+            cause = e.__context__ if isinstance(e.__context__, TimeoutError) else e
+            raise ConnectionLost(f"The connection to {self.host} ended: {e}") from cause
+
+    return request
+
+
+class Connection(imaplib.IMAP4_SSL):
+    """An IMAP connection whose requests raise ConnectionLost when it ends."""
+
+    login = _request("login")
+    list = _request("list")
+    select = _request("select")
+    uid = _request("uid")
+
+
+def connect(host: str, port: int = DEFAULT_PORT) -> Connection:
+    """Open an IMAP connection to a server that proves it is the named host."""
+    # Without a context, imaplib accepts any certificate
+    context = ssl.create_default_context()
+    try:
+        mail = Connection(host, port, ssl_context=context, timeout=CONNECTION_TIMEOUT)
+    except ssl.SSLCertVerificationError as e:
+        raise ConnectionLost(
+            f"The certificate of {host} could not be verified, so no password was sent: {e.verify_message}"
+        ) from e
+    except (OSError, imaplib.IMAP4.error) as e:
+        raise ConnectionLost(f"Could not connect to {host}: {e}") from e
+    mail.sock.settimeout(READ_TIMEOUT)
+    return mail
+
+
+def disconnect(conn: imaplib.IMAP4) -> None:
+    """Log out, and close the socket even if the server no longer answers."""
+    try:
+        conn.logout()
+    except Exception:
+        _close_socket(conn)
 
 
 def parse_list_response(folder_data) -> list[tuple[str, str, str]]:
@@ -151,7 +213,7 @@ class ImapProvider(EmailProvider):
         self._active_exclude_folders = active_exclude_folders or []
         self._exclude_roles = roles.resolve_exclude_roles(exclude_roles)
         self._source_name = source_name
-        self._conn: imaplib.IMAP4_SSL | None = None
+        self._conn: Connection | None = None
         self._folder_roles: dict[str, str] = {}
         self._label_folders: list[str] = []
         self._scan_used_all_mail = False
@@ -209,10 +271,14 @@ class ImapProvider(EmailProvider):
             raise RuntimeError(f"No password found for {self._account}. Run 'ownmail setup' first.")
 
         try:
-            self._conn = imaplib.IMAP4_SSL(self._host, self._port)
+            self._conn = connect(self._host, self._port)
             self._conn.login(self._account, password)
             print(f"✓ Connected to {self._host} as {self._account}", flush=True)
+        except ConnectionLost:
+            self.close()
+            raise
         except imaplib.IMAP4.error as e:
+            self.close()
             error_msg = str(e)
             if "AUTHENTICATIONFAILED" in error_msg or "Invalid credentials" in error_msg:
                 raise RuntimeError(
@@ -968,6 +1034,9 @@ class ImapProvider(EmailProvider):
 
         Returns:
             Dict mapping msg_id -> (raw_data, labels, error_msg)
+
+        Raises:
+            ConnectionLost: The connection ended. Its results hold the answers of the requests before.
         """
         results: dict[str, tuple[bytes | None, list[str], str | None]] = {}
 
@@ -978,6 +1047,22 @@ class ImapProvider(EmailProvider):
             uid = int(uid_str)
             folder_groups.setdefault(folder, []).append((msg_id, uid))
 
+        try:
+            self._fetch_folder_groups(folder_groups, results)
+        except ConnectionLost as e:
+            e.results = results
+            raise
+        finally:
+            # Resolve labels for successfully downloaded messages
+            for mid, (raw_data, labels, _error) in list(results.items()):
+                if raw_data is not None and labels is None:
+                    folder = mid.rsplit(":", 1)[0]
+                    results[mid] = (raw_data, self._get_labels_for_downloaded(mid, raw_data, folder), None)
+
+        return results
+
+    def _fetch_folder_groups(self, folder_groups, results) -> None:
+        """Fetch the messages of each folder into results, with labels left as None."""
         for folder, items in folder_groups.items():
             # Select folder once for all messages in it. readonly=True is the
             # second half of the \Seen protection — see download_message.
@@ -995,6 +1080,8 @@ class ImapProvider(EmailProvider):
 
                 try:
                     status, data = self._conn.uid("fetch", uid_set, "(BODY.PEEK[])")
+                except ConnectionLost:
+                    raise
                 except Exception as e:
                     for mid, _ in batch:
                         results[mid] = (None, [], str(e))
@@ -1024,14 +1111,6 @@ class ImapProvider(EmailProvider):
                 for mid, uid in batch:
                     if uid not in fetched_uids:
                         results.setdefault(mid, (None, [], f"No data for UID {uid}"))
-
-        # Resolve labels for successfully downloaded messages
-        for mid, (raw_data, labels, _error) in list(results.items()):
-            if raw_data is not None and labels is None:
-                folder = mid.rsplit(":", 1)[0]
-                results[mid] = (raw_data, self._get_labels_for_downloaded(mid, raw_data, folder), None)
-
-        return results
 
     def get_current_sync_state(self) -> str | None:
         """Get current sync state (per-folder max UID + UIDVALIDITY).
@@ -1071,8 +1150,5 @@ class ImapProvider(EmailProvider):
     def close(self) -> None:
         """Close the IMAP connection."""
         if self._conn:
-            try:
-                self._conn.logout()
-            except Exception:
-                pass
+            disconnect(self._conn)
             self._conn = None

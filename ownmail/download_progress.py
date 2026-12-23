@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import sqlite3
+import ssl
 import tempfile
 import time
 from pathlib import Path
@@ -19,6 +20,7 @@ FAILURE_REASONS = {
     "keychain": "Could not access saved credentials. Check the system keychain or the credential file.",
     "authentication": "Could not sign in. Check your mail source setup.",
     "network": "Could not connect to the mail server. Check your connection.",
+    "certificate": "Could not verify the mail server's certificate, so no password was sent. Check the server console.",
     "timeout": "Mail server request timed out. Try again.",
     "checking": "Could not check for new mail. Check the server console.",
     "download": "Some messages could not be downloaded. Check the server console.",
@@ -105,9 +107,11 @@ class DownloadProgress:
             isinstance(error, OSError) and (context == "archive" or error.errno in (errno.ENOSPC, errno.EROFS))
         ):
             reason = "storage"
-        elif isinstance(error, TimeoutError):
+        elif isinstance(error.__cause__, ssl.SSLCertVerificationError):
+            reason = "certificate"
+        elif isinstance(error, TimeoutError) or isinstance(error.__cause__, TimeoutError):
             reason = "timeout"
-        elif isinstance(error, (ConnectionError, OSError)):
+        elif isinstance(error, OSError):
             reason = "network"
         else:
             reason = {"authenticating": "authentication", "checking": "checking", "downloading": "download"}.get(

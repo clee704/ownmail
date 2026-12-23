@@ -296,6 +296,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zh | TASK-191 | low | The shortest download interval is 15 minutes, although a run takes about one |
 | 23zi | TASK-193 | medium | Found in the connector test of TASK-159.3: some bodies are mostly markup and lose their end at the size limit |
 | 23zj | TASK-192 | medium | Needs the user's decision: one unknown tag keeps a message out of the archive |
+| 23zk | TASK-194 | high | The IMAP password goes to any server that answers, whatever its certificate; credential handling, so it needs approval and a PR |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

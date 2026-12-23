@@ -24,6 +24,13 @@ Gmail addresses use `imap.gmail.com` automatically. Other providers must support
 the IMAP login method used by ownmail; an IMAP service that requires OAuth alone
 cannot use this method.
 
+ownmail sends the password only after it has verified the server's certificate
+and hostname. For a server with a private certificate authority, set the
+`SSL_CERT_FILE` environment variable to a PEM file with that authority's
+certificate, for setup and for every process that downloads mail, such as
+`ownmail serve`. If other sources use public servers, the file may also need to
+contain the public authorities.
+
 For Gmail:
 
 1. Enable [2-Step Verification](https://myaccount.google.com/signinoptions/two-step-verification).

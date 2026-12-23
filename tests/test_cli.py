@@ -407,7 +407,7 @@ class TestCmdSetup:
         monkeypatch.chdir(temp_dir)
 
         with patch("getpass.getpass", return_value="test-app-password"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_conn = MagicMock()
                 mock_imap.return_value = mock_conn
 
@@ -433,7 +433,7 @@ class TestCmdSetup:
         monkeypatch.chdir(temp_dir)
 
         with patch("getpass.getpass", return_value="pw"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_conn = MagicMock()
                 mock_conn.list.return_value = (
                     "OK",
@@ -462,7 +462,7 @@ class TestCmdSetup:
         monkeypatch.chdir(temp_dir)
 
         with patch("getpass.getpass", return_value="pw"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_conn = MagicMock()
                 mock_conn.list.return_value = ("OK", [b'(\\HasNoChildren) "/" "INBOX"'])
                 mock_imap.return_value = mock_conn
@@ -496,7 +496,7 @@ class TestCmdSetup:
         monkeypatch.chdir(temp_dir)
 
         with patch("getpass.getpass", return_value="secret"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_imap.return_value = MagicMock()
                 cmd_setup(mock_keychain, config, None, method="imap")
 
@@ -553,7 +553,7 @@ class TestCmdSetup:
         monkeypatch.setattr("builtins.input", lambda _: next(inputs))
 
         with patch("getpass.getpass", return_value="secret"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_imap.return_value = MagicMock()
                 cmd_setup(mock_keychain, config, config_path, method="imap")
 
@@ -591,7 +591,7 @@ class TestCmdSetup:
         monkeypatch.setattr("builtins.input", lambda _: next(inputs))
 
         with patch("getpass.getpass", return_value="secret"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_imap.return_value = MagicMock()
                 cmd_setup(mock_keychain, config, None, method="imap")
 
@@ -634,7 +634,7 @@ class TestCmdSetup:
         monkeypatch.setattr("builtins.input", lambda _: "user@gmail.com")
 
         with patch("getpass.getpass", return_value="bad-password"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_conn = MagicMock()
                 mock_conn.login.side_effect = imaplib.IMAP4.error("AUTHENTICATIONFAILED")
                 mock_imap.return_value = mock_conn
@@ -665,7 +665,7 @@ class TestCmdSetup:
         monkeypatch.chdir(temp_dir)
 
         with patch("getpass.getpass", return_value="password123"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_imap.return_value = MagicMock()
                 cmd_setup(mock_keychain, config, None, method="imap")
 
@@ -702,7 +702,7 @@ class TestCmdSetup:
         monkeypatch.setattr("builtins.input", lambda _: "user@gmail.com")
 
         with patch("getpass.getpass", return_value="password"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_imap.side_effect = OSError("Connection refused")
                 with pytest.raises(SystemExit):
                     cmd_setup(mock_keychain, {}, None, method="imap")
@@ -727,7 +727,7 @@ class TestCmdSetup:
         monkeypatch.chdir(temp_dir)
 
         with patch("getpass.getpass", return_value="password"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_imap.return_value = MagicMock()
                 cmd_setup(mock_keychain, {}, None)
 
@@ -893,7 +893,7 @@ class TestCmdSetup:
         monkeypatch.chdir(temp_dir)
 
         with patch("getpass.getpass", return_value="password"):
-            with patch("imaplib.IMAP4_SSL") as mock_imap:
+            with patch("ownmail.providers.imap.Connection") as mock_imap:
                 mock_imap.return_value = MagicMock()
                 cmd_setup(mock_keychain, {}, None, method="imap")
 
@@ -2179,6 +2179,40 @@ class TestCmdDownloadSources:
         provider.authenticate.assert_called_once()
         provider.close.assert_called_once()
         assert "Download Complete!" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("step", ["connecting", "checking for new mail"])
+    def test_unreachable_imap_source_does_not_stop_the_next_one(self, temp_dir, capsys, step):
+        """Its connection is closed, the next source is downloaded, and the run counts as failed."""
+        from ownmail.cli import cmd_download
+        from ownmail.download_progress import DownloadProgress
+        from ownmail.providers.base import ConnectionLost
+
+        archive = self._archive(temp_dir)
+        config = self._imap_config(active_downloads=True)
+        config["sources"].append({**config["sources"][0], "name": "home", "account": "bob@example.com"})
+        progress = DownloadProgress(temp_dir / "progress.json")
+        first, second = MagicMock(), MagicMock()
+        lost = ConnectionLost("The connection to imap.example.com ended")
+        if step == "connecting":
+            first.authenticate.side_effect = lost
+
+        def backup(provider, **_):
+            if provider is first:
+                raise lost
+            progress.set_active_complete(True)
+            return self._result()
+
+        with patch("ownmail.providers.imap.ImapProvider", side_effect=[first, second]):
+            with patch.object(archive, "backup", side_effect=backup):
+                assert cmd_download(archive, config, progress=progress) is False
+        progress.flush()
+        assert json.loads((temp_dir / "progress.json").read_text())["active_complete"] is False
+
+        first.close.assert_called_once()
+        second.close.assert_called_once()
+        overall = capsys.readouterr().out.split("Overall Download Summary")[1]
+        assert "Downloaded: 2 emails" in overall
+        assert "Errors: 1" in overall
 
     def test_imap_defaults(self, temp_dir):
         """Omitted host/port should fall back to the Gmail IMAP defaults."""

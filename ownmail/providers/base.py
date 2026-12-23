@@ -20,6 +20,14 @@ class TrashResult:
     reason: str | None = None
 
 
+class ConnectionLost(ConnectionError):
+    """The server cannot be reached or stopped answering, so no later request can succeed."""
+
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.results: dict = {}  # What the finished requests of a batch returned
+
+
 class EmailProvider(ABC):
     """Abstract base class for email providers.
 

@@ -1,0 +1,335 @@
+"""Tests for the IMAP connection against a local TLS server."""
+
+import datetime
+import socket
+import ssl
+import threading
+from unittest.mock import MagicMock
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
+
+from ownmail.cli import cmd_setup
+from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
+from ownmail.providers.base import ConnectionLost
+from ownmail.providers.imap import ImapProvider, connect
+
+PASSWORD = "synthetic-app-password"
+
+
+def _certificate(name, issuer=None, days_left=1):
+    """Create a certificate and key, signed by the issuer or by itself."""
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
+    issuer_cert, issuer_key = issuer or (None, key)
+    now = datetime.datetime.now(datetime.timezone.utc)
+    usage = dict.fromkeys(
+        (
+            "content_commitment",
+            "key_encipherment",
+            "data_encipherment",
+            "key_agreement",
+            "encipher_only",
+            "decipher_only",
+        ),
+        False,
+    )
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(subject)
+        .issuer_name(issuer_cert.subject if issuer_cert else subject)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - datetime.timedelta(days=2))
+        .not_valid_after(now + datetime.timedelta(days=days_left))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName(name)]), critical=False)
+        .add_extension(x509.BasicConstraints(ca=issuer is None, path_length=None), critical=True)
+        .add_extension(
+            x509.KeyUsage(digital_signature=True, key_cert_sign=issuer is None, crl_sign=issuer is None, **usage),
+            critical=True,
+        )
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(issuer_key.public_key()), critical=False)
+        .sign(issuer_key, hashes.SHA256())
+    )
+    return cert, key
+
+
+class _Server:
+    """An IMAP server that records each command and can refuse one, answer one late or say goodbye at one."""
+
+    def __init__(self, certificate, tmp_path):
+        cert, key = certificate
+        pem = tmp_path / "server.pem"
+        pem.write_bytes(
+            cert.public_bytes(serialization.Encoding.PEM)
+            + key.private_bytes(
+                serialization.Encoding.PEM,
+                serialization.PrivateFormat.PKCS8,
+                serialization.NoEncryption(),
+            )
+        )
+        self._context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self._context.load_cert_chain(pem)
+        self._listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self._listener.getsockname()[1]
+        self.received = []
+        self.late = None  # A command, the folder of a fetch, or the greeting
+        self.refused = None
+        self.leaves_at = None  # A command or the greeting
+        self.answer_late = threading.Event()
+        self._thread = threading.Thread(target=self._serve, daemon=True)
+        self._thread.start()
+
+    def _serve(self):
+        try:
+            connection, _ = self._listener.accept()
+            connection.settimeout(10)
+            with self._context.wrap_socket(connection, server_side=True) as tls:
+                if self.late == b"greeting":
+                    self.answer_late.wait(10)
+                tls.sendall(b"* BYE busy\r\n" if self.leaves_at == b"greeting" else b"* OK ready\r\n")
+                folder = b""
+                for line in tls.makefile("rb"):
+                    self.received.append(line)
+                    tag, command, *rest = line.split()
+                    if self.late in (command, folder if command == b"UID" else b""):
+                        self.answer_late.wait(10)
+                    if command == self.leaves_at:
+                        tls.sendall(b"* BYE busy\r\n")
+                        continue
+                    if command == self.refused:
+                        tls.sendall(tag + b" NO refused\r\n")
+                        continue
+                    if command == b"CAPABILITY":
+                        tls.sendall(b"* CAPABILITY IMAP4rev1\r\n")
+                    elif command == b"EXAMINE":
+                        folder = rest[0].strip(b'"')
+                        tls.sendall(b"* 1 EXISTS\r\n")
+                    elif command == b"UID":
+                        body = b"Subject: from " + folder + b"\r\n\r\n"
+                        tls.sendall(b"* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n" % (len(body), body))
+                    tls.sendall(tag + b" OK done\r\n")
+        except OSError:
+            pass  # The client refused the certificate or left
+
+    def stop(self):
+        self.answer_late.set()
+        self._thread.join(15)
+        self._listener.close()
+
+
+@pytest.fixture
+def server_for(tmp_path):
+    servers = []
+
+    def start(certificate):
+        servers.append(_Server(certificate, tmp_path))
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.stop()
+
+
+@pytest.fixture
+def authority(tmp_path, monkeypatch):
+    """A certificate authority that this process trusts."""
+    issuer = _certificate("Synthetic test authority")
+    trusted = tmp_path / "authority.pem"
+    trusted.write_bytes(issuer[0].public_bytes(serialization.Encoding.PEM))
+    monkeypatch.setenv("SSL_CERT_FILE", str(trusted))
+    return issuer
+
+
+@pytest.fixture
+def provider_for():
+    providers = []
+
+    def create(server):
+        keychain = MagicMock()
+        keychain.load_imap_password.return_value = PASSWORD
+        providers.append(ImapProvider("alice@example.com", keychain, host="localhost", port=server.port))
+        return providers[-1]
+
+    yield create
+    for provider in providers:
+        provider.close()
+
+
+def test_logs_in_to_a_server_with_a_trusted_certificate(server_for, authority, provider_for):
+    server = server_for(_certificate("localhost", authority))
+    provider_for(server).authenticate()
+    assert any(PASSWORD.encode() in line for line in server.received)
+
+
+@pytest.mark.parametrize("problem", ["self-signed", "other name", "expired"])
+def test_sends_no_password_to_an_unverified_server(server_for, authority, provider_for, tmp_path, problem):
+    certificates = {
+        "self-signed": _certificate("localhost"),
+        "other name": _certificate("mail.test", authority),
+        "expired": _certificate("localhost", authority, days_left=-1),
+    }
+    server = server_for(certificates[problem])
+    with pytest.raises(ConnectionError, match="certificate of localhost could not be verified") as error:
+        provider_for(server).authenticate()
+    server.stop()
+    assert server.received == []
+    assert PASSWORD not in str(error.value)
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="authenticating")
+    assert progress.failure_reason == FAILURE_REASONS["certificate"]
+
+
+def test_setup_saves_no_password_for_an_unverified_server(server_for, monkeypatch, tmp_path, capsys):
+    server = server_for(_certificate("localhost"))
+    answers = iter(["alice@example.com", "localhost"])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr("getpass.getpass", lambda _: PASSWORD)
+    monkeypatch.setattr("ownmail.cli.connect.__defaults__", (server.port,))
+    monkeypatch.chdir(tmp_path)
+    keychain = MagicMock()
+    with pytest.raises(SystemExit):
+        cmd_setup(keychain, {}, None, method="imap")
+    server.stop()
+    assert server.received == []
+    keychain.save_imap_password.assert_not_called()
+    output = capsys.readouterr().out
+    assert "could not be verified" in output
+    assert PASSWORD not in output
+
+
+def test_setup_finishes_when_the_server_stops_answering_after_login(
+    server_for, authority, monkeypatch, tmp_path, capsys
+):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = b"LIST"
+    answers = iter(["alice@example.com", "localhost", "synthetic", str(tmp_path / "mail")])
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr("getpass.getpass", lambda _: PASSWORD)
+    monkeypatch.setattr("ownmail.cli.connect.__defaults__", (server.port,))
+    monkeypatch.chdir(tmp_path)
+    keychain = MagicMock()
+    cmd_setup(keychain, {}, None, method="imap")
+    keychain.save_imap_password.assert_called_once_with("alice@example.com", PASSWORD)
+    assert "Setup complete" in capsys.readouterr().out
+
+
+def test_a_late_answer_is_not_taken_for_another_message(server_for, authority, provider_for, monkeypatch, tmp_path):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = b"First"
+    provider = provider_for(server)
+    provider.authenticate()
+
+    with pytest.raises(ConnectionLost, match="timed out") as error:
+        provider.download_messages_batch(["First:5"])
+    server.answer_late.set()
+    with pytest.raises(ConnectionLost):
+        provider.download_messages_batch(["Second:5"])
+    server.stop()
+    assert not any(b"Second" in line for line in server.received)
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="downloading")
+    assert progress.failure_reason == FAILURE_REASONS["timeout"]
+
+
+def test_a_timeout_keeps_the_messages_that_arrived(server_for, authority, provider_for, monkeypatch):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = b"Second"
+    provider = provider_for(server)
+    provider.authenticate()
+
+    with pytest.raises(ConnectionLost, match="timed out") as error:
+        provider.download_messages_batch(["First:5", "Second:5", "Third:5"])
+    assert error.value.results == {"First:5": (b"Subject: from First\r\n\r\n", ["First"], None)}
+    assert not any(b"Third" in line for line in server.received)
+
+
+@pytest.mark.parametrize("late", [b"greeting", b"LOGIN", b"LIST", b"EXAMINE", b"First"])
+def test_every_request_has_a_time_limit(server_for, authority, monkeypatch, tmp_path, late):
+    monkeypatch.setattr("ownmail.providers.imap.CONNECTION_TIMEOUT", 1 if late == b"greeting" else 60)
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = late
+    with pytest.raises(ConnectionLost, match="timed out") as error:
+        connection = connect("localhost", server.port)
+        connection.login("alice@example.com", PASSWORD)
+        connection.list()
+        connection.select('"First"', readonly=True)
+        connection.uid("fetch", "5", "(BODY.PEEK[])")
+    if late != b"greeting":
+        assert (b"UID" if late == b"First" else late) in server.received[-1]
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="checking")
+    assert progress.failure_reason == FAILURE_REASONS["timeout"]
+
+
+@pytest.mark.parametrize("stage", [b"greeting", b"LOGIN"])
+def test_a_server_that_leaves_is_a_network_failure(server_for, authority, provider_for, tmp_path, stage):
+    server = server_for(_certificate("localhost", authority))
+    server.leaves_at = stage
+    provider = provider_for(server)
+    with pytest.raises(ConnectionLost, match="busy" if stage == b"greeting" else "ended") as error:
+        provider.authenticate()
+    assert provider._conn is None
+    server.stop()
+    assert not any(b"LOGOUT" in line for line in server.received)
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="authenticating")
+    assert progress.failure_reason == FAILURE_REASONS["network"]
+
+
+def test_a_timeout_while_sending_is_reported_as_a_timeout(server_for, authority, tmp_path):
+    server = server_for(_certificate("localhost", authority))
+    connection = connect("localhost", server.port)
+    connection.send = MagicMock(side_effect=TimeoutError("timed out"))
+    with pytest.raises(ConnectionLost) as error:
+        connection.login("alice@example.com", PASSWORD)
+    assert connection.sock.fileno() == -1
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="checking")
+    assert progress.failure_reason == FAILURE_REASONS["timeout"]
+
+
+def test_closes_the_socket_after_a_timeout(server_for, authority, provider_for, monkeypatch):
+    monkeypatch.setattr("ownmail.providers.imap.READ_TIMEOUT", 1)
+    server = server_for(_certificate("localhost", authority))
+    server.late = b"First"
+    provider = provider_for(server)
+    provider.authenticate()
+    connection = provider._conn
+    with pytest.raises(ConnectionLost):
+        provider.download_messages_batch(["First:5"])
+    provider.close()
+    assert connection.sock.fileno() == -1
+
+
+@pytest.mark.parametrize("operation", ["download", "setup"])
+def test_closes_the_socket_after_a_refused_login(server_for, authority, provider_for, monkeypatch, tmp_path, operation):
+    opened = []
+    server = server_for(_certificate("localhost", authority))
+    server.refused = b"LOGIN"
+
+    def connect_and_record(host, *_):
+        opened.append(connect(host, server.port))
+        return opened[-1]
+
+    if operation == "download":
+        monkeypatch.setattr("ownmail.providers.imap.connect", connect_and_record)
+        with pytest.raises(RuntimeError, match="refused"):
+            provider_for(server).authenticate()
+    else:
+        monkeypatch.setattr("ownmail.cli.connect", connect_and_record)
+        answers = iter(["alice@example.com", "localhost"])
+        monkeypatch.setattr("builtins.input", lambda _: next(answers))
+        monkeypatch.setattr("getpass.getpass", lambda _: PASSWORD)
+        monkeypatch.chdir(tmp_path)
+        with pytest.raises(SystemExit):
+            cmd_setup(MagicMock(), {}, None, method="imap")
+    assert opened[0].sock.fileno() == -1

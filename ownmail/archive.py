@@ -30,7 +30,7 @@ from ownmail.database import ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
-from ownmail.providers.base import EmailProvider
+from ownmail.providers.base import ConnectionLost, EmailProvider
 from ownmail.threads import refresh_threads
 
 
@@ -545,6 +545,7 @@ class EmailArchive:
 
         # Track failed message IDs for reporting
         failed_ids: list[str] = []
+        lost: ConnectionLost | None = None
 
         if progress:
             progress.set_phase("downloading")
@@ -576,6 +577,9 @@ class EmailArchive:
                 if has_batch and len(batch_ids) > 1:
                     try:
                         batch_results = provider.download_messages_batch(batch_ids)
+                    except ConnectionLost as e:
+                        lost = e
+                        batch_results = e.results
                     except Exception as e:
                         # Entire batch failed - mark all IDs as failed and continue
                         error_msg = str(e)
@@ -594,6 +598,9 @@ class EmailArchive:
                         try:
                             raw_data, labels = provider.download_message(msg_id)
                             batch_results[msg_id] = (raw_data, labels, None)
+                        except ConnectionLost as e:
+                            lost = e
+                            break
                         except Exception as e:
                             batch_results[msg_id] = (None, [], str(e))
                             batch_errors[msg_id] = e
@@ -605,11 +612,14 @@ class EmailArchive:
 
                     current_idx = i + j + 1
                     result = batch_results.get(msg_id)
+                    if result is None and lost:
+                        continue  # Counted after the batch
 
                     if result is None or result[0] is None:
                         error_msg = result[2] if result else "Unknown error"
-                        # Treat 404 (message deleted/trashed) as a soft skip
-                        if "404" in str(error_msg) and "not found" in str(error_msg).lower():
+                        # The Gmail API answers 404 for a deleted message. Other servers
+                        # can put the same words into any error.
+                        if str(error_msg).startswith("<HttpError 404 "):
                             print(
                                 f"\r\033[K  [{current_idx}/{len(new_ids)}] skipped {msg_id} (deleted from server)",
                                 end="",
@@ -743,6 +753,15 @@ class EmailArchive:
                         if progress:
                             progress.fail("storage", errors=1)
 
+                if lost:
+                    remaining = [msg_id for msg_id in new_ids[i:] if msg_id not in batch_results]
+                    print(f"\n  Download stopped, {len(remaining)} emails left: {lost}")
+                    failed_ids.extend(remaining)
+                    error_count += len(remaining)
+                    if progress:
+                        progress.fail_exception(lost, errors=len(remaining))
+                    break
+
                 i += len(batch_ids)
 
         except Exception as error:
@@ -767,12 +786,16 @@ class EmailArchive:
         # 3. No errors (all messages downloaded successfully)
         # This ensures history_id marks a complete sync point
         if not interrupted and not since and not until and error_count == 0:
+            if not new_state:
+                try:
+                    new_state = provider.get_current_sync_state()
+                except ConnectionLost as e:
+                    print(f"\n  The next download will check all mail again: {e}")
+                    error_count += 1
+                    if progress:
+                        progress.fail_exception(e, errors=1)
             if new_state:
                 self.db.set_sync_state(account, sync_key, new_state)
-            else:
-                current_state = provider.get_current_sync_state()
-                if current_state:
-                    self.db.set_sync_state(account, sync_key, current_state)
 
         return {
             "success_count": success_count,

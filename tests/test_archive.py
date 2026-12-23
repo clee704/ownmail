@@ -19,6 +19,8 @@ from ownmail import archive as archive_module
 from ownmail.archive import EmailArchive
 from ownmail.commands import cmd_rebuild
 from ownmail.database import ArchiveDatabase
+from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
+from ownmail.providers.base import ConnectionLost
 
 
 def _eid(provider_id, account=""):
@@ -1262,6 +1264,75 @@ class TestBackupContentDedup:
         # First batch (msg0+msg1) failed, second batch (msg2+msg3) succeeded
         assert result["error_count"] == 2
         assert result["success_count"] == 2
+
+    def _imap_provider(self, count, batch_size):
+        provider = MagicMock(download_batch_size=batch_size)
+        provider.name = "imap"
+        provider.account = "alice@example.com"
+        provider.source_name = "test_source"
+        provider.get_new_message_ids.return_value = ([f"msg{n}" for n in range(count)], None)
+        provider.get_current_sync_state.return_value = "new state"
+        return provider
+
+    @pytest.mark.parametrize("batch_size", [1, 2])
+    def test_lost_connection_ends_the_download(self, temp_dir, batch_size):
+        """Messages that arrived are kept, and the others are left for the next run."""
+        archive = EmailArchive(temp_dir, {})
+        archive.db.set_sync_state("alice@example.com", "sync_state", "old state")
+        provider = self._imap_provider(6, batch_size)
+        lost = ConnectionLost("The connection to mail.example.com ended: 404 Not Found")
+        lost.__cause__ = TimeoutError("timed out")
+        messages = {f"msg{n}": (_raw_email_with_id(n), [], None) for n in range(3)}
+
+        def download(msg_id):
+            if msg_id == "msg3":
+                raise lost
+            return messages[msg_id][:2]
+
+        def download_batch(msg_ids):
+            if "msg3" in msg_ids:
+                lost.results = {"msg2": messages["msg2"]}
+                raise lost
+            return {msg_id: messages[msg_id] for msg_id in msg_ids}
+
+        provider.download_message.side_effect = download
+        provider.download_messages_batch.side_effect = download_batch
+        progress = DownloadProgress(temp_dir / "progress.json")
+
+        result = archive.backup(provider, progress=progress)
+
+        assert provider.download_message.call_count == (4 if batch_size == 1 else 0)
+        assert provider.download_messages_batch.call_count == (2 if batch_size == 2 else 0)
+        assert result["success_count"] == 3
+        assert result["error_count"] == 3
+        assert result["failed_ids"] == ["msg3", "msg4", "msg5"]
+        assert progress.errors == 3
+        assert progress.failure_reason == FAILURE_REASONS["timeout"]
+        assert archive.db.get_sync_state("alice@example.com", "sync_state") == "old state"
+
+    def test_only_a_gmail_404_means_that_a_message_was_deleted(self, temp_dir):
+        """An IMAP error with the same words is a failure, so the next run tries again."""
+        archive = EmailArchive(temp_dir, {})
+        provider = self._imap_provider(1, 1)
+        provider.download_message.side_effect = RuntimeError("Fetch failed: 404 Not Found")
+
+        result = archive.backup(provider)
+
+        assert result["failed_ids"] == ["msg0"]
+        assert archive.db.get_sync_state("alice@example.com", "sync_state") is None
+
+    def test_connection_lost_after_the_last_message(self, temp_dir):
+        """The messages are kept, and the next run checks all mail again."""
+        archive = EmailArchive(temp_dir, {})
+        provider = self._imap_provider(1, 1)
+        provider.download_message.return_value = (_raw_email_with_id(0), [])
+        provider.get_current_sync_state.side_effect = ConnectionLost("The connection ended")
+
+        result = archive.backup(provider)
+
+        assert result["success_count"] == 1
+        assert result["error_count"] == 1
+        assert archive.db.get_sync_state("alice@example.com", "sync_state") is None
 
 
 class TestArchiveTrash:
