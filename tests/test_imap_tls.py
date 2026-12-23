@@ -59,7 +59,7 @@ def _certificate(name, issuer=None, days_left=1):
 
 
 class _Server:
-    """An IMAP server that records each command and can refuse one, answer one late or leave at one."""
+    """An IMAP server that records each command and can refuse one, answer one late or say goodbye at one."""
 
     def __init__(self, certificate, tmp_path):
         cert, key = certificate
@@ -79,7 +79,7 @@ class _Server:
         self.received = []
         self.late = None  # A command, the folder of a fetch, or the greeting
         self.refused = None
-        self.leaves_at = None
+        self.leaves_at = None  # A command or the greeting
         self.answer_late = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -91,7 +91,7 @@ class _Server:
             with self._context.wrap_socket(connection, server_side=True) as tls:
                 if self.late == b"greeting":
                     self.answer_late.wait(10)
-                tls.sendall(b"* OK ready\r\n")
+                tls.sendall(b"* BYE busy\r\n" if self.leaves_at == b"greeting" else b"* OK ready\r\n")
                 folder = b""
                 for line in tls.makefile("rb"):
                     self.received.append(line)
@@ -99,7 +99,8 @@ class _Server:
                     if self.late in (command, folder if command == b"UID" else b""):
                         self.answer_late.wait(10)
                     if command == self.leaves_at:
-                        return
+                        tls.sendall(b"* BYE busy\r\n")
+                        continue
                     if command == self.refused:
                         tls.sendall(tag + b" NO refused\r\n")
                         continue
@@ -269,16 +270,31 @@ def test_every_request_has_a_time_limit(server_for, authority, monkeypatch, tmp_
     assert progress.failure_reason == FAILURE_REASONS["timeout"]
 
 
-def test_a_disconnect_during_login_is_a_network_failure(server_for, authority, provider_for, tmp_path):
+@pytest.mark.parametrize("stage", [b"greeting", b"LOGIN"])
+def test_a_server_that_leaves_is_a_network_failure(server_for, authority, provider_for, tmp_path, stage):
     server = server_for(_certificate("localhost", authority))
-    server.leaves_at = b"LOGIN"
+    server.leaves_at = stage
     provider = provider_for(server)
-    with pytest.raises(ConnectionLost) as error:
+    with pytest.raises(ConnectionLost, match="busy" if stage == b"greeting" else "ended") as error:
         provider.authenticate()
     assert provider._conn is None
+    server.stop()
+    assert not any(b"LOGOUT" in line for line in server.received)
     progress = DownloadProgress(tmp_path / "progress.json")
     progress.fail_exception(error.value, context="authenticating")
     assert progress.failure_reason == FAILURE_REASONS["network"]
+
+
+def test_a_timeout_while_sending_is_reported_as_a_timeout(server_for, authority, tmp_path):
+    server = server_for(_certificate("localhost", authority))
+    connection = connect("localhost", server.port)
+    connection.send = MagicMock(side_effect=TimeoutError("timed out"))
+    with pytest.raises(ConnectionLost) as error:
+        connection.login("alice@example.com", PASSWORD)
+    assert connection.sock.fileno() == -1
+    progress = DownloadProgress(tmp_path / "progress.json")
+    progress.fail_exception(error.value, context="checking")
+    assert progress.failure_reason == FAILURE_REASONS["timeout"]
 
 
 def test_closes_the_socket_after_a_timeout(server_for, authority, provider_for, monkeypatch):

@@ -575,6 +575,8 @@ def read_messages(provider, message_ids):
             result[message_id] = LiveLookupError("IMAP folder listing failed")
             result[message_id].__cause__ = error
         return result
+    exceptional = {folder: state for folder, state in folders.items() if state.unfinished or state.uncertain}
+    needs_state_check = provider._is_gmail() and exceptional
     checked_groups = []
     for (folder, validity), ids in groups.items():
         try:
@@ -599,12 +601,13 @@ def read_messages(provider, message_ids):
                 except Exception as error:
                     result.update(dict.fromkeys((ids[uid] for uid in batch), error))
             checked_groups.append((folder, validity, ids))
-        except ConnectionLost:
+        except ConnectionLost as error:
+            if not needs_state_check:
+                error.results = result
             raise
         except Exception as error:
             result.update(dict.fromkeys(ids.values(), error))
-    exceptional = {folder: state for folder, state in folders.items() if state.unfinished or state.uncertain}
-    if provider._is_gmail() and exceptional:
+    if needs_state_check:
         try:
             memberships = {}
             tokens = {

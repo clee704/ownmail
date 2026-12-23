@@ -2184,11 +2184,13 @@ class TestCmdDownloadSources:
     def test_unreachable_imap_source_does_not_stop_the_next_one(self, temp_dir, capsys, step):
         """Its connection is closed, the next source is downloaded, and the run counts as failed."""
         from ownmail.cli import cmd_download
+        from ownmail.download_progress import DownloadProgress
         from ownmail.providers.base import ConnectionLost
 
         archive = self._archive(temp_dir)
-        config = self._imap_config()
+        config = self._imap_config(active_downloads=True)
         config["sources"].append({**config["sources"][0], "name": "home", "account": "bob@example.com"})
+        progress = DownloadProgress(temp_dir / "progress.json")
         first, second = MagicMock(), MagicMock()
         lost = ConnectionLost("The connection to imap.example.com ended")
         if step == "connecting":
@@ -2197,11 +2199,14 @@ class TestCmdDownloadSources:
         def backup(provider, **_):
             if provider is first:
                 raise lost
+            progress.set_active_complete(True)
             return self._result()
 
         with patch("ownmail.providers.imap.ImapProvider", side_effect=[first, second]):
             with patch.object(archive, "backup", side_effect=backup):
-                assert cmd_download(archive, config) is False
+                assert cmd_download(archive, config, progress=progress) is False
+        progress.flush()
+        assert json.loads((temp_dir / "progress.json").read_text())["active_complete"] is False
 
         first.close.assert_called_once()
         second.close.assert_called_once()

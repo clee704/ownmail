@@ -25,7 +25,7 @@ class ConnectionLost(ConnectionError):
 
     def __init__(self, message: str):
         super().__init__(message)
-        self.results: dict = {}  # What a batch received before the connection ended
+        self.results: dict = {}  # What the finished requests of a batch returned
 
 
 class EmailProvider(ABC):

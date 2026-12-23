@@ -11,7 +11,6 @@ import functools
 import imaplib
 import json
 import re
-import socket
 import ssl
 import time
 from email.parser import BytesHeaderParser
@@ -48,23 +47,11 @@ _ALL_MAIL_ROLE_SEARCH = {
 }
 
 
-class _ImapSocket(ssl.SSLSocket):
-    """A socket that ends its connection once a read has timed out.
-
-    The answer to a timed-out command can still arrive. On a connection that
-    stayed usable, the next command would take it as its own, and a message
-    could be saved under the ID of another.
-    """
-
-    def read(self, *args):
-        try:
-            return super().read(*args)
-        except TimeoutError:
-            try:
-                self.shutdown(socket.SHUT_RDWR)
-            except OSError:
-                pass
-            raise
+def _close_socket(conn: imaplib.IMAP4) -> None:
+    try:
+        conn.shutdown()
+    except OSError:
+        pass
 
 
 def _request(name: str):
@@ -75,7 +62,12 @@ def _request(name: str):
         try:
             return method(self, *args, **kwargs)
         except (OSError, imaplib.IMAP4.abort) as e:
-            raise ConnectionLost(f"The connection to {self.host} ended: {e}") from e
+            # The answer to a timed-out command can still arrive. The next command would
+            # take it as its own, and a message could be saved under the ID of another.
+            _close_socket(self)
+            # imaplib hides a timeout while sending behind an abort
+            cause = e.__context__ if isinstance(e.__context__, TimeoutError) else e
+            raise ConnectionLost(f"The connection to {self.host} ended: {e}") from cause
 
     return request
 
@@ -93,14 +85,13 @@ def connect(host: str, port: int = DEFAULT_PORT) -> Connection:
     """Open an IMAP connection to a server that proves it is the named host."""
     # Without a context, imaplib accepts any certificate
     context = ssl.create_default_context()
-    context.sslsocket_class = _ImapSocket
     try:
         mail = Connection(host, port, ssl_context=context, timeout=CONNECTION_TIMEOUT)
     except ssl.SSLCertVerificationError as e:
         raise ConnectionLost(
             f"The certificate of {host} could not be verified, so no password was sent: {e.verify_message}"
         ) from e
-    except (OSError, imaplib.IMAP4.abort) as e:
+    except (OSError, imaplib.IMAP4.error) as e:
         raise ConnectionLost(f"Could not connect to {host}: {e}") from e
     mail.sock.settimeout(READ_TIMEOUT)
     return mail
@@ -111,10 +102,7 @@ def disconnect(conn: imaplib.IMAP4) -> None:
     try:
         conn.logout()
     except Exception:
-        try:
-            conn.shutdown()
-        except OSError:
-            pass
+        _close_socket(conn)
 
 
 def parse_list_response(folder_data) -> list[tuple[str, str, str]]:
@@ -1048,7 +1036,7 @@ class ImapProvider(EmailProvider):
             Dict mapping msg_id -> (raw_data, labels, error_msg)
 
         Raises:
-            ConnectionLost: The connection ended. Its results hold what arrived before.
+            ConnectionLost: The connection ended. Its results hold the answers of the requests before.
         """
         results: dict[str, tuple[bytes | None, list[str], str | None]] = {}
 

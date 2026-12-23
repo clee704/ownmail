@@ -52,6 +52,36 @@ def test_no_request_follows_a_lost_connection(operation):
         assert len(provider._conn.commands) == last
 
 
+def test_the_messages_of_finished_folders_are_archived(tmp_path):
+    archive = EmailArchive(tmp_path / "archive")
+    provider = provider_for({"First": [1], "Second": [2], "Third": [3]})
+    snapshot = provider.list_live_messages(incremental=True)
+    listing = len(provider._conn.commands)
+    ids = [message.message_id for message in snapshot.messages]
+    # Reading lists the folders, then selects, searches and fetches in each
+    provider._conn.commands = Commands(last=1 + 3 + 1)
+    with pytest.raises(ConnectionLost) as error:
+        provider.read_live_messages(ids)
+    assert list(error.value.results) == ids[:1]
+
+    provider._conn.commands = Commands(last=listing + 1 + 3 + 1)
+    result = archive.backup(provider, active_downloads=True)
+    assert result["success_count"] == result["error_count"] == 1
+    assert result["failed_ids"] == ["source"]
+
+    provider._conn.commands = []
+    assert archive.backup(provider, active_downloads=True)["success_count"] == 2
+
+
+def test_messages_without_a_state_check_are_not_archived():
+    provider = gmail_provider()
+    ids = [_message_id("All Mail", "10", 1), _message_id("Later", "10", 1)]
+    provider._conn.commands = Commands(last=1 + 3 + 1)
+    with pytest.raises(ConnectionLost) as error:
+        provider.read_live_messages(ids)
+    assert error.value.results == {}
+
+
 @pytest.mark.parametrize("command", ["list", "fetch"])
 def test_a_lost_connection_keeps_the_cached_mail_and_the_cursor(tmp_path, command):
     archive = EmailArchive(tmp_path / "archive")

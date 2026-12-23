@@ -180,12 +180,15 @@ def _read_messages(provider, message_ids, *, progress=None):
             if progress:
                 progress.flush()
             continue
+        lost = None
         try:
             results = reader(batch)
             if not isinstance(results, dict) or results.keys() - set(batch):
                 raise LiveLookupError("Server returned an unscoped content batch")
-        except ConnectionLost:
-            raise
+        except ConnectionLost as error:
+            lost = error
+            results = error.results
+            batch = [message_id for message_id in batch if message_id in results]
         except Exception as error:
             results = dict.fromkeys(batch, error)
         for message_id in batch:
@@ -196,6 +199,8 @@ def _read_messages(provider, message_ids, *, progress=None):
         if progress:
             # Publish completed work before the next network batch can block.
             progress.flush()
+        if lost:
+            raise lost
 
 
 def sync_live(archive, provider, *, since=None, until=None, progress=None) -> dict:
@@ -298,10 +303,9 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
         pending = []
 
         def read_pending():
-            for listed, (_, value) in zip(
-                pending, _read_messages(provider, [item.message_id for item in pending], progress=progress)
-            ):
-                yield listed, value
+            listed_by_id = {item.message_id: item for item in pending}
+            for message_id, value in _read_messages(provider, list(listed_by_id), progress=progress):
+                yield listed_by_id[message_id], value
             if pending and progress:
                 progress.flush()
             pending.clear()

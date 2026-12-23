@@ -635,6 +635,8 @@ def cmd_download(
                     print(f"❌ Error: {e}\n")
                     total_errors += 1
                     if progress:
+                        if source.get("active_downloads"):
+                            progress.set_active_complete(False)
                         progress.fail_exception(e, errors=1)
                     continue
                 finally:
