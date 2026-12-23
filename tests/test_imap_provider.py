@@ -2583,10 +2583,10 @@ class TestImapSkippedMail:
         provider = _imap_provider(server)
         server.refused = {"Work"}
 
-        ids, state = self._run(provider, None)
-        assert ids == ["Sent:1"]
-        server.refused = set()
-        assert self._run(provider, state)[0] == ["Work:1"]
+        ids, state = provider.get_new_message_ids(None)
+        assert (ids, state) == (["Sent:1"], None)
+        server.refused = set()  # Open again before the run records its position
+        assert self._run(provider, provider.get_current_sync_state())[0] == ["Work:1"]
 
     @pytest.mark.parametrize("state", [None, _EMPTY_WATERMARKS], ids=["full", "incremental"])
     @pytest.mark.parametrize(

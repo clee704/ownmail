@@ -8,7 +8,7 @@ import hashlib
 from email.message import Message
 from email.parser import BytesHeaderParser
 
-SENDER_HEADERS = ("from", "to", "cc", "date", "subject")
+SENDER_HEADERS = ("from", "to", "cc", "date", "subject", "content-type", "content-transfer-encoding")
 
 
 def sender_headers(message: Message) -> tuple[tuple[str, str], ...]:

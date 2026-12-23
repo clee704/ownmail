@@ -2543,8 +2543,10 @@ class TestReusedMessageId:
             # Text that a parser takes as the body although no blank line precedes it
             HEADERS + b"no header\n\nBody\n",
             ORIGINAL.replace(b"Body", b"\xe9"),
+            HEADERS + b"Content-Transfer-Encoding: base64\n\nBody\n",
+            HEADERS + b"Content-Type: text/html\n\nBody\n",
         ],
-        ids=["body", "subject", "recipient", "malformed headers", "raw byte"],
+        ids=["body", "subject", "recipient", "malformed headers", "raw byte", "encoding", "type"],
     )
     def test_different_messages_are_both_kept(self, temp_dir, other):
         archive = EmailArchive(temp_dir / "archive")
