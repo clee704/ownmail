@@ -297,6 +297,14 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zi | TASK-193 | medium | Found in the connector test of TASK-159.3: some bodies are mostly markup and lose their end at the size limit |
 | 23zj | TASK-192 | medium | Needs the user's decision: one unknown tag keeps a message out of the archive |
 | 23zk | TASK-194 | high | The IMAP password goes to any server that answers, whatever its certificate; credential handling, so it needs approval and a PR |
+| 23zl | TASK-195 | high | A scan could record mail as seen that it never listed |
+| 23zm | TASK-196 | high | One message could hold the reader for minutes |
+| 23zn | TASK-197 | high | Another site could frame the reader and guess search results |
+| 23zo | TASK-198 | medium | Saving could replace a config that it could not read |
+| 23zp | TASK-199 | medium | Other accounts on the computer could read the index |
+| 23zq | TASK-200 | medium | Mail could send control codes to the terminal |
+| 23zr | TASK-201 | low | CI needs no write access |
+| 23zs | TASK-202 | medium | Setup ran install scripts of unpinned packages |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
