@@ -47,6 +47,10 @@ Filed, each with strict xfail cases: TASK-162 (UTF-8 bodies in unlisted scripts)
 Intended differences, pinned in DIFFERENCES: a prefix needs *, a file name written as one word matches only from its start, attachment contents and link targets are not indexed, to: covers Cc and Bcc instead of cc: and bcc:, and from: takes no space before its value.
 
 Verified in a temporary copy: undoing each query fix, removing stemming, accent folding, Cc, attachment names, MIME decoding or HTML stripping each failed the matching cases, and a trial fix for TASK-163 turned its xfails into failures.
+
+Comparison on real mail, 2026-12-25: the same searches ran in ownmail, Gmail and Apple Mail on one account. Gmail and ownmail results were matched by message ID; Apple Mail was compared by result counts and by reading a few results. Every Gmail conversation in the comparison was in the ownmail archive, so each difference came from search. For most ordinary words, phrases, senders, subjects and file names, ownmail and Gmail agreed on nearly every conversation. The gaps are TASK-206 to TASK-212.
+
+Two results that need no task. Korean: Apple Mail found far fewer messages than ownmail and Gmail for the two words tried. Because ownmail matches Korean text at any position, 회의 also finds 위원회의, which Gmail leaves out; this follows from TASK-165 and avoids missed mail. The order of results was not compared.
 <!-- SECTION:NOTES:END -->
 
 ## Final Summary

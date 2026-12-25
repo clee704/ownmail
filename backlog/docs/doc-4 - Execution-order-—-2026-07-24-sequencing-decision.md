@@ -307,6 +307,13 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zs | TASK-202 | medium | Setup ran install scripts of unpinned packages |
 | 23zt | TASK-203 | medium | Found in the TASK-195 review: after a filter change, every later run scans the whole mailbox |
 | 23zu | TASK-204 | medium | Found in the TASK-195 review: a rebuilt IMAP folder can hide new mail behind a reused UID |
+| 23zv | TASK-208 | medium | Found by comparing with Gmail and Apple Mail on real mail: Gmail operators fail without saying so |
+| 23zw | TASK-209 | medium | Found in the same comparison: date searches use UTC while the reader shows local dates |
+| 23zx | TASK-206 | medium | Found in the same comparison: a misspelled search gives nothing; both other apps help |
+| 23zy | TASK-207 | medium | Needs the user's decision: the most common reason for a missed message; PDF needs a new dependency |
+| 23zz | TASK-210 | medium | Found in the same comparison; land with TASK-207 before one index rebuild |
+| 23zza | TASK-212 | medium | Needs the user's decision: reservation also finds every "All rights reserved" |
+| 23zzb | TASK-211 | low | Found in the same comparison: wi-fi and wifi find different mail |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
@@ -367,6 +374,11 @@ benefits only after a full index rebuild. Land them before one rebuild.
 TASK-169, found by TASK-162, needs the same rebuild. So does TASK-167: adding
 completions at query time returned unrelated mail, and its recommended fix now
 adds unstemmed words to the index.
+
+TASK-206 through TASK-212 (filed 2026-12-25) come from running the same
+searches in ownmail, Gmail and Apple Mail on a real archive. TASK-207 and
+TASK-210 change indexed text, and TASK-211 and TASK-212 may, depending on the
+option chosen. Decide those before the next index rebuild.
 
 ## Keeping this current
 
