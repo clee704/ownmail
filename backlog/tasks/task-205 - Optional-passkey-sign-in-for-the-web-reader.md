@@ -35,6 +35,10 @@ decision-2 records the design and replaces decision-1. The gate runs right after
 
 Sessions are rows in the passkey store that hold only the token's digest. Removing a passkey deletes them. The time of last use is written at most once an hour, so the idle limit can end a session up to an hour early.
 
+The first web sign-in creates the sessions table, so an MCP server keeps working with a store that it cannot write to.
+
+An enrollment link has a random query. Links that differ only after the # do not load in a tab that already shows the page.
+
 The MCP server's answers are unchanged except in one case: an answer without its ceremony cookie that also names no valid link or approval request now gets 403 where it got 400 or 401.
 
 Waitress accepts 100 connections and calls the app only after a request has arrived in full, so stalled requests can use them all up without a session. The setup guide has the proxy buffer requests, which prevents this for everyone who comes through it.

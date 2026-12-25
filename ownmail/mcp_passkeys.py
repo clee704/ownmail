@@ -69,6 +69,7 @@ COMMIT;
 
 # Releases that know nothing of web sessions accept only version 2 and ignore this table, so
 # the version stays the same and going back to one of them keeps every passkey working.
+# Only a web sign-in creates it, because the MCP server can run with a store it cannot write to.
 SESSION_SCHEMA = """
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS sessions (
@@ -160,8 +161,6 @@ class PasskeyStore:
                     db.executescript(OAUTH_SCHEMA)
                 if db.execute("PRAGMA user_version").fetchone()[0] != 2:
                     raise StoreUnavailable
-                if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sessions'").fetchone():
-                    db.executescript(SESSION_SCHEMA)
                 db.execute(
                     "SELECT id, host, label, credential_id, public_key, user_handle, sign_count, created, last_used FROM passkeys LIMIT 1"
                 )
@@ -171,7 +170,6 @@ class PasskeyStore:
                     "SELECT id, client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit FROM grants LIMIT 1"
                 )
                 db.execute("SELECT digest, grant_id, kind, expires, used FROM tokens LIMIT 1")
-                db.execute("SELECT digest, passkey_id, created, last_used FROM sessions LIMIT 1")
                 db.execute("PRAGMA foreign_keys = ON")
                 yield db
         except (OSError, sqlite3.Error) as error:
@@ -198,7 +196,8 @@ class PasskeyStore:
         with self.connect(create=True) as db:
             db.execute("DELETE FROM enrollments WHERE expires <= ?", (now,))
             db.execute("INSERT INTO enrollments VALUES (?, ?, ?, ?)", (token_digest(token), host, label, now + 600))
-        return f"https://{host}/passkey#enroll={token}"
+        # A tab that already shows the page loads the link only when more than the part after # differs.
+        return f"https://{host}/passkey?link={secrets.token_hex(4)}#enroll={token}"
 
     def enrollment(self, host: str, digest: bytes) -> str:
         with self.connect() as db:
@@ -264,6 +263,7 @@ class PasskeyStore:
         token = secrets.token_urlsafe(32)
         now = int(time.time())
         with self.connect() as db:
+            db.executescript(SESSION_SCHEMA)
             db.execute(
                 "DELETE FROM sessions WHERE created <= ? OR last_used <= ?",
                 (now - SESSION_LIFETIME, now - SESSION_IDLE),
@@ -284,6 +284,8 @@ class PasskeyStore:
             return False
         now = int(time.time())
         with self.connect() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sessions'").fetchone():
+                return False
             row = db.execute(
                 """SELECT sessions.last_used FROM sessions JOIN passkeys ON passkeys.id = passkey_id
                    WHERE digest = ? AND host = ? AND sessions.created > ? AND sessions.last_used > ?""",

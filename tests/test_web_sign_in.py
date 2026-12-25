@@ -304,10 +304,17 @@ def test_page_names_the_enroll_command_until_the_address_has_a_passkey(app, stor
     assert response.status_code == 403 and f"ownmail passkey enroll --host {HOST}" in response.text
 
 
-def test_store_from_before_web_sessions_keeps_its_passkeys(app, device, store):
+def test_store_from_before_web_sessions_is_only_read_until_a_sign_in(app, device, store):
     with sqlite3.connect(store.path) as db:
-        db.execute("DROP TABLE sessions")
+        db.execute("DROP TABLE IF EXISTS sessions")
+    before = store.path.read_bytes()
+    store.path.chmod(0o400)
+    assert [key["label"] for key in store.list_keys()] == ["Phone"]
     browser = Browser(app)
+    browser.session = "x" * 43
+    assert not browser.signed_in()
+    assert store.path.read_bytes() == before
+    store.path.chmod(0o600)
     assert browser.sign_in(device).status_code == 200 and browser.signed_in()
     with sqlite3.connect(store.path) as db:
         # Earlier releases open only this version, so going back to one keeps the passkeys usable.

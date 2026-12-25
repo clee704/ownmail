@@ -53,10 +53,19 @@ const read = async () => JSON.parse((await lines.next()).value);
             hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true
         }});
         const signIn = page.getByRole('button', {name: 'Sign in with passkey'});
+        const create = page.getByRole('button', {name: 'Create passkey'});
+        const expired = page.getByRole('status').filter({hasText: 'This page expired. Reload it and try again.'});
 
         await page.goto(link);
         assert.equal(page.url(), 'https://mail.example/passkey');
-        await page.getByRole('button', {name: 'Create passkey'}).click();
+        // Reloading an expired page, as it says to do, keeps the link.
+        await context.clearCookies();
+        await create.click();
+        await expired.waitFor();
+        await page.reload();
+        await create.waitFor();
+        assert.equal(page.url(), 'https://mail.example/passkey');
+        await create.click();
         // A new passkey leads to sign-in, which leads to the archive.
         await signIn.click();
         await page.waitForURL('https://mail.example/search');
@@ -75,13 +84,16 @@ const read = async () => JSON.parse((await lines.next()).value);
         await page.goto('https://mail.example/passkey');
         await context.clearCookies();
         await signIn.click();
-        await page.getByRole('status').filter({hasText: 'This page expired. Reload it and try again.'}).waitFor();
+        await expired.waitFor();
         await page.reload();
         await signIn.click();
         await page.waitForURL('https://mail.example/search');
 
+        // A link opens in a tab that already shows the page.
+        await page.goto('https://mail.example/passkey');
+        await signIn.waitFor();
         await page.goto(link);
-        await page.getByRole('button', {name: 'Create passkey'}).click();
+        await create.click();
         await page.getByRole('status').filter({hasText: 'This link is no longer valid.'}).waitFor();
         assert.deepEqual(errors, []);
     } finally {
