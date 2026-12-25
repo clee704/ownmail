@@ -29,7 +29,7 @@ const read = async () => JSON.parse((await lines.next()).value);
             if (url.origin === 'https://client.example') return route.fulfill({body: 'connected'});
             if (url.origin !== 'https://mail.example') return route.abort();
             assert.ok(!url.hash);
-            assert.ok(!url.search || url.pathname === '/passkey/approve');
+            assert.ok(/^(\?link=[0-9a-f]{8})?$/.test(url.search) || url.pathname === '/passkey/approve');
             process.stdout.write(JSON.stringify({url: url.pathname + url.search, method: request.method(),
                 headers: await request.allHeaders(), content: request.postData()}) + '\n');
             await route.fulfill(await read());

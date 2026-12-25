@@ -320,8 +320,8 @@ Without `--public-url`, anyone who can reach the server can read the archive, so
 `--host` accepts only a loopback address, and requests whose `Host` or `Origin`
 header names another site are rejected. **Do not forward this mode through a
 proxy.** A configuration error stops the server at startup; Ctrl-C stops it.
-Restart it after changing the configuration. Without the extra, every
-`ownmail mcp` command prints the install command and exits nonzero.
+Restart it after changing the configuration. Without the extra,
+`ownmail mcp serve` prints the install command and exits nonzero.
 
 ### Connect Claude or another remote MCP client
 
@@ -387,12 +387,14 @@ ownmail mcp passkey reset --yes  # remove all passkeys and pending links
 
 Removing a passkey leaves existing connections working, and disconnecting in the
 client may too. Use `revoke` to be sure that access has ended. These commands
-take effect without a restart.
+take effect without a restart. `ownmail passkey` is the same command as
+`ownmail mcp passkey`: the store also holds the passkeys for
+[web sign-in](docs/setup.md#passkey-sign-in), so `reset` removes those too.
 
 Enrollment creates `ownmail-mcp-auth.db` beside `ownmail.db`. It holds passkeys,
-clients and token digests and cannot be rebuilt from the archive. If you lose it,
-enroll and connect again. While it is missing or unreadable, the public server
-answers every request with HTTP 503.
+clients, web sessions and token digests and cannot be rebuilt from the archive.
+If you lose it, enroll and connect again. While it is missing or unreadable, the
+public server answers every request with HTTP 503.
 
 ## Export
 
@@ -520,7 +522,7 @@ ownmail keeps the Chromium sandbox enabled.
 | `serve` | Open the web interface |
 | `search "query"` | Search from the terminal |
 | `mcp serve` | Serve read-only search and read tools over MCP (`ownmail[mcp]`) |
-| `mcp passkey` | Enroll, list, remove or reset passkeys on the host |
+| `passkey` | Enroll, list, remove or reset the passkeys for web sign-in and MCP approval; same as `mcp passkey` |
 | `mcp revoke` | End every MCP connection and forget every client |
 | `export --output PATH` | Export matching archived messages as mbox or PDF |
 | `import <path>` | Import external `.eml` files |
@@ -572,9 +574,11 @@ for plain-text messages, the body; for HTML messages it prints a note that
 points to the Print action, because browsers do not split the reader's message
 frame across pages.
 
-The server listens on localhost by default and has no built-in login. If you
-make it reachable from other devices, control access through a trusted network
-or an authenticated proxy, and list the names and addresses browsers use in
+The server listens on localhost by default and lets in anyone who can reach it.
+If you make it reachable from other devices, control access through a trusted
+network or an authenticated proxy, or turn on
+[passkey sign-in](docs/setup.md#passkey-sign-in) behind an HTTPS proxy. Without
+sign-in, list the names and addresses browsers use in
 [`web.allowed_hosts`](docs/setup.md#allowed-hosts); requests addressed to any
 other host get `400 Bad Request`. Home Screen access uses the same server; it
 does not store an offline archive on the phone.

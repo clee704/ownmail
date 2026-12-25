@@ -16,7 +16,7 @@
   </style>
 </head>
 <body>
-  <main data-approval="{{ approval }}">
+  <main data-approval="{{ approval }}" data-reader="{{ reader }}">
     <strong>ownmail</strong>
     <h1>Passkey</h1>
     <p id="site"></p>
@@ -24,20 +24,24 @@
     <p id="status" role="status">Enable JavaScript to use a passkey.</p>
   </main>
   <script nonce="{{ nonce }}">
-    const approval = JSON.parse(document.querySelector("main").dataset.approval);
+    const {approval, reader} = Object.fromEntries(
+      Object.entries(document.querySelector("main").dataset).map(([name, value]) => [name, JSON.parse(value)]));
     const token = new URLSearchParams(location.hash.slice(1)).get("enroll");
     const action = approval ? "approve" : token ? "enroll" : "sign-in";
     const subject = approval ? {request: approval.request} : token ? {token} : {};
-    // Hide the enrollment link. The approval page keeps its address so that it can be reloaded.
-    if (!approval) history.replaceState(null, "", location.pathname);
+    const link = location.href;
+    // Hide the enrollment link. The approval page keeps its address, and sign-in keeps the page to
+    // return to, so that both can be reloaded.
+    if (token || !(approval || reader)) history.replaceState(null, "", location.pathname);
     const button = document.querySelector("button");
     const status = document.querySelector("#status");
     const [title, label, done, refused] = {
       "approve": [`Let ${approval?.destination} read your mail?`, "Approve with passkey", "Approved. Returning to your app…",
                   "This request is no longer valid. Connect again from your app."],
       "enroll": ["Create a passkey", "Create passkey", "Passkey created. You can close this page.",
-                 "This link is no longer valid. Run ownmail mcp passkey enroll on the host for a new link."],
-      "sign-in": ["Verify your passkey", "Verify passkey", "Passkey verified. You can close this page."]
+                 "This link is no longer valid. Run the enroll command on the host for a new link."],
+      "sign-in": reader ? ["Sign in", "Sign in with passkey", "Signed in."]
+                        : ["Verify your passkey", "Verify passkey", "Passkey verified. You can close this page."]
     }[action];
     document.querySelector("h1").textContent = title;
     document.querySelector("#site").textContent = approval
@@ -55,10 +59,10 @@
 
     async function post(suffix, data) {
       const response = await fetch("/passkey/" + action + suffix, {
-        method: "POST", headers: {"Content-Type": "application/json"},
+        method: "POST", headers: {"Content-Type": "application/json", ...(reader && {"X-CSRF-Token": reader.csrf})},
         body: JSON.stringify(data), redirect: "error"
       });
-      if (!response.ok) throw response.status;
+      if (!response.ok) throw response.headers.get("X-CSRF-Rejected") ? "expired" : response.status;
       return response.json();
     }
 
@@ -73,13 +77,18 @@
         const result = await post("", {...subject, credential});
         button.hidden = true;
         status.textContent = done;
-        if (result.redirect) location.replace(result.redirect);
+        // A new passkey can sign in to the reader at once.
+        const next = reader && (action === "enroll" ? "/passkey" : reader.next);
+        if (next || result.redirect) location.replace(next || result.redirect);
       } catch (error) {
         if (error === 403 && refused) {
           button.hidden = true;
           status.textContent = refused;
         } else {
-          status.textContent = error === 503 ? "The passkey store is unavailable." : "Could not use the passkey. Try again.";
+          // The reload that this message asks for needs the enrollment link back.
+          if (error === "expired") history.replaceState(null, "", link);
+          status.textContent = error === 503 ? "The passkey store is unavailable."
+            : error === "expired" ? "This page expired. Reload it and try again." : "Could not use the passkey. Try again.";
           button.disabled = false;
         }
       }

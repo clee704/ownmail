@@ -1,4 +1,4 @@
-"""Host header allowlist for the web interface."""
+"""Host header allowlist and local URL checks for the web interface."""
 
 import ipaddress
 import re
@@ -92,6 +92,18 @@ def browser_url(bind, port, allowed_hosts):
         if value in allowed_hosts and value.endswith(f":{port}"):
             return f"http://{value}"
     return None
+
+
+def has_ambiguous_url_characters(url: str) -> bool:
+    """Whether a browser may read url differently from urlsplit."""
+    # Browsers drop tabs and newlines and read a backslash as a slash.
+    return "\\" in url or any(ord(char) < 32 or ord(char) == 127 for char in url)
+
+
+def is_local_path(url: str) -> bool:
+    """Whether a browser resolves url to a path on the current origin."""
+    # Any run of two or more leading slashes names another host.
+    return url.startswith("/") and not url.startswith("//") and not has_ambiguous_url_characters(url)
 
 
 def register_host_check(app):

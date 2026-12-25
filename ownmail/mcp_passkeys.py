@@ -1,4 +1,4 @@
-"""Host-managed MCP auth store: passkeys, enrollment links and OAuth tables."""
+"""Host-managed auth store of the MCP server and the web reader: passkeys, enrollment links, OAuth and sessions."""
 
 import hashlib
 import os
@@ -66,6 +66,25 @@ CREATE TABLE IF NOT EXISTS tokens (
 PRAGMA user_version = 2;
 COMMIT;
 """
+
+# Releases that know nothing of web sessions accept only version 2 and ignore this table, so
+# the version stays the same and going back to one of them keeps every passkey working.
+# Only a web sign-in creates it, because the MCP server can run with a store it cannot write to.
+SESSION_SCHEMA = """
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS sessions (
+    digest BLOB PRIMARY KEY NOT NULL,
+    passkey_id INTEGER NOT NULL REFERENCES passkeys(id) ON DELETE CASCADE,
+    created INTEGER NOT NULL,
+    last_used INTEGER NOT NULL
+);
+COMMIT;
+"""
+
+SESSION_LIFETIME = 30 * 24 * 3600
+SESSION_IDLE = 14 * 24 * 3600
+# Browsing would otherwise write to the store on every request.
+SESSION_USE_INTERVAL = 3600
 
 
 class StoreUnavailable(Exception):
@@ -177,7 +196,8 @@ class PasskeyStore:
         with self.connect(create=True) as db:
             db.execute("DELETE FROM enrollments WHERE expires <= ?", (now,))
             db.execute("INSERT INTO enrollments VALUES (?, ?, ?, ?)", (token_digest(token), host, label, now + 600))
-        return f"https://{host}/passkey#enroll={token}"
+        # A tab that already shows the page loads the link only when more than the part after # differs.
+        return f"https://{host}/passkey?link={secrets.token_hex(4)}#enroll={token}"
 
     def enrollment(self, host: str, digest: bytes) -> str:
         with self.connect() as db:
@@ -238,6 +258,47 @@ class PasskeyStore:
             if not result.rowcount:
                 raise Refused
 
+    def start_session(self, key_id: int, previous: str | None) -> str:
+        """Return the token of a new session, which replaces the browser's previous one."""
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        with self.connect() as db:
+            db.executescript(SESSION_SCHEMA)
+            db.execute(
+                "DELETE FROM sessions WHERE created <= ? OR last_used <= ?",
+                (now - SESSION_LIFETIME, now - SESSION_IDLE),
+            )
+            _delete_session(db, previous)
+            try:
+                db.execute("INSERT INTO sessions VALUES (?, ?, ?, ?)", (token_digest(token), key_id, now, now))
+            except sqlite3.IntegrityError as error:
+                # The passkey was removed after its answer was verified.
+                raise Refused from error
+        return token
+
+    def use_session(self, host: str, token: str | None) -> bool:
+        """Whether token names a live session of a passkey enrolled for host."""
+        try:
+            digest = token_digest(token)
+        except Refused:
+            return False
+        now = int(time.time())
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'sessions'").fetchone():
+                return False
+            row = db.execute(
+                """SELECT sessions.last_used FROM sessions JOIN passkeys ON passkeys.id = passkey_id
+                   WHERE digest = ? AND host = ? AND sessions.created > ? AND sessions.last_used > ?""",
+                (digest, host, now - SESSION_LIFETIME, now - SESSION_IDLE),
+            ).fetchone()
+            if row and now - row["last_used"] >= SESSION_USE_INTERVAL:
+                db.execute("UPDATE sessions SET last_used = ? WHERE digest = ?", (now, digest))
+            return row is not None
+
+    def end_session(self, token: str | None) -> None:
+        with self.connect() as db:
+            _delete_session(db, token)
+
     def list_keys(self) -> list[sqlite3.Row]:
         with self.connect() as db:
             return db.execute("SELECT id, label, host, created, last_used FROM passkeys ORDER BY id").fetchall()
@@ -258,6 +319,13 @@ class PasskeyStore:
             db.execute("DELETE FROM clients")
 
 
+def _delete_session(db: sqlite3.Connection, token: str | None) -> None:
+    try:
+        db.execute("DELETE FROM sessions WHERE digest = ?", (token_digest(token),))
+    except Refused:
+        pass  # The browser sent no session, or something that never was one.
+
+
 def _timestamp(value: int | None) -> str:
     return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else "never"
 
@@ -266,7 +334,7 @@ def run_store_command(args) -> int:
     """Manage passkeys and OAuth access locally without opening the mail index."""
     try:
         store = PasskeyStore(*read_config(args.config, args.archive_root))
-        if args.mcp_command == "revoke":
+        if args.command == "mcp" and args.mcp_command == "revoke":
             store.revoke_clients()
             print("Revoked every MCP client and token. Clients must connect and be approved again.")
         elif args.passkey_command == "enroll":
@@ -298,7 +366,7 @@ def run_store_command(args) -> int:
             print("Run reset --yes to remove all passkeys and pending enrollment links.", file=sys.stderr)
             return 1
     except StoreUnavailable:
-        print("Cannot open the MCP passkey store. Run enroll to create it if missing.", file=sys.stderr)
+        print("Cannot open the passkey store. Run enroll to create it if missing.", file=sys.stderr)
         return 1
     except (ValueError, SearchUnavailable) as error:
         print(error, file=sys.stderr)

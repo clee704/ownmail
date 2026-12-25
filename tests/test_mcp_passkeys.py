@@ -80,7 +80,7 @@ def issue_link(tmp_path, monkeypatch, capsys):
             global_options=("--archive-root", str(tmp_path)),
         )
         assert status == 0
-        return re.search(r"https://mail\.example/passkey#enroll=([\w-]+)", output)[1]
+        return re.search(r"https://mail\.example/passkey\?link=\w+#enroll=([\w-]+)", output)[1]
 
     return issue
 
@@ -268,8 +268,8 @@ def test_enrollment_uses_the_index_directory_and_only_stores_a_digest(tmp_path, 
     )
     cli.main()
     output = capsys.readouterr()
-    token = output.out.split("https://mail.example:8443/passkey#enroll=")[1].strip()
-    assert token and token not in output.err
+    token = re.search(r"https://mail\.example:8443/passkey\?link=\w+#enroll=([\w-]+)", output.out)[1]
+    assert token not in output.err
     store = index_dir / "ownmail-mcp-auth.db"
     assert store.stat().st_mode & 0o777 == 0o600
     assert token.encode() not in store.read_bytes()

@@ -988,6 +988,28 @@ def cmd_reset_sync(archive: EmailArchive, config: dict, source_name: str | None 
     print("Already downloaded emails will be skipped.")
 
 
+def _web_sign_in(args, web_config: dict, archive_root: Path, config: dict):
+    """Return the web interface's sign-in, or None where neither the option nor the config names a host."""
+    if args.sign_in_host is None and "sign_in_host" not in web_config:
+        return None
+    try:
+        from ownmail.web_sign_in import SignIn
+    except ModuleNotFoundError as error:
+        if (error.name or "").partition(".")[0] not in {"waitress", "webauthn"}:
+            raise
+        print("Sign-in needs an optional extra: pip install 'ownmail[sign-in]'", file=sys.stderr)
+        sys.exit(1)
+    from ownmail.mcp_passkeys import PasskeyStore
+
+    host = web_config.get("sign_in_host") if args.sign_in_host is None else args.sign_in_host
+    try:
+        # An empty setting is an error, because serving without sign-in would open the archive.
+        return SignIn(host if isinstance(host, str) else "", PasskeyStore(archive_root, config))
+    except ValueError as error:
+        print(f"Invalid sign-in host. {error}", file=sys.stderr)
+        sys.exit(1)
+
+
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
@@ -1321,6 +1343,12 @@ Examples:
         help="Also accept changes from pages at this origin, such as https://mail.example behind an HTTPS proxy; "
         "repeat for more. Replaces web.allowed_origins (a page's own origin is always accepted)",
     )
+    serve_parser.add_argument(
+        "--sign-in-host",
+        metavar="HOST",
+        help="Require a passkey and accept browsers only at this HTTPS name, such as mail.example, through a proxy on "
+        "this computer (needs ownmail[sign-in]). Overrides web.sign_in_host",
+    )
     serve_parser.add_argument("--debug", action="store_true", help="Enable debug mode")
     serve_parser.add_argument(
         "--reload", action="store_true", help="Reload on Python source changes without enabling the debugger"
@@ -1345,16 +1373,20 @@ Examples:
     )
     _add_global_opts(mcp_serve_parser)
     mcp_sub.add_parser("revoke", help="End every OAuth token and registered client")
-    passkey_parser = mcp_sub.add_parser("passkey", help="Manage MCP passkeys on this host")
-    passkeys = passkey_parser.add_subparsers(dest="passkey_command", required=True)
-    enroll = passkeys.add_parser("enroll", help="Show a single-use link in the terminal")
-    enroll.add_argument("--host", required=True, help="HTTPS hostname and optional port, such as mail.example")
-    enroll.add_argument("--label", required=True, help="Name for the passkey")
-    passkeys.add_parser("list", help="List enrolled passkeys")
-    remove = passkeys.add_parser("remove", help="Remove a passkey by ID")
-    remove.add_argument("id", type=int)
-    reset = passkeys.add_parser("reset", help="Remove all passkeys and enrollment links")
-    reset.add_argument("--yes", action="store_true", help="Confirm removal")
+    # The web interface and the MCP server share one store, so either command manages every passkey.
+    for parent in (subparsers, mcp_sub):
+        passkey_parser = parent.add_parser(
+            "passkey", help="Manage passkeys for the web interface and the MCP server on this computer"
+        )
+        passkeys = passkey_parser.add_subparsers(dest="passkey_command", required=True)
+        enroll = passkeys.add_parser("enroll", help="Show a single-use link in the terminal")
+        enroll.add_argument("--host", required=True, help="HTTPS hostname and optional port, such as mail.example")
+        enroll.add_argument("--label", required=True, help="Name for the passkey")
+        passkeys.add_parser("list", help="List enrolled passkeys")
+        remove = passkeys.add_parser("remove", help="Remove a passkey by ID, which ends its web sessions")
+        remove.add_argument("id", type=int)
+        reset = passkeys.add_parser("reset", help="Remove all passkeys, enrollment links and web sessions")
+        reset.add_argument("--yes", action="store_true", help="Confirm removal")
 
     # sources command
     sources_parser = subparsers.add_parser(
@@ -1413,6 +1445,14 @@ Examples:
             sys.exit(status)
         return
 
+    if args.command == "passkey" or (args.command == "mcp" and args.mcp_command in ("passkey", "revoke")):
+        from ownmail.mcp_passkeys import run_store_command
+
+        status = run_store_command(args)
+        if status:
+            sys.exit(status)
+        return
+
     if args.command == "mcp":
         try:
             from ownmail import mcp_server
@@ -1421,11 +1461,7 @@ Examples:
                 raise
             print("The MCP server needs an optional extra: pip install 'ownmail[mcp]'", file=sys.stderr)
             sys.exit(1)
-        if args.mcp_command in ("passkey", "revoke"):
-            from ownmail.mcp_passkeys import run_store_command
-
-            status = run_store_command(args)
-        elif args.mcp_command == "serve":
+        if args.mcp_command == "serve":
             status = mcp_server.serve(args.host, args.port, args.config, args.archive_root, args.public_url)
         else:
             mcp_parser.print_help()
@@ -1617,6 +1653,7 @@ Examples:
                 display_timezone = web_config.get("timezone")
                 allowed_hosts = args.allowed_host or web_config.get("allowed_hosts")
                 allowed_origins = args.allowed_origin or web_config.get("allowed_origins")
+                sign_in = _web_sign_in(args, web_config, serve_archive_root, config)
                 _print_outdated_index_notice(serve_archive)
                 run_server(
                     serve_archive,
@@ -1638,6 +1675,7 @@ Examples:
                     allowed_hosts=allowed_hosts,
                     allowed_origins=allowed_origins,
                     conversations=conversations,
+                    sign_in=sign_in,
                 )
 
     except NoKeyringError as e:

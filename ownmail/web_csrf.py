@@ -82,10 +82,11 @@ def sign(key, nonce):
 def register_csrf_protection(app):
     """Check the origin and token of every state-changing request before any handler runs.
 
-    Register this right after the Host check. Accepted origins are the
+    Register this right after the Host check and the sign-in gate. Accepted origins are the
     request's own origin, from its scheme and the Host the check accepted, and
     app.config["allowed_origins"]. Templates get csrf_token(), and GET
     /csrf-token returns a fresh token for pages rendered under an earlier key.
+    Returns csrf_token for a view that renders its page another way.
     """
     key = secrets.token_bytes(32)
 
@@ -169,3 +170,5 @@ def register_csrf_protection(app):
     @app.context_processor
     def provide_csrf_token():
         return {"csrf_token": csrf_token}
+
+    return csrf_token

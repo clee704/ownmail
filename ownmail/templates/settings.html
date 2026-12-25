@@ -14,7 +14,7 @@
         <div class="ownmail-settings-saved" role="status">{{ icon('check') }} Settings saved.</div>
         {% endif %}
 
-        <form class="ownmail-settings-form ownmail-download-form" id="ownmail-download-form">
+        <form class="ownmail-settings-form ownmail-download-form" id="ownmail-download-form"{% if config.sign_in_host %} data-sign-in{% endif %}>
             <fieldset class="ownmail-settings-section">
                 <legend>Downloads</legend>
                 <p class="ownmail-download-description">Download eligible mail from all configured sources.</p>
@@ -170,6 +170,19 @@
                 <button type="submit" class="ownmail-settings-save">Save settings</button>
             </div>
         </form>
+
+        {% if config.sign_in_host %}
+        <form method="POST" action="/passkey/sign-out" class="ownmail-settings-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <fieldset class="ownmail-settings-section">
+                <legend>Sign-in</legend>
+                <p class="ownmail-settings-hint">You signed in to {{ config.sign_in_host }} with a passkey. Signing out affects only this browser.</p>
+                <div class="ownmail-settings-actions">
+                    <button type="submit" class="ownmail-settings-save">Sign out</button>
+                </div>
+            </fieldset>
+        </form>
+        {% endif %}
     </div>
 
     <script>
