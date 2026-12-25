@@ -12,6 +12,7 @@
     var snapshot = JSON.parse(document.getElementById('ownmail-download-initial').textContent);
     var pending = false;
     var awaitingStatus = false;
+    var signedOut = false;
     var scheduleDirty = false;
     var actionError = '';
     var pollError = '';
@@ -88,7 +89,7 @@
 
     function schedulePoll() {
         clearTimeout(pollTimer);
-        if (!document.hidden) pollTimer = setTimeout(refresh, 3000);
+        if (!document.hidden && !signedOut) pollTimer = setTimeout(refresh, 3000);
     }
 
     async function refresh() {
@@ -99,6 +100,7 @@
         var timeout = setTimeout(function() { controller.abort(); }, 15000);
         try {
             var response = await fetch('/downloads', {cache: 'no-store', signal: controller.signal});
+            signedOut = form.hasAttribute('data-sign-in') && response.status === 401;
             if (!response.ok) throw new Error('HTTP ' + response.status);
             var data = await response.json();
             if (pollController !== controller) return;
@@ -108,7 +110,8 @@
             pollError = '';
         } catch (failure) {
             if (pollController !== controller) return;
-            pollError = 'Cannot refresh download status. Retrying automatically…';
+            pollError = signedOut ? 'You are signed out. Reload the page to sign in.' :
+                'Cannot refresh download status. Retrying automatically…';
         } finally {
             clearTimeout(timeout);
             if (pollController === controller) {

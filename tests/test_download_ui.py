@@ -60,6 +60,8 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
         page.on('pageerror', error => errors.push(error.message));
         let state = {...input.snapshot};
         let offline = false;
+        let signedOut = false;
+        let polls = 0;
         let startStatus = 202;
         let scheduleStatus = 200;
         let startGate = null;
@@ -77,7 +79,9 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
             }
             if (input.files[url.pathname]) return route.fulfill(input.files[url.pathname]);
             if (url.pathname === '/downloads' && request.method() === 'GET') {
+                polls++;
                 if (offline) return route.abort();
+                if (signedOut) return route.fulfill({status: 401, json: {error: 'Signed out'}});
                 return route.fulfill({json: state});
             }
             if (request.method() === 'POST') tokens.push(request.headers()['x-csrf-token']);
@@ -331,6 +335,44 @@ def test_schedule_preserves_edits_and_recovers_from_errors_without_reloading(she
         assert.equal(await page.locator('#brand_name').inputValue(), 'Keep my draft');
         assert.equal(settingsLoads, 1);
         assert.equal(await page.locator('#ownmail-loading-overlay').isVisible(), false);
+        """,
+    )
+
+
+def test_polling_stops_when_the_session_ends(shell_app, browser_node):
+    app, _ = shell_app
+    app.config["sign_in_host"] = "mail.example"
+    run_download_browser(
+        app,
+        browser_node,
+        """
+        signedOut = true;
+        await refresh();
+        await error.waitFor({state: 'visible'});
+        assert.equal(await error.textContent(), 'You are signed out. Reload the page to sign in.');
+        const before = polls;
+        await page.waitForTimeout(3500);
+        assert.equal(polls, before);
+        // Another tab may have signed in again.
+        signedOut = false;
+        await refresh();
+        await error.waitFor({state: 'hidden'});
+        """,
+    )
+
+
+def test_polling_continues_after_a_proxy_refuses_a_request(shell_app, browser_node):
+    app, _ = shell_app
+    run_download_browser(
+        app,
+        browser_node,
+        """
+        signedOut = true;
+        await refresh();
+        await error.waitFor({state: 'visible'});
+        assert.match(await error.textContent(), /Retrying automatically/);
+        signedOut = false;
+        await error.waitFor({state: 'hidden'});
         """,
     )
 

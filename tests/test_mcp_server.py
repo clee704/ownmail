@@ -14,6 +14,7 @@ from mcp import Client
 from ownmail import cli, json_reads, mcp_server, read_json
 from ownmail.active_cache import ActiveCache
 from ownmail.archive import EmailArchive
+from ownmail.mcp_passkeys import PasskeyStore
 from ownmail.parser import EmailParser
 from tests.test_active_search import mixed  # noqa: F401  (fixture)
 from tests.test_read_json import run_read, store_message
@@ -428,5 +429,15 @@ def test_running_server_keeps_archive_and_passkey_store_on_the_same_config(tmp_p
 
 def test_missing_webauthn_prints_install_hint():
     code = "import sys; sys.modules['webauthn'] = None; from ownmail.cli import main; main()"
-    result = subprocess.run([sys.executable, "-c", code, "mcp", "passkey", "list"], capture_output=True, text=True)
+    result = subprocess.run([sys.executable, "-c", code, "mcp", "serve"], capture_output=True, text=True)
     assert result.returncode == 1 and "pip install 'ownmail[mcp]'" in result.stderr
+
+
+@pytest.mark.parametrize("command", [("passkey",), ("mcp", "passkey")])
+def test_passkey_commands_need_no_extra(tmp_path, command):
+    PasskeyStore(tmp_path, {}).issue("mail.example", "Phone")
+    code = "import sys; sys.modules.update(dict.fromkeys(['mcp', 'webauthn', 'waitress'])); from ownmail.cli import main; main()"
+    result = subprocess.run(
+        [sys.executable, "-c", code, "--archive-root", str(tmp_path), *command, "list"], capture_output=True, text=True
+    )
+    assert (result.returncode, result.stderr) == (0, "") and result.stdout.startswith("ID\tHost")

@@ -139,6 +139,12 @@ web:
   # allowed_origins:
   #   - https://mail.example
 
+  # Require a passkey and accept browsers only at this HTTPS name. Needs
+  # ownmail[sign-in] and an HTTPS proxy on this computer. Replaces the two
+  # lists above. See docs/setup.md#passkey-sign-in.
+  # Default: no sign-in
+  # sign_in_host: mail.example
+
   # Automatic downloads use the same Active refresh and capture lifecycle.
   # Keep ownmail serve running. Off by default (0); supported intervals:
   # 5, 15, 30, 60, 360, or 1440 minutes after the previous run finishes.

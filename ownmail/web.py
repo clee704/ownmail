@@ -44,7 +44,13 @@ from ownmail.web_downloads import (
     serialize_config_writes,
     web_section,
 )
-from ownmail.web_hosts import browser_url, register_host_check, resolve_allowed_hosts
+from ownmail.web_hosts import (
+    browser_url,
+    has_ambiguous_url_characters,
+    is_local_path,
+    register_host_check,
+    resolve_allowed_hosts,
+)
 
 # While remote content is blocked, the page loads only from the archive's host
 # and data: URIs, so the browser refuses every remote image, font, stylesheet,
@@ -475,18 +481,6 @@ def _linkify(text: str) -> str:
     return "".join(result_lines)
 
 
-def _has_ambiguous_url_characters(url: str) -> bool:
-    """Whether a browser may read url differently from urlsplit."""
-    # Browsers drop tabs and newlines and read a backslash as a slash.
-    return "\\" in url or any(ord(char) < 32 or ord(char) == 127 for char in url)
-
-
-def _is_local_path(url: str) -> bool:
-    """Whether a browser resolves url to a path on the current origin."""
-    # Any run of two or more leading slashes names another host.
-    return url.startswith("/") and not url.startswith("//") and not _has_ambiguous_url_characters(url)
-
-
 def _unquote_display_name(name: str) -> str:
     """Remove header quoting while preserving quotes inside a display name."""
     name = (name or "").strip()
@@ -729,6 +723,7 @@ def create_app(
     allowed_hosts: list = None,
     allowed_origins: list = None,
     conversations: bool = True,
+    sign_in=None,
 ) -> Flask:
     """Create the Flask application.
 
@@ -749,6 +744,8 @@ def create_app(
         allowed_origins: Origins accepted for state-changing requests
             (default: the request scheme with each allowed host)
         conversations: List one row per conversation instead of one per message
+        sign_in: SignIn that every request must pass; its address replaces
+            allowed_hosts and allowed_origins (default: no sign-in)
 
     Returns:
         Flask application
@@ -779,12 +776,19 @@ def create_app(
     app.config["brand_name"] = brand_name
     app.config["sanitizer"] = sanitizer
     app.config["trash_expiry_days"] = 30
+    if sign_in:
+        allowed_hosts, allowed_origins = [sign_in.host], [sign_in.origin]
+    app.config["sign_in_host"] = sign_in and sign_in.host
     app.config["allowed_hosts"] = resolve_allowed_hosts(allowed_hosts)
     app.config["allowed_origins"] = resolve_allowed_origins(allowed_origins)
     # Flask runs these in reverse order, so the first sees the final headers.
     app.after_request(_protect_response)
     register_host_check(app)
-    register_csrf_protection(app)
+    if sign_in:
+        sign_in.register_gate(app)
+    csrf_token = register_csrf_protection(app)
+    if sign_in:
+        sign_in.register_pages(app, csrf_token)
     downloads = register_downloads(app, archive, config_path)
 
     # Auto-expire old trash on startup
@@ -918,7 +922,7 @@ def create_app(
         """Recover a local results URL from the link or the previous page."""
         explicit = "return_to" in request.args
         target = request.args.get("return_to", "") if explicit else request.headers.get("Referer", "")
-        if not target or _has_ambiguous_url_characters(target):
+        if not target or has_ambiguous_url_characters(target):
             return None
         try:
             parsed = urlsplit(target)
@@ -1666,7 +1670,7 @@ def create_app(
         """Add a sender to the trusted senders list in config.yaml."""
         sender_email = request.form.get("email", "").strip().lower()
         redirect_to = request.form.get("redirect", "/")
-        if not _is_local_path(redirect_to):
+        if not is_local_path(redirect_to):
             redirect_to = "/"
 
         if not sender_email:
@@ -1775,6 +1779,7 @@ def run_server(
     allowed_hosts: list = None,
     allowed_origins: list = None,
     conversations: bool = True,
+    sign_in=None,
 ) -> None:
     """Run the web server.
 
@@ -1799,7 +1804,21 @@ def run_server(
         allowed_origins: Browser origins for state-changing requests, such as an
             HTTPS proxy's (default: http:// with each allowed host)
         conversations: List one row per conversation instead of one per message
+        sign_in: SignIn that every request must pass, behind an HTTPS proxy on
+            this computer (default: no sign-in)
     """
+    if sign_in:
+        problem = None
+        if host not in ("127.0.0.1", "localhost", "::1"):
+            problem = "Sign-in needs a loopback --host. Other devices must connect through the HTTPS proxy."
+        elif debug or reload:
+            problem = "Sign-in cannot be used with --debug or --reload."
+        elif allowed_hosts or allowed_origins:
+            problem = "Sign-in accepts only its own address. Remove the allowed hosts and origins."
+        if problem:
+            print(f"   ERROR: {problem}")
+            raise SystemExit(1)
+        allowed_hosts, allowed_origins = [sign_in.host], [sign_in.origin]
     if debug and host not in ("127.0.0.1", "localhost", "::1"):
         print("   ERROR: --debug cannot be used with non-localhost --host")
         print("   The Werkzeug debugger allows remote code execution.")
@@ -1844,6 +1863,7 @@ def run_server(
         allowed_hosts=allowed_hosts,
         allowed_origins=allowed_origins,
         conversations=conversations,
+        sign_in=sign_in,
     )
     if reload:
         app.config["TEMPLATES_AUTO_RELOAD"] = True
@@ -1870,12 +1890,14 @@ def run_server(
         print("   Remote content blocked by default")
     if trusted_senders:
         print(f"   Trusted senders: {len(trusted_senders)}")
+    if sign_in:
+        print(f"   Passkey sign-in required at {sign_in.origin}")
     print("   HTML sanitization enabled (DOMPurify)")
     print("   Press Ctrl+C to stop\n")
 
     # The supervisor survives reloads; its children must not open more tabs.
     if open_browser and os.environ.get("WERKZEUG_RUN_MAIN") != "true":
-        url = browser_url(host, port, allowed_hosts)
+        url = sign_in.origin if sign_in else browser_url(host, port, allowed_hosts)
         if url:
             threading.Timer(1.0, lambda: webbrowser.open(url)).start()
         else:
@@ -1893,7 +1915,10 @@ def run_server(
     try:
         if not (reload or debug) or os.environ.get("WERKZEUG_RUN_MAIN") == "true":
             app.extensions["downloads"].start_scheduler()
-        app.run(host=host, port=port, debug=debug, use_reloader=reload or debug)
+        if sign_in:
+            sign_in.serve(app, host, port)
+        else:
+            app.run(host=host, port=port, debug=debug, use_reloader=reload or debug)
     finally:
         try:
             app.extensions["downloads"].stop()

@@ -203,9 +203,9 @@ ownmail serve --host 0.0.0.0 --allowed-host 192.0.2.10
 ```
 
 Open `http://192.0.2.10:8080` in the phone's browser. This exposes the archive
-to other devices that can reach that address. There is no built-in login; use
-network access controls or an authenticated proxy, and do not expose the server
-directly to the public internet.
+to other devices that can reach that address, without a login. Use network access
+controls, an authenticated proxy or [passkey sign-in](#passkey-sign-in), and do
+not expose the server directly to the public internet.
 
 You can add the site to the phone's Home Screen. Its icon and standalone layout
 use the same running server, so this does not provide a separate offline copy.
@@ -299,8 +299,96 @@ submit again. Following a link to ownmail from another site replaces the
 cookie, which expires other open pages the same way.
 
 There is no way for scripts, `curl`, or other clients without a browser to make
-these changes, because ownmail has no login or API credential. The `ownmail`
+these changes, because ownmail has no API credential. The `ownmail`
 commands work on the archive directly and do not need the web server.
+
+### Passkey sign-in
+
+With sign-in on, the web interface answers only browsers that signed in with a
+passkey you enrolled on the serving computer. Browsers offer passkeys only over
+HTTPS, so this needs a proxy with a certificate that your devices trust.
+
+1. Install the extra and set the DNS name that browsers use, with a port unless it
+   is 443. Choose a name that no other service uses, because browsers send a name's
+   cookies to all of its ports:
+
+   ```bash
+   pip install 'ownmail[sign-in]'
+   ```
+
+   ```yaml
+   web:
+     sign_in_host: mail.example
+   ```
+
+   `ownmail serve --sign-in-host mail.example` does the same and overrides the
+   setting.
+
+2. Forward HTTPS for that name to `http://127.0.0.1:8080` from a proxy on the same
+   computer. The proxy must pass the original `Host` header, and should receive a
+   whole request before it forwards it. Otherwise a device that stalls about 100
+   requests can block everyone else, even without signing in. For
+   [Caddy](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy):
+
+   ```caddyfile
+   mail.example {
+       reverse_proxy 127.0.0.1:8080 {
+           request_buffers 1MiB
+       }
+   }
+   ```
+
+3. Start `ownmail serve`, then enroll each device on the serving computer. Use the
+   same folder, `--config` and `--archive-root` as the server, for this and every
+   other `passkey` command. Open the printed link on that device. It expires in ten
+   minutes and works once:
+
+   ```bash
+   ownmail passkey enroll --host mail.example --label Phone
+   ```
+
+The sign-in address replaces `allowed_hosts` and `allowed_origins`, so
+`http://localhost:8080` stops working. `ownmail serve` refuses to start if either
+list is set, if `--host` is not a loopback address, or with `--debug` or
+`--reload`. An empty or invalid `sign_in_host` is also an error. While sign-in is
+on, [Waitress](https://docs.pylonsproject.org/projects/waitress/) serves the pages
+instead of Flask's development server.
+
+Without a session, only the sign-in page, the app's name, and ownmail's own
+scripts, styles and icons can be loaded. Everything else leads to the sign-in page
+or gets `401 Unauthorized`.
+
+A session lasts 30 days after sign-in and ends sooner after about 14 days without use,
+when you choose **Sign out** in Settings, or when its passkey is removed.
+Restarting the server ends no sessions. A link to ownmail on a website under
+another domain opens the sign-in page even while you are signed in, because the
+browser does not send the session cookie (`SameSite=Strict`) with it.
+
+Sign-in protects the web interface alone. Anyone who can run commands as you on
+the serving computer can read the archive and enroll passkeys.
+
+#### Lost devices and recovery
+
+Run these on the serving computer. They work while the web server is stopped and
+take effect without a restart:
+
+```bash
+ownmail passkey list         # show passkeys, their IDs and last use
+ownmail passkey remove ID    # remove a lost device and end its sessions
+ownmail passkey reset --yes  # remove every passkey, pending link and session
+```
+
+If you lost every device, run `reset`, then `enroll`. This also removes passkeys
+that approve [MCP clients](../README.md#connect-claude-or-another-remote-mcp-client);
+`ownmail mcp revoke` ends connections that were already approved.
+
+Passkeys and sessions are in `ownmail-mcp-auth.db` beside `ownmail.db`. While the
+file is missing or unreadable, no mail is shown and the sign-in page answers with
+`503 Service Unavailable`; `enroll` creates a missing file. A copy restored from a
+backup brings back passkeys and sessions that ended after the backup, so check the
+list, or reset it.
+
+To turn sign-in off, remove `web.sign_in_host` and restart `ownmail serve`.
 
 ## HTML and remote content
 

@@ -21,7 +21,7 @@ python3 -m venv venv
 source venv/bin/activate
 
 # Install in development mode
-pip install -e ".[dev,mcp]"
+pip install -e ".[dev,mcp,sign-in]"
 
 # Install the web interface's HTML sanitizer dependencies (needs Node.js with npm)
 ownmail setup --web

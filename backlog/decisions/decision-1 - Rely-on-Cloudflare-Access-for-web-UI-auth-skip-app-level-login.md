@@ -2,8 +2,10 @@
 id: decision-1
 title: 'Rely on Cloudflare Access for web UI auth, skip app-level login'
 date: '2026-07-24 04:14'
-status: Accepted
+status: Superseded
 ---
+Superseded by decision-2.
+
 ## Context
 
 `web.py` has no built-in authentication. `SECURITY_AUDIT.md` (2026-02-09) rated this
