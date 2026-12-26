@@ -25,7 +25,7 @@ A review of the reader found four things a sender could do. A small plain text m
 - [x] #2 Remote content of a trusted sender loads by itself only when the receiving server recorded a DMARC pass for the domain of the From address
 - [x] #3 The reader says why a trusted sender's content is blocked, and the user can load it by hand
 - [x] #4 No control in a message can cover the trusted text on the Print page
-- [x] #5 Images, media, fonts, and styles in a message never load from the reader's own address
+- [x] #5 Images, media, fonts, and styles in a message never load from the reader through a relative address
 - [x] #6 Every response tells the browser not to guess content types, and an attachment name cannot hide its extension with direction controls
 <!-- AC:END -->
 
@@ -36,11 +36,11 @@ Quote levels stop at 20. After two million characters of styled HTML, the rest o
 
 The DMARC result comes from the first `Authentication-Results` header, because each server adds its own above the headers that arrived. The header is read before Python decodes it, since a sender can hide a result in an encoded word. A quote inside a comment makes the result count as missing. Some servers copy a quoted address there as it is, and text inside the quotes could then end the comment and add a result, or hide the real one.
 
-A message without a recorded pass now needs a click. That covers mail older than DMARC, mail whose header has a quoted address in a comment, and iCloud mail in which a BIMI result has a header of its own above the DMARC one. A server that adds no header leaves the sender's first, so `docs/setup.md` names that case.
+A message without a recorded pass now needs a click. That covers mail older than DMARC, mail whose header has a quoted address in a comment, and iCloud mail in which a BIMI result has a header of its own above the DMARC one. A server that adds no header leaves the sender's first, so `docs/setup.md` names that case. A header over 100,000 characters counts as having no result, because reading megabytes of one held up the page.
 
 On the Print page the message is `inert`, so no click or key reaches it. Browsers open some things above the rest of a page, such as a video's menu or a list of suggestions, and a sender chooses part of their text. The page exists only to be printed, and it is not inert while the browser prints, so a saved PDF keeps its links and headings.
 
-The document from `render_eml` has the same header and stays clickable. There, `appearance: base-select` would let a sender style the picker of a `<select>`, which opens above the header. A `<select>` is therefore replaced by the text of its options, in the reader too.
+The document from `render_eml` has the same header and stays clickable. There, `appearance: base-select` would let a sender style the picker of a `<select>`, which opens above the header. A `<select>` is therefore replaced by the text of its options, one per line, in the reader too. The options become ordinary elements, because WebKit does not show an option's label outside a list.
 
 A relative address in an image, a media element, or CSS is replaced by a `data:` URL without an image. An `image-set()` that contains a function such as `var()` is dropped, because the function could supply a relative address. An address that names the reader's own host in full still reaches it, because the sanitizer does not know that host. Such a request only reads a page, and its result is not visible to the sender.
 <!-- SECTION:NOTES:END -->

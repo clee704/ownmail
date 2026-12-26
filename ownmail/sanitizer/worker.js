@@ -41,7 +41,7 @@ const PURIFY_CONFIG = {
     // Unwrapped: KEEP_CONTENT keeps the controls, which then have no form to submit
     "form",
     // CSS can restyle a select's picker, which opens in the top layer, above the
-    // trusted header of a standalone document. Its options stay as text.
+    // trusted header of a standalone document. showOptions() keeps its text.
     "select",
     // "link" is NOT forbidden — we filter it in the uponSanitizeElement hook
   ],
@@ -159,7 +159,9 @@ const isHexDigit = (char) => isDigit(char) || (char >= "a" && char <= "f") || (c
 const isWhitespace = (char) => char === " " || char === "\t" || char === "\n";
 const isIdentStart = (char) => char !== undefined && (/[A-Za-z_]/.test(char) || char >= "\u0080");
 const isIdentChar = (char) => isIdentStart(char) || isDigit(char) || char === "-";
-const isNonPrintable = (char) => /[\x00-\x08\x0b\x0e-\x1f\x7f]/.test(char);
+// The characters an unquoted url() may hold as they are. An embedded image can
+// have millions, so they are read together.
+const URL_TEXT = /[^\t\n "'()\\\x00-\x08\x0b\x0e-\x1f\x7f]+/y;
 const BLOCK_ENDS = { "(": ")", "[": "]", "{": "}", function: ")" };
 
 /** Apply the newline and NUL replacements a browser makes before tokenizing. */
@@ -272,18 +274,19 @@ function cssTokens(css) {
           type = "url";
           value = "";
           for (i = next; i < css.length && css[i] !== ")"; ) {
-            if (validEscape(i)) {
+            URL_TEXT.lastIndex = i;
+            const text = URL_TEXT.exec(css);
+            if (text) {
+              value += text[0];
+              i = URL_TEXT.lastIndex;
+            } else if (validEscape(i)) {
               value += escape();
-              continue;
-            }
-            const code = css[i++];
-            if (isWhitespace(code)) {
+            } else if (isWhitespace(css[i])) {
               while (isWhitespace(css[i])) i++;
               if (i < css.length && css[i] !== ")") type = "bad-url";
-            } else if (code === '"' || code === "'" || code === "(" || code === "\\" || isNonPrintable(code)) {
-              type = "bad-url";
             } else {
-              value += code;
+              i++;
+              type = "bad-url";
             }
           }
           i = Math.min(i + 1, css.length);
@@ -859,8 +862,29 @@ function sanitizeInlineStyle(css) {
 const pendingBodyStyles = new WeakMap();
 const sanitizedBodies = new WeakSet();
 
+/**
+ * Replace the options of a select, which is about to be unwrapped, with one
+ * line of text each. Not every browser shows an option outside a list, and
+ * WebKit never shows its label there.
+ */
+function showOptions(select) {
+  for (const option of select.querySelectorAll("option:not([hidden]), optgroup:not([hidden])")) {
+    // Unlike a div, a span does not end the paragraph around it.
+    const line = option.ownerDocument.createElement("span");
+    line.setAttribute("style", "display: block");
+    const label = option.getAttribute("label") || "";
+    line.append(label);
+    if (!label || option.tagName === "OPTGROUP") {
+      while (option.firstChild) line.append(option.firstChild);
+    }
+    option.replaceWith(line);
+  }
+}
+
 // Hook into DOMPurify to sanitize and scope CSS, and filter <link> tags
 purify.addHook("uponSanitizeElement", (node, data) => {
+  if (data.tagName === "select") showOptions(node);
+
   if (data.tagName === "style" && node.textContent) {
     const body = node.ownerDocument.body;
     const context = sanitizedBodies.has(body) ? body : null;
@@ -912,10 +936,10 @@ purify.addHook("afterSanitizeAttributes", (node) => {
   }
 
   // A resource without a host of its own would load from the reader, which
-  // blocking remote content allows.
+  // blocking remote content allows. A browser requests nothing for an empty one.
   for (const name of ["src", "poster", "background"]) {
     const url = node.getAttribute(name);
-    if (url !== null && isReaderUrl(url)) node.setAttribute(name, EMPTY_URL);
+    if (url && isReaderUrl(url)) node.setAttribute(name, EMPTY_URL);
   }
   const srcset = node.getAttribute("srcset");
   if (srcset !== null) node.setAttribute("srcset", dropReaderSrcset(srcset));

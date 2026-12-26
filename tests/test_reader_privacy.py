@@ -1,6 +1,7 @@
 """Response headers, sender verification, message links and attachment names."""
 
 import json
+import mimetypes
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -58,6 +59,16 @@ def test_responses_refuse_foreign_frames_and_referrers(reader, path, status, pol
     assert response.headers.getlist("Content-Security-Policy") == [expected]
     assert response.headers["Referrer-Policy"] == "same-origin"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_scripts_and_stylesheets_ignore_the_types_the_system_registers(reader, monkeypatch):
+    # The registry on Windows can call them text/plain, which a browser refuses with nosniff.
+    mimetypes.guess_type("load.js")  # The first lookup builds the table patched below.
+    for extension in (".js", ".css"):
+        monkeypatch.setitem(mimetypes.types_map, extension, "text/plain")
+    client = reader(html_message())
+    assert client.get("/static/message-print.js").mimetype == "text/javascript"
+    assert client.get("/static/style.css").mimetype == "text/css"
 
 
 def test_rejected_requests_refuse_foreign_frames(reader):
@@ -201,6 +212,24 @@ def test_message_content_never_loads_from_the_reader(spacing_sanitizer, markup):
         assert url in clean, url
 
 
+@pytest.mark.parametrize("markup", ['<img src="">', '<video poster=""></video>', '<table background=""></table>'])
+def test_empty_urls_stay_empty(spacing_sanitizer, markup):
+    # A browser loads nothing for them, and would show data: as a broken image.
+    assert markup in spacing_sanitizer.sanitize(markup)[0]
+
+
+def test_select_becomes_one_line_per_option(spacing_sanitizer):
+    clean, _, _ = spacing_sanitizer.sanitize(
+        '<p id="text">Pick <select><option hidden>Choose</option><option>One</option><optgroup label="Group">'
+        '<option label="Two">2</option><option label="&lt;b&gt;">3</option></optgroup></select> end</p>'
+    )
+    # The browser parses the result again, so the lines must be allowed in a paragraph.
+    paragraph = html.fromstring(clean).get_element_by_id("text")
+    assert [line.text for line in paragraph.xpath(".//span[@style='display: block']")] == ["One", "Group", "Two", "<b>"]
+    assert paragraph.xpath(".//option/@hidden") == [""]
+    assert paragraph.text_content() == "Pick ChooseOneGroupTwo<b> end"
+
+
 def test_image_beside_a_reader_url_keeps_its_density(spacing_sanitizer):
     clean, _, _ = spacing_sanitizer.sanitize('<img srcset="x.png 2x, https://t.test/a.png 1x">')
     candidates = html.fromstring(clean).xpath("//img/@srcset")[0].split(", ")
@@ -312,6 +341,10 @@ def test_links_that_resolve_against_the_reader_are_dropped(spacing_sanitizer, hr
         # A right-to-left override would show this name as "invoiceexe.jpg".
         (b"filename*=utf-8''invoice%E2%80%AEgpj.exe", 'filename="invoice gpj.exe"'),
         (b"filename*=utf-8''invoice%E2%81%A7gpj.exe", 'filename="invoice gpj.exe"'),
+        # Direction marks around the dot would show this name as "report7.z".
+        (b"filename*=utf-8''report%E2%80%8F.%E2%80%8F7z", 'filename="report . 7z"'),
+        (b"filename*=utf-8''report%D8%9C.%D8%9C7z", 'filename="report . 7z"'),
+        (b"filename*=utf-8''report%E2%80%8E.7z", 'filename="report .7z"'),
     ],
 )
 def test_control_characters_in_an_attachment_name_become_spaces(reader, parameter, disposition):

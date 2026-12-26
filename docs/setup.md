@@ -403,9 +403,10 @@ with its remote content, or **Always trust this sender** to remember a sender. A
 trusted sender's remote content loads by itself only when your mail server
 recorded a DMARC pass for the sender's domain. Without one the address could be
 forged, so the message waits for **Load remote content**. Ownmail reads the
-result from the first `Authentication-Results` header. If your mail server
-doesn't add that header, a sender can write one. Loading remote content can
-reveal your request to the remote server.
+result from the first `Authentication-Results` header only. If your mail server
+adds several and the DMARC result is not in the first, the message waits too. If
+it adds none, a sender can write one. Loading remote content can reveal your
+request to the remote server.
 
 For live template and Python changes during development, see
 [Running locally](../CONTRIBUTING.md#running-locally).

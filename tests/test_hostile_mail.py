@@ -153,6 +153,13 @@ def test_nested_image_sets_are_read_in_linear_time(spacing_sanitizer):
     assert "var(--a)" not in clean
 
 
+@pytest.mark.usefixtures("bounded_time")
+def test_huge_authentication_results_are_not_read():
+    results = "mx.example.net; dmarc=pass header.from=example.com"
+    msg = email.message_from_string(f"Authentication-Results: {results}{'; ' * 10_000_000}\n\n", policy=MESSAGE_POLICY)
+    assert not web._passed_dmarc(msg, "sender@example.com")
+
+
 def test_unclosed_css_comment_hides_the_rest():
     assert not _css_has_remote_urls("a{} /* url(https://t.test/x.png)")
 

@@ -947,7 +947,7 @@ def is_attachment(part) -> bool:
 
 # Control characters, and those that reorder the text around them. A name with
 # U+202E can show an .exe file as .jpg.
-FILENAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
+FILENAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 # Joins a folded header back onto one line, per RFC 5322 unfolding
 HEADER_UNFOLD_RE = re.compile(rb"\r?\n[ \t]+")

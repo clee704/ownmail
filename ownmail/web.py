@@ -2,6 +2,7 @@
 
 import email
 import html
+import mimetypes
 import os
 import re
 import sqlite3
@@ -67,6 +68,10 @@ ATTACHMENT_CSP = "default-src 'none'; sandbox"
 # Every response refuses to be framed by another site
 FRAME_CSP = "frame-ancestors 'self'"
 
+# Real Authentication-Results headers are far shorter. Reading megabytes of one
+# would hold up the page.
+MAX_AUTHENTICATION_RESULTS_LENGTH = 100_000
+
 
 def _without_quotes_and_comments(header: str) -> str:
     """Empty the quoted strings and drop the comments of a structured header.
@@ -110,6 +115,8 @@ def _passed_dmarc(msg: email.message.Message, address: str) -> bool:
     # The value as it arrived: Python would decode an encoded word that the
     # sender hid in an address into further results.
     header = next((str(value) for name, value in msg.raw_items() if name.lower() == "authentication-results"), "")
+    if len(header) > MAX_AUTHENTICATION_RESULTS_LENGTH:
+        return False
     plain = " ".join(_without_quotes_and_comments(header).lower().split())
     parts = [part.split() for part in plain.replace(" =", "=").replace("= ", "=").split(";")]
     results = [words for words in parts if words and words[0].startswith("dmarc=")]
@@ -802,6 +809,10 @@ def create_app(
     # Set templates and static directories relative to this module
     template_dir = os.path.join(os.path.dirname(__file__), "templates")
     static_dir = os.path.join(os.path.dirname(__file__), "static")
+    # Python takes the types of these files from the registry on Windows, and
+    # with nosniff a browser refuses a script or stylesheet of another type.
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
     app = Flask(__name__, template_folder=template_dir, static_folder=static_dir)
     app.config["archive"] = archive
     app.config["verbose"] = verbose
@@ -1197,20 +1208,21 @@ def create_app(
         ), 404
 
     def remote_content_state(sender_email, msg):
-        """Return whether the sender is trusted and whether remote content is blocked.
+        """Return whether the sender is trusted, verified, and has remote content blocked.
 
-        Remote content loads by default when blocking is off or the sender is
-        trusted and passed DMARC; the reader's Load and Block actions override
-        that.
+        A verified sender is trusted and passed DMARC. Remote content loads by
+        default when blocking is off or the sender is verified; the reader's
+        Load and Block actions override that.
         """
         trusted_senders = app.config.get("trusted_senders", set())
         sender_is_trusted = bool(sender_email) and sender_email.lower() in trusted_senders
+        sender_is_verified = sender_is_trusted and _passed_dmarc(msg, sender_email)
         images = request.args.get("images")
         if images in ("load", "block"):
-            return sender_is_trusted, images == "block"
-        return sender_is_trusted, app.config["block_images"] and not (
-            sender_is_trusted and _passed_dmarc(msg, sender_email)
-        )
+            images_blocked = images == "block"
+        else:
+            images_blocked = app.config["block_images"] and not sender_is_verified
+        return sender_is_trusted, sender_is_verified, images_blocked
 
     @app.route("/email/<email_id>")
     def view_email(email_id: str):
@@ -1295,7 +1307,7 @@ def create_app(
         sender_name, sender_email = parse_email_address(email_data["sender"])
         recipients_parsed = parse_recipients(email_data["recipients"])
 
-        sender_is_trusted, images_blocked = remote_content_state(sender_email, msg)
+        sender_is_trusted, sender_is_verified, images_blocked = remote_content_state(sender_email, msg)
 
         # Always detect remote content so the menu can offer to load or block it
         has_remote_content = bool(body_html) and _has_remote_content(body_html)
@@ -1336,7 +1348,7 @@ def create_app(
                 images_blocked=images_blocked,
                 has_remote_content=has_remote_content,
                 sender_is_trusted=sender_is_trusted,
-                sender_passed_dmarc=_passed_dmarc(msg, sender_email),
+                sender_is_verified=sender_is_verified,
                 needs_padding=needs_padding,
                 supports_dark=supports_dark,
                 auto_scale=app.config["auto_scale"],
@@ -1392,7 +1404,7 @@ def create_app(
         raw = filepath.read_bytes()
         sender = EmailParser.parse_file(content=raw).get("sender", "")
         msg = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
-        _, images_blocked = remote_content_state(parse_email_address(decode_header(sender))[1], msg)
+        _, _, images_blocked = remote_content_state(parse_email_address(decode_header(sender))[1], msg)
         try:
             document = render_message_document(
                 raw,
