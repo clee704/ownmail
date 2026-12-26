@@ -1,6 +1,7 @@
 """Email parser for extracting searchable content from .eml files."""
 
 import base64
+import codecs
 import email
 import email.utils
 import html
@@ -11,6 +12,7 @@ from pathlib import Path
 
 from lxml import html as lxml_html
 
+from ownmail.attachment_text import HTML, TEXT, kind_of
 from ownmail.charsets import codec_name, decode_bytes
 from ownmail.legacy_charset import detect_undeclared_legacy, reads_as_korean_words, reads_as_western
 from ownmail.threads import derive_thread_inputs
@@ -311,6 +313,15 @@ def _validate_decoded_text(text: str, min_readable_ratio: float = 0.7) -> bool:
     return (readable / total) >= min_readable_ratio
 
 
+# The UTF-16 mark is the start of the UTF-32 one, so that one comes first
+BYTE_ORDER_MARKS = (
+    (codecs.BOM_UTF32_LE, "utf-32"),
+    (codecs.BOM_UTF32_BE, "utf-32"),
+    (codecs.BOM_UTF16_LE, "utf-16"),
+    (codecs.BOM_UTF16_BE, "utf-16"),
+)
+
+
 def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str | None:
     """Try to decode payload with given encoding and validate result.
 
@@ -321,10 +332,11 @@ def _try_decode(payload: bytes, encoding: str, *, declared: bool = False) -> str
     if decoded is None:
         return None
     name = codec_name(encoding)
-    if declared and name == "utf-8":
+    if declared and (name == "utf-8" or (b"\0" in payload and name.startswith(("utf-16", "utf-32")))):
         # Text in another charset rarely decodes as strict UTF-8, so a
-        # declaration that does is right in any script. Only control
-        # characters still count as unreadable.
+        # declaration that does is right in any script. The same holds for
+        # UTF-16 and UTF-32 with zero bytes, which their spaces and line ends
+        # have. Only control characters still count as unreadable.
         sample = decoded[:1000]
         return decoded if len(CONTROL_CHARACTER_RE.findall(sample)) <= 0.3 * len(sample) else None
     # Strict UTF-8 proves U+FFFD came from the source bytes. Count it as
@@ -369,7 +381,12 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
     favors UTF-8.
     Other declared legacy encodings retain their precedence. Undeclared legacy
     text is Korean or Western unless its characters show another charset.
+    A UTF-16 or UTF-32 byte order mark comes before any declaration.
     """
+    for mark, charset in BYTE_ORDER_MARKS:
+        if payload.startswith(mark) and (marked := decode_bytes(payload, charset)) is not None:
+            return replace_surrogates(marked)
+
     declarations = [header_charset] if header_charset else []
     if is_html:
         match = HTML_CHARSET_RE.search(payload[:2048].decode("latin-1"))
@@ -780,7 +797,9 @@ class EmailParser:
         return EmailParser._strip_html(BRACKETED_LINK_RE.sub(r" \1 ", text))
 
     @staticmethod
-    def parse_file(filepath: Path = None, content: bytes = None, *, for_reading: bool = False) -> dict:
+    def parse_file(
+        filepath: Path = None, content: bytes = None, *, for_reading: bool = False, read_attachment=None
+    ) -> dict:
         """Parse an .eml file and extract searchable content.
 
         Args:
@@ -788,12 +807,15 @@ class EmailParser:
             content: Raw email bytes (avoids disk read if already loaded)
             for_reading: Exclude attachment contents, retain filename boundaries,
                 and propagate parse failures instead of returning indexing fallbacks.
+            read_attachment: For indexing, called with the format, contents, name and
+                charset of each supported attachment. The text it returns joins the
+                body but not the snippet. See AttachmentReader.for_message.
 
         Returns:
             Decoded subject, sender, recipients, date_str and body. Indexing returns
             a joined attachments string, thread_inputs and a snippet, and its body
             holds the text of both the plain and the HTML parts, with the alt text
-            of images; reading returns an attachment_names list.
+            of images and the text from read_attachment; reading returns an attachment_names list.
         """
         try:
             raw_content = None
@@ -899,6 +921,24 @@ class EmailParser:
         html_parts = []  # Results of _extract_html_text
         preview_parts = []
         attachments = []
+        attachment_texts = []
+
+        def read_contents(part, filename, attached):
+            """Add the text of a supported attachment. Return False if the part is to be read as message text."""
+            content_type = part.get_content_type()
+            as_text = content_type == "text/plain" or (content_type == "text/html" and not (attached and preview_parts))
+            if read_attachment is None or part.is_multipart() or (as_text and not attached):
+                return False
+            if content_type.startswith(("image/", "audio/", "video/")):
+                return False
+            data = part.get_payload(decode=True)
+            kind = kind_of(data, content_type, filename)
+            if kind is None or (as_text and kind in (TEXT, HTML)) or (part is msg and kind == TEXT):
+                return False
+            text = read_attachment(kind, data, filename, part.get_content_charset())
+            attachment_texts.append(text)
+            # A text can start like another format. Only then is there text without zero bytes to read below.
+            return bool(text) or not content_type.startswith("text/") or b"\0" in data
 
         try:
             if msg.is_multipart():
@@ -907,6 +947,7 @@ class EmailParser:
                         content_type = part.get_content_type()
 
                         # Get attachment filenames
+                        filename = ""
                         attached = is_attachment(part)
                         if attached:
                             try:
@@ -919,6 +960,8 @@ class EmailParser:
                                 pass
 
                         # Extract text content
+                        if read_contents(part, filename, attached):
+                            continue
                         if content_type == "text/plain":
                             text = EmailParser._safe_get_content(part)
                             if text:
@@ -936,7 +979,9 @@ class EmailParser:
                     except Exception:
                         continue
             else:
-                text = EmailParser._safe_get_content(msg)
+                attached = is_attachment(msg)
+                filename = extract_attachment_filename(msg) if attached else ""
+                text = "" if read_contents(msg, filename, attached) else EmailParser._safe_get_content(msg)
                 if text:
                     indexed_text = text
                     if msg.get_content_type() == "text/html":
@@ -956,7 +1001,7 @@ class EmailParser:
             "sender": sender,
             "recipients": recipients_str,
             "date_str": date_str,
-            "body": "\n".join([*text_parts, *filter(None, new_html_parts)]),
+            "body": "\n".join([*text_parts, *filter(None, new_html_parts), *filter(None, attachment_texts)]),
             "snippet": preview[:200] + "..." if len(preview) > 200 else preview,
             "attachments": ", ".join(attachments),
             "thread_inputs": derive_thread_inputs(msg),

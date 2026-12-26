@@ -357,6 +357,26 @@ def test_unknown_state_is_readable_but_never_captured(archive):
     assert "Missing state metadata" in source_status(archive, server)["error"]
 
 
+def test_capture_reads_attachments_and_the_active_cache_does_not(archive, capsys):
+    raw = (
+        b"Subject: Files\nFrom: sender@example.test\nDate: Mon, 01 Jan 2024 12:00:00 +0000\n"
+        b"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n"
+        b"--b\nContent-Type: text/csv\nContent-Disposition: attachment; filename=a.csv\n\nquokka\n"
+        b"--b\nContent-Type: application/octet-stream\nContent-Disposition: attachment; filename=a.docx\n\n\0\n--b--\n"
+    )
+    active = message(raw=raw)
+    server = MailServer([active])
+    sync(archive, server)
+    cache = archive.active_cache().db
+    assert cache.search("subject:files") and not cache.search("quokka")
+
+    server.messages["1"] = replace(active, state="eligible", roles=frozenset(), labels=())
+    capsys.readouterr()
+    sync(archive, server)
+    assert archive.db.search("quokka")
+    assert capsys.readouterr().out.count("a.docx (damaged)") == 1
+
+
 def test_partial_snapshot_allows_independently_verified_capture(archive):
     server = MailServer([message(state="eligible")])
     cache_message(archive, server, replace(server.messages["1"], state="active"))
