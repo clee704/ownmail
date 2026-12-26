@@ -32,6 +32,7 @@ def db(tmp_path_factory):
 
 
 def found(db, query):
+    assert parse_query(query).error is None
     return {row[0] for row in db.search(query, _raise_fts_errors=True)}
 
 
@@ -47,6 +48,7 @@ def found(db, query):
         ("subject:(hotel NOT reservation)", "split"),
         ("subject:(hotel (reservation OR flight))", "phrase forms adjacent"),
         ("subject:(hotel -(reservation OR flight))", "split"),
+        ("subject:(() hotel)", "phrase forms adjacent split"),
         ("subject:(rese* AND hotel)", "phrase forms adjacent"),
         # The filter ends with its group
         ("subject:(hotel) flight", "phrase"),
@@ -76,8 +78,8 @@ def test_words_in_a_group_are_searched_in_its_field(db, query, expected):
         ("from:(*@example.org)", "from:*@example.org"),
         ('to:("*@example.org")', 'to:"*@example.org"'),
         ("SENDER:(ann lee)", "from:ann from:lee"),
-        ("recipients:(bob ray)", "to:bob to:ray"),
-        ("attachments:(map pdf)", "attachment:map attachment:pdf"),
+        ("recipients:(ann example)", "to:ann to:example"),
+        ("attachments:(map hotel)", "attachment:map attachment:hotel"),
     ],
 )
 def test_a_group_finds_what_repeated_filters_find(db, group, filters):
@@ -89,7 +91,10 @@ def test_a_group_finds_what_repeated_filters_find(db, group, filters):
     [
         ("subject:()", "Empty value for 'subject:' filter"),
         ("-subject:(()) flight", "Empty value for '-subject:' filter"),
-        ('-from:("")', "Empty value for '-from:' filter"),
+        ("hotel subject:(NOT ())", "Empty value for 'subject:' filter"),
+        ("hotel subject:(NEAR ())", "Empty value for 'subject:' filter"),
+        ('subject:(NOT "")', "Empty value for '-subject:' filter"),
+        ('from:(ann "")', "Empty value for 'from:' filter"),
         ("hotel -sender:( )", "Empty value for '-from:' filter"),
         ("label:(Work Home)", "Empty value for 'label:' filter"),
         ("subject:(hotel", "Unclosed parenthesis"),

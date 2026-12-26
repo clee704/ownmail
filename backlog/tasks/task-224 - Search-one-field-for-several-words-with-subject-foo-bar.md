@@ -32,4 +32,6 @@ TASK-212 makes quotes exact, so subject:"foo bar" no longer finds other forms of
 A group after a text filter turns its plain words and quoted phrases into filters of that field, so the rest of the parser and the database need no change and no index rebuild is needed. The words need not be next to each other. label:, has:, after: and before: take no group.
 
 A complete address in a group, such as from:(a@example.com OR b@example.com), is still rejected, because addresses filter the whole search.
+
+A second review found that the first version checked for empty groups too early: subject:(NOT "") returned every message and subject:(() hotel) was rejected. The check now runs where a group closes. A group parses like the same query with the filter written before each term, so an empty value anywhere in it is an error.
 <!-- SECTION:NOTES:END -->

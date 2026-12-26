@@ -449,17 +449,12 @@ def _validate_tokens(tokens: list[Token]) -> str | None:
     if depth > 0:
         return "Unclosed parenthesis"
 
-    # A group for one filter needs a value, as the filter itself does
-    empty = None
-    for token in tokens:
-        if token.type == TokenType.LPAREN:
-            empty = token if token.field else empty
-        elif token.type != TokenType.RPAREN and token.value:
-            empty = None
-        elif empty:
-            return f"Empty value for '{'-' if empty.negated else ''}{empty.field}:' filter"
-
     return None
+
+
+def _empty_value(token: Token) -> str:
+    """Return the error for a filter, or a group for one, that has no value."""
+    return f"Empty value for '{'-' if token.negated else ''}{token.field}:' filter"
 
 
 def _gmail_equivalent(field: str, value: str, sign: str) -> str:
@@ -666,7 +661,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
     # Translate tokens into FTS5 terms and SQL WHERE clauses. The last entry of
     # groups is the innermost open group, as a list of its OR alternatives.
     groups = [[_Alternative()]]
-    group_negated = []
+    open_groups = []  # The token that opened each group
     where_clauses = []
     params = []
 
@@ -688,13 +683,16 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
 
         elif token.type == TokenType.LPAREN:
             groups.append([_Alternative()])
-            group_negated.append(token.negated)
+            open_groups.append(token)
 
         elif token.type == TokenType.RPAREN:
             alternatives = groups.pop()
+            opening = open_groups.pop()
             if len(alternatives) > 1 and any(alternative.is_empty() for alternative in alternatives):
                 return ParsedQuery(error=OR_NEEDS_TERMS)
-            _close_group(alternatives, groups[-1][-1], group_negated.pop())
+            if opening.field and alternatives[0].is_empty():
+                return ParsedQuery(error=_empty_value(opening))
+            _close_group(alternatives, groups[-1][-1], opening.negated)
 
         elif token.type == TokenType.FILTER:
             field = token.field
@@ -704,6 +702,8 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
 
             if message := _unsupported_filter(token):
                 return ParsedQuery(error=message)
+            if not value:
+                return ParsedQuery(error=_empty_value(token))
 
             # *@example.com means anyone at that domain
             if field == "to" or (field == "from" and not token.quoted):
@@ -821,7 +821,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
             # OR and parentheses only group FTS terms, so rejecting the filter
             # there beats answering a different question.
             beside_or = any(t.type == TokenType.OR for t in tokens[max(index - 1, 0) : index + 2])
-            if not is_text and (group_negated or beside_or):
+            if not is_text and (open_groups or beside_or):
                 term = f"{'-' if negated else ''}{field}:{value}"
                 return ParsedQuery(
                     error=f"'{term}' filters the whole search, so it cannot be used with OR or inside parentheses"
