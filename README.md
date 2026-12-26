@@ -198,6 +198,7 @@ Use the search box in the web interface or the same query syntax in the terminal
 ownmail search "invoice"
 ownmail search "from:example.com"
 ownmail search "subject:receipt"
+ownmail search "subject:(hotel reservation)"
 ownmail search "attachment:pdf"
 ownmail search 'label:"Receipts, 2026"'
 ownmail search "dinner (tonight OR movie) -cancelled"

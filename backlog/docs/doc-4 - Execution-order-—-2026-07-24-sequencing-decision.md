@@ -314,6 +314,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zz | TASK-210 | medium | Found in the same comparison; land with TASK-207 before one index rebuild |
 | 23zza | TASK-212 | medium | reservation also finds every "All rights reserved"; the maintainer chose exact quotes without +; [pull request 16](https://github.com/clee704/ownmail/pull/16) waits for the maintainer |
 | 23zzb | TASK-211 | low | Found in the same comparison: wi-fi and wifi find different mail; [pull request 18](https://github.com/clee704/ownmail/pull/18) waits for the maintainer, merge it after TASK-212 |
+| 23zzba | TASK-224 | medium | Exact quotes (TASK-212) leave no short way to search one field for several words in any form; done, on master before the pull requests |
 | 23zzc | TASK-216 | medium | Found in TASK-207: search leaves out undated messages without saying so |
 | 23zzd | TASK-217 | medium | Found in TASK-210: hidden text of some HTML mail is indexed; land before the next index rebuild |
 | 23zze | TASK-221 | medium | Found in the TASK-204 review: wrong or missing results after an IMAP folder is rebuilt |
