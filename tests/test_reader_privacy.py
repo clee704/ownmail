@@ -141,6 +141,7 @@ def test_trusted_sender_that_passed_dmarc_loads_images(reader, headers):
         results(b'mx.example.net; spf=none smtp.mailfrom="; ' + PASS[16:] + b' ;"@x.test'),
         results(b"mx.example.net; spf=none (; " + PASS[16:] + b" ;) smtp.mailfrom=x.test"),
         results(b'mx.example.net; spf=none ("); ' + PASS[16:] + b' ;"@x.test) smtp.mailfrom=x.test'),
+        results(b'mx.example.net; spf=none (\\"); ' + PASS[16:] + b'; (\\"@x.test) smtp.mailfrom=x.test'),
         results(b"mx.example.net; spf=none (\\); " + PASS[16:] + b" ;) smtp.mailfrom=x.test"),
         results(
             b'mx.example.net; dkim=fail (a") header.d=x.test; dmarc=fail header.from=example.com; spf=none smtp.mailfrom="); '
@@ -176,13 +177,19 @@ def test_dmarc_pass_for_the_organization_covers_its_subdomains(reader):
     assert client.get("/email/m").headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
 
 
+@pytest.mark.parametrize("headers", [b"", results(PASS)])
+def test_reader_that_blocks_images_sees_no_reason_about_the_sender(reader, headers):
+    client = reader(html_message(headers), block_images=False, trusted_senders=["sender@example.com"])
+    assert "Remote content is blocked." in client.get("/email/m?images=block").get_data(as_text=True)
+
+
 def test_unverified_sender_blocks_nothing_when_blocking_is_off(reader):
     client = reader(html_message(results(b"mx.example.net; dmarc=fail")), block_images=False)
     assert client.get("/email/m").headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
 
 
 # Forms in which a browser reads a URL from the reader instead of another host
-READER_URLS = ["/settings", "x.png", "?query", "#fragment", "https:/settings", "HTTP:settings", "ht&#9;tps:settings"]
+READER_URLS = ["/settings", "x.png", "?query", "#fragment", "https:/settings", "HTTP:settings"]
 OTHER_URLS = ["https://t.test/x.png", "HTTP://t.test/x.png", "//t.test/x.png", "data:image/png;base64,AA"]
 
 
@@ -219,6 +226,18 @@ def test_message_content_never_loads_from_the_reader(spacing_sanitizer, markup):
         assert url in clean, url
 
 
+def test_tab_in_a_scheme_does_not_hide_a_reader_url(spacing_sanitizer):
+    # Without the tab, "https:settings" is a relative URL.
+    assert "settings" not in spacing_sanitizer.sanitize('<img src="ht&#9;tps:settings">')[0]
+
+
+@pytest.mark.parametrize(
+    "url", ["ht&#9;tps://t.test/x.png", "&#1;https://t.test/x.png", r"\\t.test/x.png", r"http:\\t.test/x.png"]
+)
+def test_other_host_stays_in_forms_only_a_browser_accepts(spacing_sanitizer, url):
+    assert "t.test" in spacing_sanitizer.sanitize(f'<img src="{url}">')[0]
+
+
 @pytest.mark.parametrize("markup", ['<img src="">', '<video poster=""></video>', '<table background=""></table>'])
 def test_empty_urls_stay_empty(spacing_sanitizer, markup):
     # A browser loads nothing for them, and would show data: as a broken image.
@@ -238,7 +257,23 @@ def test_select_becomes_one_line_per_option(spacing_sanitizer):
     assert paragraph.text_content() == "Pick OneGroup\u2713 Two<b> end"
 
 
-@pytest.mark.parametrize("attribute", ["hidden", 'style="display:none"'])
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ("<select><option disabled>One<option>Two<option>Three</select>", ["One", "\u2713 Two", "Three"]),
+        ("<select><option selected>One<option selected>Two</select>", ["One", "\u2713 Two"]),
+        ("<select multiple><option selected>One<option selected>Two</select>", ["\u2713 One", "\u2713 Two"]),
+        ("<select size=2><option>One<option>Two</select>", ["One", "Two"]),
+        ("<select><option selected disabled hidden>Choose<option>Two</select>", ["\u2713 Choose", "Two"]),
+    ],
+)
+def test_check_mark_is_at_the_option_a_browser_selects(spacing_sanitizer, markup, expected):
+    clean, _, _ = spacing_sanitizer.sanitize(markup)
+    lines = html.fromstring(clean).xpath("//span[@style='display: block']")
+    assert [line.text for line in lines] == expected
+
+
+@pytest.mark.parametrize("attribute", ["hidden", 'style="display:none"', 'style="visibility:hidden"'])
 def test_hidden_select_stays_hidden(spacing_sanitizer, attribute):
     clean, _, _ = spacing_sanitizer.sanitize(f"<p>Pick <select {attribute}><option>One</option></select>end</p>")
     assert "<p>Pick end</p>" in clean

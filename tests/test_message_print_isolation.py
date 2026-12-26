@@ -120,7 +120,7 @@ def test_message_select_cannot_cover_trusted_text(shell_app, browser_node, spaci
         spacing_sanitizer,
         markup,
         """
-        assert.equal(await page.locator('#choice').textContent(), 'OneTwo');
+        assert.equal(await page.locator('#choice').textContent(), '\u2713 OneTwo');
         await page.locator('#choice > :first-child').click();
         """
         + TRUSTED_TEXT_ON_TOP,

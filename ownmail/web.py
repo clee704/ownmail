@@ -80,20 +80,20 @@ def _without_quotes_and_comments(header: str) -> str:
     """Empty the quoted strings and drop the comments of a structured header.
 
     Return an empty string when one of them never ends, or when a comment holds
-    a quote. Some servers copy a quoted address into a comment as it is, and
-    text inside the quotes could then end the comment.
+    a quote, even an escaped one. Some servers copy a quoted address into a
+    comment as it is, and text inside the quotes could then end the comment.
     """
     kept = []
     comments = 0
     quoted = escaped = False
     for char in header:
+        if char == '"' and comments:
+            return ""
         if escaped:
             escaped = False
         elif char == "\\" and (quoted or comments):
             escaped = True
         elif char == '"':
-            if comments:
-                return ""
             quoted = not quoted
             kept.append(char)
         elif quoted:
@@ -1213,21 +1213,21 @@ def create_app(
         ), 404
 
     def remote_content_state(sender_email, msg):
-        """Return whether the sender is trusted, verified, and has remote content blocked.
+        """Return whether the sender is trusted and has remote content blocked.
 
-        A verified sender is trusted and passed DMARC. Remote content loads by
-        default when blocking is off or the sender is verified; the reader's
-        Load and Block actions override that.
+        Remote content loads by default when blocking is off, or when the sender
+        is trusted and passed DMARC; the reader's Load and Block actions
+        override that.
         """
         trusted_senders = app.config.get("trusted_senders", set())
         sender_is_trusted = bool(sender_email) and sender_email.lower() in trusted_senders
-        sender_is_verified = sender_is_trusted and _passed_dmarc(msg, sender_email)
         images = request.args.get("images")
         if images in ("load", "block"):
             images_blocked = images == "block"
         else:
+            sender_is_verified = sender_is_trusted and _passed_dmarc(msg, sender_email)
             images_blocked = app.config["block_images"] and not sender_is_verified
-        return sender_is_trusted, sender_is_verified, images_blocked
+        return sender_is_trusted, images_blocked
 
     @app.route("/email/<email_id>")
     def view_email(email_id: str):
@@ -1312,7 +1312,7 @@ def create_app(
         sender_name, sender_email = parse_email_address(email_data["sender"])
         recipients_parsed = parse_recipients(email_data["recipients"])
 
-        sender_is_trusted, sender_is_verified, images_blocked = remote_content_state(sender_email, msg)
+        sender_is_trusted, images_blocked = remote_content_state(sender_email, msg)
 
         # Always detect remote content so the menu can offer to load or block it
         has_remote_content = bool(body_html) and _has_remote_content(body_html)
@@ -1353,7 +1353,6 @@ def create_app(
                 images_blocked=images_blocked,
                 has_remote_content=has_remote_content,
                 sender_is_trusted=sender_is_trusted,
-                sender_is_verified=sender_is_verified,
                 needs_padding=needs_padding,
                 supports_dark=supports_dark,
                 auto_scale=app.config["auto_scale"],
@@ -1409,7 +1408,7 @@ def create_app(
         raw = filepath.read_bytes()
         sender = EmailParser.parse_file(content=raw).get("sender", "")
         msg = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
-        _, _, images_blocked = remote_content_state(parse_email_address(decode_header(sender))[1], msg)
+        _, images_blocked = remote_content_state(parse_email_address(decode_header(sender))[1], msg)
         try:
             document = render_message_document(
                 raw,

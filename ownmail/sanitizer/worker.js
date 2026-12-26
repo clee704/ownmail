@@ -868,21 +868,25 @@ const sanitizedBodies = new WeakSet();
  * shows an option outside a list, and WebKit never shows its label there.
  */
 function showOptions(select) {
-  const isHidden = (element) => element.hidden || element.style.display === "none";
+  const isHidden = ({ hidden, style }) =>
+    hidden || style.display === "none" || style.visibility === "hidden";
   const lines = select.ownerDocument.createElement("span");
+  // A browser selects the first option when the message selects none.
+  const selected = new Set(select.selectedOptions);
   // In a single-choice list, jsdom reads every option again after each change.
   select.setAttribute("multiple", "");
   while (select.firstChild) lines.append(select.firstChild);
   if (isHidden(select)) return;
   for (const option of lines.querySelectorAll("option, optgroup")) {
-    if (isHidden(option)) {
+    // A closed list shows its selected option even if that one is hidden.
+    if (isHidden(option) && !selected.has(option)) {
       option.remove();
       continue;
     }
     // Unlike a div, a span does not end the paragraph around it.
     const line = option.ownerDocument.createElement("span");
     line.setAttribute("style", "display: block");
-    if (option.hasAttribute("selected")) line.append("\u2713 ");
+    if (selected.has(option)) line.append("\u2713 ");
     const label = option.getAttribute("label") || "";
     line.append(label);
     if (!label || option.tagName === "OPTGROUP") {
