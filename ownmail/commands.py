@@ -1191,6 +1191,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                 # Also reset sync state in the same transaction. uid_validity
                 # stays: it tells what the remaining IMAP IDs refer to.
                 for account in affected_accounts:
+                    archive.keep_uid_validity(account, conn)
                     conn.execute(
                         "DELETE FROM sync_state WHERE substr(key, 1, length(?1)) = ?1 AND key <> ?1 || 'uid_validity'",
                         (f"{account}/",),

@@ -1012,6 +1012,12 @@ class ImapProvider(EmailProvider):
             return f"{folder}:{uid}"
         return f"{folder}:{uid}@{current}"
 
+    def is_outdated(self, composite_id: str) -> bool:
+        """Whether the last scan found that the folder of this id was rebuilt since."""
+        folder, _, uid = composite_id.rpartition(":")
+        current = self._current_validity.get(folder)
+        return bool(current) and composite_id != self._composite_id(folder, int(uid.partition("@")[0]))
+
     @staticmethod
     def _parse_composite_id(composite_id: str) -> tuple[str, int]:
         """The folder and UID that a composite id names."""

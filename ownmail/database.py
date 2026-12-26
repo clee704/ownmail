@@ -637,6 +637,15 @@ class ArchiveDatabase:
             (f"{account}/copy/{provider_id}", content_hash),
         )
 
+    def delete_archived_copies(self, account: str, provider_ids: list[str]) -> None:
+        """Forget server copies that no longer exist under these IDs."""
+        if not provider_ids:
+            return
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            conn.executemany(
+                "DELETE FROM sync_state WHERE key = ?", [(f"{account}/copy/{mid}",) for mid in provider_ids]
+            )
+
     def get_email_by_id(self, email_id: str) -> tuple | None:
         """Get email info by email_id.
 

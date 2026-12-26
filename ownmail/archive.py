@@ -447,6 +447,21 @@ class EmailArchive:
         except (json.JSONDecodeError, AttributeError):
             return {}
 
+    def keep_uid_validity(self, account: str, conn: sqlite3.Connection | None = None) -> dict[str, str]:
+        """Return uid_validity, stored apart from the sync state.
+
+        Call this before the sync state is replaced or deleted: in an archive
+        from an earlier version, nothing else tells what the IDs refer to.
+        """
+        uid_validity = self.uid_validity(account)
+        if uid_validity:
+            with self.db.writing(conn) as conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO sync_state (key, value) VALUES (?, ?)",
+                    (f"{account}/uid_validity", json.dumps(uid_validity)),
+                )
+        return uid_validity
+
     def backup(
         self,
         provider: EmailProvider,
@@ -500,7 +515,7 @@ class EmailArchive:
         if verbose:
             print(f"[verbose] Sync state: {sync_state}", flush=True)
 
-        uid_validity = self.uid_validity(account) if provider.name == "imap" else {}
+        uid_validity = self.keep_uid_validity(account) if provider.name == "imap" else {}
         provider.uid_validity = dict(uid_validity)
 
         # Get new message IDs (with optional date filter)
@@ -520,6 +535,9 @@ class EmailArchive:
         # Before the first download, because a run that stops early stores no sync state
         if provider.uid_validity != uid_validity:
             self.db.set_sync_state(account, "uid_validity", json.dumps(provider.uid_validity))
+        if provider.name == "imap":
+            # Each rebuild of a folder records its copies again
+            self.db.delete_archived_copies(account, [mid for mid in copies if provider.is_outdated(mid)])
 
         # Filter out already downloaded
         new_ids = [mid for mid in new_ids if mid not in downloaded_ids]

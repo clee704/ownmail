@@ -4,7 +4,7 @@ title: Detect reused UIDs after an IMAP folder is rebuilt
 status: Done
 assignee: []
 created_date: '2026-12-23 22:50'
-updated_date: '2026-12-26 07:14'
+updated_date: '2026-12-26 07:30'
 labels:
   - bug
 dependencies: []
@@ -28,7 +28,7 @@ The archive identifies an IMAP message by folder and UID. When a server rebuilds
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-In a folder whose UIDVALIDITY changed, new messages get the ID folder:uid@uidvalidity. The IDs of archived messages stay as they are. The archive records which UIDVALIDITY the short IDs of each folder belong to. The record is a separate entry in the existing sync_state table, written before the first download, so it survives interrupted runs, reset-sync-state and verify --fix. The first run after the update takes it from the stored position.
+In a folder whose UIDVALIDITY changed, new messages get the ID folder:uid@uidvalidity. The IDs of archived messages stay as they are. The archive records which UIDVALIDITY the short IDs of each folder belong to. The record is a separate entry in the existing sync_state table, written before the first download, so it survives interrupted runs, reset-sync-state and verify --fix. The first download, reset-sync-state or verify --fix after the update takes it from the stored position and saves it before that position is replaced or deleted.
 
 After a rebuild, the first run downloads the folder again and compares contents by hash. Each message that is already archived is recorded with its new ID, so an interrupted or failed run does not download it again. The record counts only while the archive still has a message with that hash.
 
@@ -43,4 +43,10 @@ Limits:
 - After a rebuild, sync-check lists messages that are archived under their old ID as missing.
 
 Tested with a fake server only.
+
+Review fixes: an archive from an earlier version did not save the record until a scan found a new folder, so the next stored position replaced the only trace of the old UIDVALIDITY. Mail that then reused a UID was lost. Each scan now also deletes the records of copies that belong to an earlier UIDVALIDITY of a folder, so they do not add up with each rebuild.
+
+More limits:
+- If a server changes UIDVALIDITY in every session, each run downloads its folders again. Before this task, such runs downloaded nothing but could miss mail. Message-ID, headers and size do not prove that two messages are equal, so the download stays.
+- If a server sends no UIDVALIDITY in the run after a rebuild, mail with a reused UID is still skipped, as before this task.
 <!-- SECTION:NOTES:END -->

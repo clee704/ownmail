@@ -981,6 +981,8 @@ def cmd_reset_sync(archive: EmailArchive, config: dict, source_name: str | None 
         account = source["account"]
         source_type = source.get("type", "gmail_api")
         sync_key = "sync_state" if source_type == "imap" else "history_id"
+        if source_type == "imap":
+            archive.keep_uid_validity(account)
         archive.db.delete_sync_state(account, sync_key)
         print(f"✓ Reset sync state for {account}")
 

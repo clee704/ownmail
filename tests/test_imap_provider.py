@@ -11,6 +11,7 @@ import pytest
 
 from ownmail import capture, commands
 from ownmail.archive import EmailArchive
+from ownmail.cli import cmd_reset_sync
 
 
 @pytest.fixture(autouse=True)
@@ -2634,6 +2635,7 @@ class TestImapRebuiltFolder:
     """A rebuilt folder gives new UIDs to old messages and old UIDs to new ones."""
 
     ACCOUNT = "alice@gmail.com"
+    CONFIG = {"sources": [{"name": "imap", "type": "imap", "account": ACCOUNT}]}
     OLD_1, OLD_2, NEW = _mail(subject=b"Old 1"), _mail(subject=b"Old 2"), _mail(subject=b"New")
 
     @pytest.fixture
@@ -2659,6 +2661,11 @@ class TestImapRebuiltFolder:
         with closing(sqlite3.connect(archive.db.db_path)) as conn:
             rows = conn.execute("SELECT provider_id, filename FROM emails").fetchall()
         return {provider_id: (archive.archive_dir / filename).read_bytes() for provider_id, filename in rows}
+
+    def _lose_file(self, archive, provider_id):
+        with closing(sqlite3.connect(archive.db.db_path)) as conn:
+            query = "SELECT filename FROM emails WHERE provider_id = ?"
+            (archive.archive_dir / conn.execute(query, (provider_id,)).fetchone()[0]).unlink()
 
     def test_only_the_message_with_a_reused_uid_is_added(self, archive, server):
         self._backup(archive, server)
@@ -2736,20 +2743,49 @@ class TestImapRebuiltFolder:
         archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
         assert self._backup(archive, server) == []
 
-    def test_an_archive_from_before_the_uidvalidity_was_kept_separately(self, archive, server):
+    @pytest.mark.parametrize("before_the_rebuild", ["nothing", "idle run and reset", "reset", "verify"])
+    def test_an_archive_from_before_the_uidvalidity_was_kept_separately(self, archive, server, before_the_rebuild):
         self._backup(archive, server)
         archive.db.delete_sync_state(self.ACCOUNT, "uid_validity")
+        if "idle run" in before_the_rebuild:
+            self._backup(archive, server)
+        if "reset" in before_the_rebuild:
+            cmd_reset_sync(archive, self.CONFIG)
+        if "verify" in before_the_rebuild:
+            self._lose_file(archive, "Work:1")
+            commands.cmd_verify(archive, fix=True)
         self._rebuild(server, {1: self.NEW})
 
         self._backup(archive, server)
         assert self._archived(archive)["Work:1@8"] == self.NEW
+        server.folders["Work"][2] = newest = _mail(subject=b"Newest")
+        self._backup(archive, server)
+        assert self._archived(archive)["Work:2@8"] == newest
+
+    def test_copies_from_an_earlier_rebuild_are_forgotten(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {3: self.OLD_1})
+        self._backup(archive, server)
+        self._rebuild(server, {3: self.OLD_1}, uidvalidity="9")
+
+        self._backup(archive, server)
+        assert list(archive.db.get_archived_copies(self.ACCOUNT)) == ["Work:3@9"]
+
+    def test_a_run_without_a_uidvalidity_keeps_the_copies(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {3: self.OLD_1})
+        self._backup(archive, server)
+        server.uidvalidity["Work"] = ""
+
+        self._backup(archive, server)
+        assert "Work:3@8" in archive.db.get_archived_copies(self.ACCOUNT)
 
     @pytest.fixture
     def rebuilt(self, archive, server):
         """An archive whose first message lost its UID to another one, with its IMAP source."""
         self._backup(archive, server)
         self._rebuild(server, {1: self.NEW})
-        archive.config = {"sources": [{"name": "imap", "type": "imap", "account": self.ACCOUNT}]}
+        archive.config = self.CONFIG
         provider = _imap_provider(server, host="imap.example.com")
         with (
             patch("ownmail.providers.imap.ImapProvider", return_value=provider),
@@ -2770,9 +2806,7 @@ class TestImapRebuiltFolder:
 
     def test_verify_keeps_what_the_remaining_ids_refer_to(self, archive, server):
         self._backup(archive, server)
-        with closing(sqlite3.connect(archive.db.db_path)) as conn:
-            query = "SELECT filename FROM emails WHERE provider_id = 'Work:2'"
-            (archive.archive_dir / conn.execute(query).fetchone()[0]).unlink()
+        self._lose_file(archive, "Work:2")
         commands.cmd_verify(archive, fix=True)
         self._rebuild(server, {1: self.NEW})
 
