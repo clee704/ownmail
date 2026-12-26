@@ -21,7 +21,7 @@ from ownmail.search_readonly import SearchUnavailable
 
 QUERY_HELP = (
     "Query syntax: words match all fields, including other word forms; "
-    '"quotes" match only the words as typed, adjacent and in order; from:, to:, subject:, label:, role:sent; has:attachment; '
+    '"quotes" match only the words as typed, adjacent and in order (other forms too while index_outdated is true); from:, to:, subject:, label:, role:sent; has:attachment; '
     "before:/after:YYYY-MM-DD (midnight in the time zone set for ownmail, or else its computer's); is:active; -word excludes; OR between terms (AND is implicit). "
     "Full syntax: https://github.com/clee704/ownmail#search"
 )

@@ -2,6 +2,7 @@
 
 import sqlite3
 import time
+import unicodedata
 from contextlib import closing
 
 import pytest
@@ -10,22 +11,14 @@ from ownmail.active_search import search
 from ownmail.archive import EmailArchive
 from ownmail.commands import cmd_rebuild
 from ownmail.database import ArchiveDatabase
-from ownmail.search_text import index_text
+from ownmail.search_text import index_text, search_text
 from tests.conftest import create_test_app
 from tests.test_live_sync import MailServer, cache_message, message
+from tests.test_search_text import add, found
 from tests.test_spelling import add as add_mail
 from tests.test_spelling import offered
 
 LONG = "a" * 70
-
-
-def found(db, query):
-    return {row[0] for row in db.search(query, _raise_fts_errors=True)}
-
-
-def add(db, key, subject="", sender="", recipients="", body="", attachments=""):
-    db.mark_downloaded(key, key, f"{key}.eml", email_date="2024-01-01T00:00:00+00:00")
-    db.index_email(key, subject, sender, recipients, "", body, attachments)
 
 
 @pytest.mark.parametrize(
@@ -44,6 +37,9 @@ def add(db, key, subject="", sender="", recipients="", body="", attachments=""):
         # Differences that are not word forms
         ('"cafe tables"', "CAFÉ tables", "café table"),
         ('"вода"', "во\u0301да", "воды"),
+        ('"заказ принят"', "заказ\u0332 принят", "заказы принят"),
+        ('"старая"', "с\u0336т\u0336арая", "старые"),
+        ('"мой"', "мо\u0438\u0332\u0306", "мои"),
         ('"東京 hotels"', "東京hotels", "東京 hotel"),
         ('"東京"', "新東京駅", "京東 東の京"),
         ('"ประชุม"', "การประชุม", "ประชม"),
@@ -70,17 +66,77 @@ def test_quotes_are_exact_in_a_filter(tmp_path, field, column):
     assert found(db, f'{field}:"meeting"') == found(db, f'{field}:"hotel meeting"') == {"matching"}
     assert found(db, f'-{field}:"meeting"') == {"other"}
     assert found(db, f"{field}:meeting") == {"matching", "other"}
-    assert found(db, f'{field}:"hotel meet*"') == {"matching", "other"}  # A prefix search, as before
 
 
-@pytest.mark.parametrize("field,column", [("from", "sender"), ("to", "recipients")])
-def test_quotes_are_exact_in_a_name(tmp_path, field, column):
+@pytest.mark.parametrize("field,column", [("to", "recipients"), ("subject", "subject"), ("attachment", "attachments")])
+def test_a_star_in_a_quoted_filter_completes_only_the_last_word(tmp_path, field, column):
+    db = ArchiveDatabase(tmp_path)
+    for text in ("hotel meeting", "hotel meetup", "hotels meeting", "hotel payment", "hotel ข้า"):
+        add(db, text, **{column: text})
+    assert found(db, f'{field}:"hotel meet*"') == {"hotel meeting", "hotel meetup"}
+    assert found(db, f'{field}:"hotel meetin*"') == {"hotel meeting"}
+    assert found(db, f'{field}:"hotel pay*"') == {"hotel payment"}
+    assert found(db, f'{field}:"hotel ข้*"') == {"hotel ข้า"}
+    assert found(db, f'{field}:"meetin*"') == {"hotel meeting", "hotels meeting"}
+
+
+def test_direction_controls_are_not_part_of_a_word(tmp_path):
+    """Some senders put them around names."""
+    db = ArchiveDatabase(tmp_path)
+    add(db, "isolate", body="\u2066meeting\u2069")
+    add(db, "mark", body="\u061cmeeting\u061c")
+    for query in ("meeting", '"meeting"', "meetin*", '"\u2066meeting\u2069"'):
+        assert found(db, query) == {"isolate", "mark"}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "".join(f"заказ{chr(code)}ы " for code in range(0x300, 0x370)),
+        " ".join(f"a{char}b{char} {char}c" for char in map(chr, range(0x110000)) if unicodedata.category(char) == "Cf"),
+        "с\u0336т\u0336арая й\u0301 ё е\u0308 ї и\u0332\u0306",
+        "Ｓtraße CAFÉ Łódź ﬁn Acme™ 2½ x² snake_case can't R&D a.b@example.com",
+        "東京hotel ข้า ကို ភាសា 회의록 हिन्दी",
+        "icon\ue000 \ue001icon 📅meeting📅",
+        f"{LONG}ing meetings",
+    ],
+    ids=["marks", "format characters", "Cyrillic", "Latin", "other scripts", "signs", "long word"],
+)
+def test_the_copy_has_the_same_words_as_the_text(text):
+    """FTS5 must split the marked copy where it splits the text, or phrases and prefixes miss it."""
+
+    def tokens(value):
+        with closing(sqlite3.connect(":memory:")) as conn:
+            conn.execute("CREATE VIRTUAL TABLE words USING fts5(text, tokenize='unicode61')")
+            conn.execute("INSERT INTO words VALUES (?)", (value,))
+            conn.execute("CREATE VIRTUAL TABLE vocabulary USING fts5vocab(words, 'instance')")
+            return [row[0] for row in conn.execute("SELECT term FROM vocabulary ORDER BY offset")]
+
+    words = tokens(search_text(text))
+    assert words
+    assert tokens(index_text(text)) == [*words, "\ue001", *(f"{word}\ue000" for word in words)]
+
+
+@pytest.mark.parametrize(
+    "field,column,starred",
+    # A star has no meaning in a quoted sender name
+    [("from", "sender", {"other"}), ("to", "recipients", {"matching", "other"})],
+)
+def test_quotes_are_exact_in_a_name(tmp_path, field, column, starred):
     db = ArchiveDatabase(tmp_path)
     add(db, "matching", **{column: '"Rivers, Ana" <ana@example.com>'})
     add(db, "other", **{column: "River Ana <river@example.org>"})
     assert found(db, f'{field}:"rivers ana"') == found(db, f'{field}:"@example.com"') == {"matching"}
     assert found(db, f'-{field}:"rivers"') == {"other"}
+    assert found(db, f'{field}:"river*"') == starred
     assert found(db, f"{field}:rivers") == {"matching", "other"}
+
+
+def test_a_star_before_a_quoted_domain_means_anyone_there(tmp_path):
+    db = ArchiveDatabase(tmp_path)
+    add(db, "matching", recipients="ana@example.com")
+    add(db, "other", recipients="ana@example.org")
+    assert found(db, 'to:"*@example.com"') == {"matching"}
 
 
 def test_quotes_combine_with_other_terms(tmp_path):
@@ -122,9 +178,9 @@ def make_old(db):
         conn.execute("UPDATE sync_state SET value = '2' WHERE key = 'search_index'")
 
 
-def test_an_older_index_matches_word_forms_until_the_rebuild(tmp_path, capsys):
+def test_an_older_index_matches_word_forms_until_the_rebuild(tmp_path):
     archive = EmailArchive(tmp_path / "archive", {})
-    add_mail(archive, tmp_path, "The hotel meeting.")
+    add_mail(archive, tmp_path, "The hotel meeting.", subject="Hotels note")
     add_mail(archive, tmp_path, "We meet in hotels.")
     make_old(archive.db)
     notice = "ownmail rebuild"
@@ -134,6 +190,7 @@ def test_an_older_index_matches_word_forms_until_the_rebuild(tmp_path, capsys):
 
     assert len(search(archive, '"hotel"')) == len(search(archive, '"meet"')) == 2
     assert len(search(archive, 'subject:"note"')) == 2
+    assert len(search(archive, 'subject:"hotel not*"')) == 1
     assert search(archive, '-"hotel"') == []
     assert notice in page()
     add_mail(archive, tmp_path, "A hotel lunch.")  # Indexed in the new form
@@ -143,6 +200,8 @@ def test_an_older_index_matches_word_forms_until_the_rebuild(tmp_path, capsys):
     assert len(search(archive, '"hotel"')) == 2
     assert len(search(archive, '"meet"')) == len(search(archive, '"hotel meeting"')) == 1
     assert len(search(archive, "hotel")) == 3
+    assert search(archive, 'subject:"hotel not*"') == []
+    assert len(search(archive, 'subject:"hotels not*"')) == 1
 
 
 def test_each_index_is_searched_in_its_own_form(tmp_path):

@@ -53,5 +53,9 @@ Unquoted searches returned the same messages in all 13 queries compared. The fir
 
 An index in an older format keeps matching other word forms in quotes until 'ownmail rebuild', and the existing notice appears. The archive and the Active cache are each searched in their own format. The Active cache rebuilds its index when it is opened.
 
-Caveats: a value that ends in * inside a quoted to:, subject: or attachment: filter stays a prefix search that matches other word forms, as before. Spelling suggestions in quotes try words as typed first, then stems, and offer a stem's word only if the quoted search finds it.
+In a quoted to:, subject: or attachment: value that ends in *, the words before the last match only as typed and the last one is a prefix, so subject:"hotel meetin*" finds "hotel meeting" but not "hotels meeting". The star has no meaning in other quoted text.
+
+The marked copy matches a phrase only where FTS5 splits it like the text. Format characters, such as those that isolate a text direction, are therefore indexed as spaces, and marks at which FTS5 would split a Cyrillic word, such as an underline or a strikethrough, are dropped. A test compares the words of text and copy with fts5vocab.
+
+Caveats: the prefix before a * is still stemmed, as without quotes, so "hotel meeting*" in a filter also finds "hotel meets". A few letters and signs newer than Unicode 6.1, and vowel points in Arabic and Hebrew, are not covered. Spelling suggestions in quotes try words as typed first, then stems, and offer a stem's word only if the quoted search finds it.
 <!-- SECTION:NOTES:END -->

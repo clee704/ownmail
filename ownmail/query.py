@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from enum import Enum, auto
 
 from ownmail import roles
-from ownmail.search_text import exact_text, has_words, search_text
+from ownmail.search_text import exact_prefix, exact_text, has_words, search_text
 
 
 class TokenType(Enum):
@@ -472,13 +472,13 @@ def _unsupported_filter(token: Token) -> str | None:
     return " ".join(part for part in parts if part)
 
 
-def _escape_fts5_value(value: str) -> str:
+def _escape_fts5_value(value: str, form=search_text) -> str:
     """Return the FTS5 text that searches for a value in the form the index holds.
 
     Quotes it unless FTS5 can read it as a bareword, doubling internal quotes.
     Preserves trailing * for prefix matching.
     """
-    text = search_text(value.removesuffix("*"))
+    text = form(value.removesuffix("*"))
     if not value.endswith("*"):
         return _quote_fts5(text)
     prefix = _quote_fts5(text) + "*"
@@ -676,10 +676,13 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
                 value = re.sub(r"^\*(?=@)", "", value)
 
             # A trailing * makes a prefix search, except in a quoted sender name
-            if token.quoted and (field == "from" or not value.endswith("*")):
-                escaped = _quote_fts5(quoted_text(value))
-            else:
-                escaped = _escape_fts5_value(value)
+            if field in TEXT_FILTERS:
+                if token.quoted and (field == "from" or not value.endswith("*")):
+                    escaped = _quote_fts5(quoted_text(value))
+                elif token.quoted and exact_quotes:
+                    escaped = _escape_fts5_value(value, exact_prefix)
+                else:
+                    escaped = _escape_fts5_value(value)
 
             if field == "from":
                 if FULL_ADDRESS.fullmatch(value):
