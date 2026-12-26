@@ -1,7 +1,7 @@
 ---
 id: TASK-211
 title: Match wi-fi and wifi in both directions
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-25 23:57'
 labels:
