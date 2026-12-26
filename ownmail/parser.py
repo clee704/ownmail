@@ -11,6 +11,7 @@ from pathlib import Path
 
 from lxml import html as lxml_html
 
+from ownmail.attachment_text import HTML, TEXT, kind_of
 from ownmail.charsets import codec_name, decode_bytes
 from ownmail.legacy_charset import detect_undeclared_legacy, reads_as_korean_words, reads_as_western
 from ownmail.threads import derive_thread_inputs
@@ -780,7 +781,9 @@ class EmailParser:
         return EmailParser._strip_html(BRACKETED_LINK_RE.sub(r" \1 ", text))
 
     @staticmethod
-    def parse_file(filepath: Path = None, content: bytes = None, *, for_reading: bool = False) -> dict:
+    def parse_file(
+        filepath: Path = None, content: bytes = None, *, for_reading: bool = False, read_attachment=None
+    ) -> dict:
         """Parse an .eml file and extract searchable content.
 
         Args:
@@ -788,12 +791,15 @@ class EmailParser:
             content: Raw email bytes (avoids disk read if already loaded)
             for_reading: Exclude attachment contents, retain filename boundaries,
                 and propagate parse failures instead of returning indexing fallbacks.
+            read_attachment: For indexing, called with the format, contents, name and
+                charset of each supported attachment. The text it returns joins the
+                body but not the snippet. See AttachmentReader.for_message.
 
         Returns:
             Decoded subject, sender, recipients, date_str and body. Indexing returns
             a joined attachments string, thread_inputs and a snippet, and its body
             holds the text of both the plain and the HTML parts, with the alt text
-            of images; reading returns an attachment_names list.
+            of images and the text from read_attachment; reading returns an attachment_names list.
         """
         try:
             raw_content = None
@@ -899,6 +905,22 @@ class EmailParser:
         html_parts = []  # Results of _extract_html_text
         preview_parts = []
         attachments = []
+        attachment_texts = []
+
+        def read_contents(part, filename, attached):
+            """Add the text of a supported attachment, unless it is read as message text below."""
+            content_type = part.get_content_type()
+            as_text = content_type == "text/plain" or (content_type == "text/html" and not (attached and preview_parts))
+            if read_attachment is None or part.is_multipart() or (as_text and not attached):
+                return False
+            if content_type.startswith(("image/", "audio/", "video/")):
+                return False
+            data = part.get_payload(decode=True)
+            kind = kind_of(data, content_type, filename)
+            if kind is None or (as_text and kind in (TEXT, HTML)):
+                return False
+            attachment_texts.append(read_attachment(kind, data, filename, part.get_content_charset()))
+            return True
 
         try:
             if msg.is_multipart():
@@ -907,6 +929,7 @@ class EmailParser:
                         content_type = part.get_content_type()
 
                         # Get attachment filenames
+                        filename = ""
                         attached = is_attachment(part)
                         if attached:
                             try:
@@ -919,10 +942,12 @@ class EmailParser:
                                 pass
 
                         # Extract text content
+                        contents_read = read_contents(part, filename, attached)
                         if content_type == "text/plain":
                             text = EmailParser._safe_get_content(part)
                             if text:
-                                text_parts.append(text)
+                                if not contents_read:
+                                    text_parts.append(text)
                                 preview_parts.append(text)
                         elif content_type == "text/html":
                             # An attached page stands in only for a missing body
@@ -936,12 +961,15 @@ class EmailParser:
                     except Exception:
                         continue
             else:
+                attached = is_attachment(msg)
+                contents_read = read_contents(msg, extract_attachment_filename(msg) if attached else "", attached)
                 text = EmailParser._safe_get_content(msg)
                 if text:
                     indexed_text = text
                     if msg.get_content_type() == "text/html":
                         text, indexed_text, _ = EmailParser._extract_html_text(text)
-                    text_parts.append(indexed_text)
+                    if not contents_read:
+                        text_parts.append(indexed_text)
                     preview_parts.append(text)
         except Exception:
             pass
@@ -956,7 +984,7 @@ class EmailParser:
             "sender": sender,
             "recipients": recipients_str,
             "date_str": date_str,
-            "body": "\n".join([*text_parts, *filter(None, new_html_parts)]),
+            "body": "\n".join([*text_parts, *filter(None, new_html_parts), *filter(None, attachment_texts)]),
             "snippet": preview[:200] + "..." if len(preview) > 200 else preview,
             "attachments": ", ".join(attachments),
             "thread_inputs": derive_thread_inputs(msg),

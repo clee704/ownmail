@@ -31,6 +31,7 @@ from ownmail.archive import (
     read_file,
     rename_to_free_name,
 )
+from ownmail.attachment_text import AttachmentReader, reader_or_new
 from ownmail.database import (
     ArchiveDatabase,
     insert_search_text,
@@ -119,7 +120,7 @@ def _rebuild_index(
             return
 
         print(f"Indexing: {printable(file_path.name)}")
-        if _index_single_email(archive, result[0], file_path, debug):
+        if _index_single_email(archive, result[0], file_path):
             print("✓ Indexed successfully")
         else:
             print("✗ Failed to index")
@@ -201,7 +202,10 @@ def _rebuild_index(
         print("\n\n⏸ Stopping after current email...")
 
     # A shared connection makes batching much faster on slow disks.
-    with interruptible_batch(db_path, signal_handler) as batch_conn:
+    with (
+        AttachmentReader(list_all=debug) as reader,
+        interruptible_batch(db_path, signal_handler) as batch_conn,
+    ):
         for i, (msg_id, filename, _content_hash, _indexed_hash) in enumerate(emails, 1):
             if interrupted:
                 break
@@ -218,7 +222,7 @@ def _rebuild_index(
                 continue
 
             # Index the email (updates emails table, FTS synced via triggers)
-            if _index_email_for_rebuild(archive, msg_id, filepath, batch_conn, debug):
+            if _index_email_for_rebuild(archive, msg_id, filepath, batch_conn, reader):
                 success_count += 1
             else:
                 error_count += 1
@@ -639,13 +643,13 @@ def _index_single_email(
     archive: EmailArchive,
     email_id: str,
     filepath: Path,
-    debug: bool = False,
 ) -> bool:
     """Index a single email file."""
     try:
         content = filepath.read_bytes()
         content_hash = hashlib.sha256(content).hexdigest()
-        parsed = EmailParser.parse_file(content=content)
+        with AttachmentReader() as reader:
+            parsed = EmailParser.parse_file(content=content, read_attachment=reader.for_message(filepath.name))
 
         # Compute email_date from parsed date_str
         email_date_iso = None
@@ -688,7 +692,7 @@ def _index_email_for_rebuild(
     email_id: str,
     filepath: Path,
     conn: sqlite3.Connection,
-    debug: bool = False,
+    reader: AttachmentReader | None = None,
 ) -> bool:
     """Index email during rebuild (uses batch connection)."""
     try:
@@ -697,7 +701,10 @@ def _index_email_for_rebuild(
             content = f.read()
 
         content_hash = hashlib.sha256(content).hexdigest()
-        parsed = EmailParser.parse_file(content=content)
+        # Attachments can take seconds. Committing first lets other writers work meanwhile.
+        with reader_or_new(reader) as attachments:
+            read_attachment = attachments.for_message(filepath.relative_to(archive.archive_dir), conn.commit)
+            parsed = EmailParser.parse_file(content=content, read_attachment=read_attachment)
 
         if not conn.in_transaction:
             # A transaction that starts by reading fails once another process writes.

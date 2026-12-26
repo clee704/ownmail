@@ -1,0 +1,228 @@
+"""Read the text of attachments for the search index.
+
+Attachments are hostile input: a small file can keep a parser busy for hours or
+fill the memory. A worker process therefore reads them (attachment_worker.py).
+It limits itself, and its death costs only the text of one message's attachments.
+"""
+
+import importlib.util
+import json
+import os
+import signal
+import subprocess
+import sys
+from collections import Counter
+from contextlib import nullcontext
+from pathlib import Path, PurePath
+
+from ownmail.terminal import printable
+
+TEXT, HTML, OFFICE, PDF = "text", "html", "office", "pdf"
+
+DAMAGED, ENCRYPTED, TOO_LARGE, TOO_SLOW = "damaged", "encrypted", "too large", "too slow"
+NOT_READ = "the attachment reader did not run"
+
+MAX_BYTES = 32 * 1024 * 1024  # One attachment, decoded from the message
+MAX_CHARACTERS = 500_000  # Text kept from one attachment
+MAX_MESSAGE_CHARACTERS = 2_000_000
+MAX_MESSAGE_SECONDS = 10  # Processor time for all attachments of one message
+# The worker stops between pages or blocks of XML when that time is up. The system
+# ends it if one page or block takes this much longer.
+EXTRA_SECONDS = 5
+MAX_WORKER_READS = 500  # A new worker then frees what the libraries still hold
+MAX_LISTED = 10
+MEMORY_EXIT = 3  # Exit status of a worker that used too much memory
+
+_KINDS = {
+    "text/plain": TEXT,
+    "text/csv": TEXT,
+    "text/tab-separated-values": TEXT,
+    "text/markdown": TEXT,
+    "text/html": HTML,
+    "application/xhtml+xml": HTML,
+    "application/pdf": PDF,
+    ".txt": TEXT,
+    ".log": TEXT,
+    ".csv": TEXT,
+    ".tsv": TEXT,
+    ".md": TEXT,
+    ".htm": HTML,
+    ".html": HTML,
+    ".xhtml": HTML,
+    ".pdf": PDF,
+    **dict.fromkeys((".docx", ".docm", ".xlsx", ".xlsm", ".pptx", ".pptm"), OFFICE),
+}
+_OFFICE_TYPE = "application/vnd.openxmlformats-officedocument."
+_OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+# Skips the imports of the ownmail package itself, which take over a second
+_START = """
+import signal, sys, types
+signal.alarm(60)
+package = types.ModuleType("ownmail")
+package.__path__ = [sys.argv[1]]
+sys.modules["ownmail"] = package
+sys.path[:] = sys.argv[2:]
+from ownmail.attachment_worker import main
+main()
+"""
+
+
+def kind_of(data: bytes, content_type: str, filename: str) -> str | None:
+    """Return the supported format of an attachment, or None.
+
+    The contents decide where they can, because a sender's type is often
+    application/octet-stream or wrong.
+    """
+    if not data:
+        return None
+    if b"%PDF-" in data[:1024]:
+        return PDF
+    kind = _KINDS.get(content_type) or _KINDS.get(PurePath(filename).suffix.lower())
+    if content_type.startswith(_OFFICE_TYPE):
+        kind = OFFICE
+    if data.startswith(_OLE):  # An older Office file, or the wrapper of an encrypted new one
+        return OFFICE if "EncryptedPackage".encode("utf-16-le") in data else None
+    if data.startswith(b"PK\x03\x04"):
+        return OFFICE if kind == OFFICE or b"[Content_Types].xml" in data else None
+    return kind
+
+
+class AttachmentReader:
+    """Read attachment text for one operation, and report what was left out at its end.
+
+    The worker starts with the first attachment that needs it.
+    """
+
+    def __init__(self, list_all: bool = False):
+        self._list_all = list_all
+        self._process = None
+        self._reads = 0
+        self._reasons = Counter()
+        self._listed = []
+        self._without_pdf_support = 0
+
+    def __enter__(self) -> "AttachmentReader":
+        return self
+
+    def __exit__(self, *_error) -> None:
+        self.finish()
+
+    def for_message(self, name: object, before_reading=None):
+        """Return a function that parse_file calls with each supported attachment of one message.
+
+        Args:
+            name: Names the message in the report
+            before_reading: Called before the first read, which can take long
+        """
+        seconds, characters = MAX_MESSAGE_SECONDS, MAX_MESSAGE_CHARACTERS
+
+        def read(kind: str, data: bytes, filename: str, charset: str | None = None) -> str:
+            nonlocal seconds, characters, before_reading
+            if kind == PDF and importlib.util.find_spec("pypdf") is None:
+                self._without_pdf_support += 1
+                return ""
+            text = ""
+            if len(data) > MAX_BYTES or not characters:
+                reason = TOO_LARGE
+            elif seconds <= 0:
+                reason = TOO_SLOW
+            else:
+                if before_reading:
+                    before_reading()
+                    before_reading = None
+                request = {
+                    "kind": kind,
+                    "size": len(data),
+                    "charset": charset,
+                    "characters": min(characters, MAX_CHARACTERS),
+                    "seconds": seconds,
+                    "extra_seconds": EXTRA_SECONDS,
+                }
+                text, reason, used = self._ask(request, data)
+                characters -= len(text)
+                seconds -= used
+            if reason:
+                self._reasons[reason] += 1
+                if self._list_all or len(self._listed) < MAX_LISTED:
+                    self._listed.append(f"{printable(name)}: {printable(filename)} ({reason})")
+            return text
+
+        return read
+
+    def _ask(self, request: dict, data: bytes) -> tuple[str, str | None, float]:
+        """Return the text the worker read, why it is incomplete, and the seconds it took."""
+        pieces = []
+        try:
+            process = self._worker()
+            process.stdin.write(json.dumps(request).encode() + b"\n")
+            process.stdin.write(data)
+            process.stdin.flush()
+            for line in process.stdout:
+                reply = json.loads(line)
+                if "text" not in reply:
+                    return "".join(pieces), reply["reason"], reply["seconds"]
+                pieces.append(reply["text"])
+        except (OSError, ValueError):  # The worker died before the request or within a line
+            pass
+        # Another worker for this message could die in the same way
+        return "".join(pieces), self._stop(), MAX_MESSAGE_SECONDS
+
+    def _worker(self) -> subprocess.Popen:
+        if self._reads == MAX_WORKER_READS:
+            self._stop()
+        self._reads += 1
+        if self._process is None:
+            if not hasattr(signal, "setitimer"):
+                raise OSError("Attachments need process timers")  # Windows has none
+            paths = [os.path.abspath(path) for path in sys.path]
+            self._process = subprocess.Popen(
+                [sys.executable, "-I", "-c", _START, str(Path(__file__).parent), *paths],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,  # Ctrl-C lets the current message finish
+            )
+        return self._process
+
+    def _stop(self) -> str:
+        """End the worker and return what its death says about the attachment it was reading."""
+        process, self._process, self._reads = self._process, None, 0
+        if process is None:
+            return NOT_READ
+        try:
+            process.stdin.close()  # An idle worker ends here
+        except OSError:
+            pass
+        try:
+            status = process.wait(timeout=1)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            status = process.wait()
+        process.stdout.close()
+        if status in (-signal.SIGPROF, -signal.SIGALRM):
+            return TOO_SLOW
+        if status in (MEMORY_EXIT, -signal.SIGKILL):  # Linux kills a process when memory runs out
+            return TOO_LARGE
+        return DAMAGED if status < 0 else NOT_READ
+
+    def finish(self) -> None:
+        """Stop the worker and print which attachments search does not fully cover."""
+        if self._process:
+            self._stop()
+        if self._reasons:
+            counts = ", ".join(f"{count} {reason}" for reason, count in self._reasons.most_common())
+            print(f"\n  Attachments that search covers only in part or not at all: {counts}")
+            for line in self._listed:
+                print(f"    {line}")
+            if more := self._reasons.total() - len(self._listed):
+                print(f"    ... and {more} more")
+        if self._without_pdf_support:
+            print(f"\n  Text of PDF attachments left out of search: {self._without_pdf_support}")
+            print("  To include it, run: pip install 'ownmail[pdf-search]'")
+        self._reasons, self._listed, self._without_pdf_support = Counter(), [], 0
+
+
+def reader_or_new(reader: AttachmentReader | None):
+    """Return a context with the caller's reader, or with a new one that reports when it ends."""
+    return nullcontext(reader) if reader else AttachmentReader()

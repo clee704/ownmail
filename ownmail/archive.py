@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ownmail import capture, roles, same_message, sidecar
+from ownmail.attachment_text import AttachmentReader, reader_or_new
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
 from ownmail.database import ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
@@ -589,6 +590,7 @@ class EmailArchive:
 
         if progress:
             progress.set_phase("downloading")
+        attachments = AttachmentReader()
         original_handler = signal.signal(signal.SIGINT, signal_handler)
         try:
             # Use shared connection for batching
@@ -703,6 +705,7 @@ class EmailArchive:
                         continue
 
                     # Save to file. Until the commit, no other command can register it.
+                    parsed = self._parse_for_index(raw_data, msg_id, self._batch_conn, attachments)
                     if not self._batch_conn.in_transaction:
                         self._batch_conn.execute("BEGIN IMMEDIATE")
                     filepath, email_date = self._save_email(raw_data, msg_id, emails_dir, self._batch_conn)
@@ -740,7 +743,7 @@ class EmailArchive:
                         )
 
                         # Index the email (updates the row with parsed metadata + FTS)
-                        indexed = self._index_email(email_id, filepath, raw_data, skip_delete=True)
+                        indexed = self._index_email(email_id, filepath, raw_data, skip_delete=True, parsed=parsed)
 
                         # Store labels even when parsing failed.
                         if labels:
@@ -818,6 +821,7 @@ class EmailArchive:
                         self._batch_conn.commit()
             finally:
                 self._batch_conn = None
+                attachments.finish()
                 signal.signal(signal.SIGINT, original_handler)
 
         if interrupted and progress:
@@ -910,6 +914,23 @@ class EmailArchive:
         provider_id = f"{provider_id}:sha256:{fingerprint}"
         return None if self._is_already_tracked(conn, provider_id, account) else provider_id
 
+    @staticmethod
+    def _parse_for_index(
+        raw_data: bytes, name: object, conn: sqlite3.Connection, reader: AttachmentReader | None
+    ) -> dict | None:
+        """Parse a message with the text of its attachments, or return None if that fails.
+
+        Call it before taking the write lock: attachments can take seconds, and
+        other commands wait for the lock. Earlier work on conn is committed first.
+        """
+        try:
+            with reader_or_new(reader) as attachments:
+                return EmailParser.parse_file(
+                    content=raw_data, read_attachment=attachments.for_message(name, conn.commit)
+                )
+        except Exception:
+            return None  # Indexing parses again and reports the error
+
     def _register_and_index(
         self,
         filepath: Path,
@@ -918,8 +939,12 @@ class EmailArchive:
         account: str,
         conn: sqlite3.Connection,
         fallback_date: str | None = None,
+        parsed: dict | None = None,
     ) -> str:
         """Register a file already at its final archive location and index it.
+
+        parsed is the result of _parse_for_index; without it, attachment contents
+        are left out of search.
 
         Returns:
             "imported" or "duplicate"
@@ -944,7 +969,7 @@ class EmailArchive:
             email_date=email_date,
         )
 
-        parsed = EmailParser.parse_file(content=raw_data)
+        parsed = parsed or EmailParser.parse_file(content=raw_data)
         self.db.index_email(
             email_id=email_id,
             subject=parsed["subject"],
@@ -972,6 +997,7 @@ class EmailArchive:
         account: str | None = None,
         move: bool = False,
         conn: sqlite3.Connection | None = None,
+        attachments: AttachmentReader | None = None,
     ) -> str:
         """Import a single external .eml file into the archive.
 
@@ -988,6 +1014,7 @@ class EmailArchive:
                 address in the email's own From header.
             move: Delete the source file after a successful import (default: copy)
             conn: Optional shared connection for batching
+            attachments: Optional shared reader for batching
 
         Returns:
             "imported", "duplicate", or "error"
@@ -1009,6 +1036,7 @@ class EmailArchive:
 
         try:
             untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
+            parsed = self._parse_for_index(raw_data, filepath, conn, attachments) if untracked_id else None
             if untracked_id and not conn.in_transaction:
                 conn.execute("BEGIN IMMEDIATE")  # No other command can register the same message or file from here
                 untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
@@ -1026,7 +1054,7 @@ class EmailArchive:
             if metadata is not None:
                 sidecar.write_metadata(dest_filepath, metadata)
 
-            result = self._register_and_index(dest_filepath, raw_data, provider_id, account, conn)
+            result = self._register_and_index(dest_filepath, raw_data, provider_id, account, conn, parsed=parsed)
 
             if result == "imported" and move:
                 try:
@@ -1050,6 +1078,7 @@ class EmailArchive:
         filepath: Path,
         account: str | None = None,
         conn: sqlite3.Connection | None = None,
+        attachments: AttachmentReader | None = None,
     ) -> str:
         """Register an .eml file already sitting in the archive dir, in place.
 
@@ -1060,6 +1089,7 @@ class EmailArchive:
             account: Account to associate the email with. Defaults to the
                 address in the email's own From header.
             conn: Optional shared connection for batching
+            attachments: Optional shared reader for batching
 
         Returns:
             "imported", "duplicate", or "error"
@@ -1092,6 +1122,9 @@ class EmailArchive:
 
         try:
             untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
+            parsed = None
+            if (untracked_id or provenance) and not self._has_entry(filepath, conn):
+                parsed = self._parse_for_index(raw_data, filepath, conn, attachments)
             if not conn.in_transaction and untracked_id:
                 conn.execute("BEGIN IMMEDIATE")  # Wait for a command that is still saving the file
                 untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
@@ -1101,7 +1134,9 @@ class EmailArchive:
                 if not untracked_id:
                     return "duplicate"
                 provider_id = untracked_id
-            return self._register_and_index(filepath, raw_data, provider_id, account, conn, fallback_date=fallback_date)
+            return self._register_and_index(
+                filepath, raw_data, provider_id, account, conn, fallback_date=fallback_date, parsed=parsed
+            )
         except Exception as e:
             print(f"\n  Error registering {printable(filepath)}: {printable(e)}")
             return "error"
@@ -1203,12 +1238,15 @@ class EmailArchive:
                 print(f"  would import: {printable(f)}")
             return self._empty_batch_result()
 
-        return self._run_batch(
-            files,
-            lambda filepath, conn: self.import_email(filepath, account=account, move=move, conn=conn),
-            noun="Import",
-            count_label="Imported",
-        )
+        with AttachmentReader() as attachments:
+            return self._run_batch(
+                files,
+                lambda filepath, conn: self.import_email(
+                    filepath, account=account, move=move, conn=conn, attachments=attachments
+                ),
+                noun="Import",
+                count_label="Imported",
+            )
 
     def unregistered_files(self, registered: set[str]) -> list[str]:
         """List the message files that none of the registered names leads to, even with other case or through a link."""
@@ -1260,12 +1298,15 @@ class EmailArchive:
                 print(f"  would register: {printable(f)}")
             return self._empty_batch_result()
 
-        return self._run_batch(
-            files,
-            lambda filepath, conn: self.register_scanned_email(filepath, account=account, conn=conn),
-            noun="Scan",
-            count_label="Registered",
-        )
+        with AttachmentReader() as attachments:
+            return self._run_batch(
+                files,
+                lambda filepath, conn: self.register_scanned_email(
+                    filepath, account=account, conn=conn, attachments=attachments
+                ),
+                noun="Scan",
+                count_label="Registered",
+            )
 
     @staticmethod
     def _parse_email_datetime(email_msg) -> datetime | None:
@@ -1363,6 +1404,7 @@ class EmailArchive:
         filepath: Path,
         content: bytes = None,
         skip_delete: bool = False,
+        parsed: dict | None = None,
     ) -> bool:
         """Index an email for full-text search.
 
@@ -1371,16 +1413,15 @@ class EmailArchive:
             filepath: Path to .eml file
             content: Raw email bytes (avoids re-reading file)
             skip_delete: Skip DELETE before INSERT (for new emails)
+            parsed: Result of _parse_for_index; None parses here, without attachment contents
 
         Returns:
             True if successful
         """
         try:
             # Parse email
-            if content:
-                parsed = EmailParser.parse_file(content=content)
-            else:
-                parsed = EmailParser.parse_file(filepath=filepath)
+            if parsed is None:
+                parsed = EmailParser.parse_file(content=content or filepath.read_bytes())
 
             # Use batch connection if available
             conn = self._batch_conn

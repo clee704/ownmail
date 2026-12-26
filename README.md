@@ -213,6 +213,35 @@ Dates in `before:` and `after:` start at midnight in the `web.timezone` setting 
 configuration, or in the computer's local time zone without it. This is the same in the
 web interface, the command line and MCP.
 
+### Text inside attachments
+
+Search also covers the text of attached text, HTML, Word, Excel and PowerPoint
+files (`.docx`, `.xlsx`, `.pptx`), and of PDF files with an optional extra:
+
+```bash
+pip install 'ownmail[pdf-search]'
+```
+
+With pipx, run `pipx inject ownmail 'pypdf[crypto]>=7.4.2,<8'` instead. Older
+Office formats, HWP files, text in images and scanned pages, and numbers in
+spreadsheet cells are not searched. `attachment:` matches names and types only, and
+snippets and `ownmail read` leave attachment contents out.
+
+`ownmail download`, `import`, `scan` and `rebuild` read attachments as they index
+a message. Mail that was indexed before, or before the extra was installed, needs
+`ownmail rebuild --force`. Messages in the Active cache are searchable by
+attachment contents only once they are archived.
+
+Each command ends with a list of the attachments that it could not read or read
+only in part, for example because they are damaged, encrypted or too large. The
+messages themselves are indexed. `ownmail rebuild --debug` lists every such
+attachment instead of the first 10. Per attachment, ownmail reads up to 32 MiB and
+indexes up to 500,000 characters. The attachments of one message get up to about
+15 seconds of processor time. These limits do not apply to plain text files, which
+are indexed in full. Reading other formats needs macOS or Linux.
+
+### JSON search
+
 For scripts, JSON mode searches the existing archive and cached Active view:
 
 ```bash
