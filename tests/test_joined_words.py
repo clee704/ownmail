@@ -10,7 +10,7 @@ import pytest
 from ownmail.archive import EmailArchive
 from ownmail.commands import cmd_rebuild
 from ownmail.database import ArchiveDatabase
-from ownmail.search_text import index_text, joined_words
+from ownmail.search_text import index_text, joined_words, search_text
 from tests.test_exact_quotes import add, found, make_old
 from tests.test_spelling import add as add_mail
 from tests.test_spelling import offered
@@ -23,6 +23,8 @@ def db(tmp_path):
     add(db, "joined", body="our wifi network")
     add(db, "spaced", body="our wi fi network")
     add(db, "other", body="our wife, a fine network")
+    add(db, "alternative", body="a cable network")
+    add(db, "elsewhere", body="wi-fi wifi cable")
     return db
 
 
@@ -33,6 +35,10 @@ def db(tmp_path):
         ("WI-FI,", {"hyphen", "joined", "spaced"}),
         ("wi\u2011fi", {"hyphen", "joined", "spaced"}),
         ("wi-fi*", {"hyphen", "joined", "spaced"}),
+        ("_wi-fi_", {"hyphen", "joined", "spaced"}),
+        ("wi-fi-", {"hyphen", "spaced"}),
+        ("wi-fi/network", {"hyphen", "spaced"}),
+        ("wi-fi-*", {"hyphen", "spaced"}),
         ("wi-f*", {"hyphen", "joined", "spaced", "other"}),  # Every word that starts with wif
         ("wifi", {"hyphen", "joined"}),
         ("wif*", {"hyphen", "joined", "other"}),
@@ -46,11 +52,11 @@ def db(tmp_path):
     ],
 )
 def test_hyphenated_and_joined_words_find_each_other(db, query, expected):
-    everything = {"hyphen", "joined", "spaced", "other"}
-    assert found(db, query) == expected
-    assert found(db, f"-{query}") == everything - expected
+    everything = {"hyphen", "joined", "spaced", "other", "alternative"}
+    assert found(db, query) - {"elsewhere"} == expected
+    assert found(db, f"-{query}") - {"elsewhere"} == everything - expected
     assert found(db, f"network NOT {query}") == everything - expected
-    assert found(db, f"network ({query} OR nothing)") == expected
+    assert found(db, f"network ({query} OR cable)") == expected | {"alternative"}
 
 
 @pytest.mark.parametrize(
@@ -66,6 +72,9 @@ def test_filters_match_both_spellings_in_their_column(tmp_path, field, column):
     assert found(db, f"-{field}:e-ticket") == found(db, f"-{field}:eticket") == {"body"}
     assert found(db, f'{field}:"eticket"') == {"joined"}
     assert found(db, f'{field}:"e-ticket*"') == {"hyphen"}
+    assert found(db, f"{field}:--e-ticket") == {"hyphen"}
+    if field != "from":  # A star in a quoted sender name has no meaning
+        assert found(db, f'{field}:"e-tick*"') == {"hyphen"}
 
 
 @pytest.mark.parametrize(
@@ -94,6 +103,28 @@ def test_numbers_codes_and_addresses_match_as_before(tmp_path, query, matching, 
         assert found(db, joined) == {"other"}
 
 
+@pytest.mark.parametrize("address", ["ana@my-shop.test", "ana@my-shop", "my-shop@example.com", "www.my-shop.test"])
+def test_an_address_is_not_joined(tmp_path, address):
+    db = ArchiveDatabase(tmp_path)
+    other = address.replace("-", "")
+    add(db, "hyphen", sender=f"Ana <{address}>", body=address)
+    add(db, "joined", sender=f"Ana <{other}>", body=other)
+    for query in ("myshop", "from:myshop", "from:@myshop"):
+        assert found(db, query) == {"joined"}
+        assert found(db, f"-{query}") == {"hyphen"}
+    hyphenated = address.removesuffix(".test").removesuffix(".com") if "@" in address else address
+    assert found(db, hyphenated) == {"hyphen"}
+    assert found(db, f"-{hyphenated}") == {"joined"}
+
+
+def test_a_star_makes_both_spellings_a_prefix(tmp_path):
+    db = ArchiveDatabase(tmp_path)
+    add(db, "hyphen", body="wi-fing")
+    add(db, "joined", body="wifixyz")
+    assert found(db, "wi-fi*") == {"hyphen", "joined"}
+    assert found(db, "wi-fi") == found(db, "wi-fi\uff0a") == set()  # FTS5 reads a fullwidth star as punctuation
+
+
 @pytest.mark.parametrize(
     "text,expected",
     [
@@ -103,10 +134,17 @@ def test_numbers_codes_and_addresses_match_as_before(tmp_path, query, matching, 
         ("pre- and post-war -- a - b", ["postwar"]),
         ("a-b-c --a-b a-b- x1-b a-1b wi\u2013fi", []),
         ("и-мейл", ["имейл"]),
+        ("our wi-fi. wi-fi/ethernet _wi-fi_ ...wi-fi...", ["wifi"] * 4),
+        ("ana@my-shop my-shop@example my-shop.example www.my-shop", []),
+        # A longer word that is wrapped at a hyphen. A line of dashes is not a word.
+        ("high-\nspeed-rail day-\r\nto-day up\u2010\nto-date 12-\nab-cd", []),
+        ("----\ne-mail", ["email"]),
+        # The letters beside a combining mark are only part of a word
+        ("ई-मेल онла\u0301йн-банк по-ру\u0301сски תֵּל-אָבִיב", []),
     ],
 )
 def test_only_two_parts_of_letters_are_joined(text, expected):
-    assert joined_words(text) == expected
+    assert joined_words(search_text(text)) == expected
 
 
 def test_joined_words_do_not_form_a_phrase(tmp_path):
@@ -118,11 +156,13 @@ def test_joined_words_do_not_form_a_phrase(tmp_path):
 
 def test_an_older_index_finds_what_it_found_before(tmp_path):
     archive = EmailArchive(tmp_path / "archive", {})
-    add_mail(archive, tmp_path, "The wi-fi is down.")
-    add_mail(archive, tmp_path, "The wifi is down.")
+    add_mail(archive, tmp_path, "The wi-fi is down.", subject="Wi-Fi")
+    add_mail(archive, tmp_path, "The wifi is down.", subject="Wifi")
     make_old(archive.db)
     assert len(found(archive.db, "wi-fi")) == 2
     assert len(found(archive.db, "wifi")) == 1
+    assert len(found(archive.db, "subject:wi-fi*")) == 2
+    assert len(found(archive.db, 'subject:"wi-fi*"')) == 1
 
 
 def test_an_index_without_joined_words_keeps_exact_quotes(tmp_path):

@@ -100,9 +100,6 @@ FTS5_OPERATORS = frozenset({"AND", "OR", "NOT"})
 # A prefix that the stemmer can change into letters the word does not start with
 RESTEMMED_PREFIX = re.compile(r"[aeiouy][a-z0-9]*(?:y(?:s|ed)?|ings?|iliti(?:es)?)\Z")
 
-# A search for one hyphenated word, with the * of a prefix search
-HYPHENATED_VALUE = re.compile(r"[^\w@]*([^\W_]+[-\u2010][^\W_]+)[^\w@*]*(\*?)")
-
 # A complete address is looked up exactly; anything less goes to full-text search
 FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
 
@@ -495,11 +492,12 @@ def _escape_fts5_value(value: str, form=search_text) -> str:
 def _unquoted_value(value: str) -> str:
     """Return the FTS5 text for a value without quotes, which finds wi-fi as wifi too."""
     fts = _escape_fts5_value(value)
-    # Only a whole value: my-shop.com is a different address from myshop.com
-    word = HYPHENATED_VALUE.fullmatch(search_text(value))
-    if not word or not (joined := joined_words(word[1])):
+    text = search_text(value)
+    joined = joined_words(text)
+    # Only a value that is one hyphenated word: wi-fi/ethernet is not a search for wifi
+    if not joined or len(re.findall(r"[^\W_]+", text)) != 2:
         return fts
-    return f"({fts} OR {_escape_fts5_value(joined[0] + word[2])})"
+    return f"({fts} OR {_escape_fts5_value(joined[0] + '*' * value.endswith('*'))})"
 
 
 def _quote_fts5(text: str) -> str:

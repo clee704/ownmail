@@ -61,8 +61,13 @@ _WORD = re.compile("[^\\W_](?:[^\\W_]|[\u0300-\u036f])*|[\ue002-\uf8ff]")
 
 # Two parts with one hyphen, such as wi-fi, which are also written as one word.
 # Numbers, codes and longer chains, as in dates and links, are not. _fold turns a
-# non-breaking hyphen into U+2010. An en dash joins separate words.
-_HYPHENATED = re.compile("(?<![^\\W_])(?<![-\u2010])([^\\W\\d_]+)[-\u2010](?:\r?\n)?([^\\W\\d_]+)(?![^\\W_]|[-\u2010])")
+# non-breaking hyphen into U+2010. An en dash joins separate words. A word beside @
+# or a dot inside a name is part of an address: my-shop.com is not myshop.com.
+_HYPHENATED = re.compile(
+    "(?<![^\\W_])(?<![-\u2010@])(?<![^\\W_]\\.)(?<![^\\W_][-\u2010]\n)(?<![^\\W_][-\u2010]\r\n)"
+    "([^\\W\\d_]+)[-\u2010](?:\r?\n)?([^\\W\\d_]+)"
+    "(?![^\\W_]|[-\u2010@]|\\.[^\\W_])"
+)
 
 
 def _fold(text: str) -> str:
@@ -109,7 +114,13 @@ def exact_prefix(value: str) -> str:
 
 def joined_words(text: str) -> list[str]:
     """Return the hyphenated words of a folded text without their hyphens, such as wifi for wi-fi."""
-    return [first + second for first, second in _HYPHENATED.findall(text)]
+    return [match[1] + match[2] for match in _HYPHENATED.finditer(text) if not _touches_mark(text, match)]
+
+
+def _touches_mark(text: str, match: re.Match) -> bool:
+    """Return whether a match is a fragment of a word that has a combining mark."""
+    beside = text[max(match.start() - 1, 0) : match.start()] + text[match.end() : match.end() + 1]
+    return any(unicodedata.category(char).startswith("M") for char in beside)
 
 
 def index_text(text: str | None) -> str:
