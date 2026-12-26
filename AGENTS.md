@@ -196,8 +196,10 @@ Once signed off, these also go through a PR rather than straight to `master`
 
 ## Before you finish a turn
 
-- `pre-commit run -a --hook-stage pre-push` passes. (That's ruff, deptry,
-  the secret and personal data scan, and the full suite with the coverage gate —
-  the same set CI runs.)
+- The pre-push gate passes: ruff, deptry, the secret and personal data scan, and
+  the full suite with the coverage gate, the same set CI runs. `git push` runs
+  it, so don't also run it by hand before a push. While you work, run only the
+  test files your change affects. If you end the turn without pushing, run
+  `pre-commit run -a --hook-stage pre-push`.
 - The backlog task reflects reality — status, ACs, notes.
 - The working tree is clean.

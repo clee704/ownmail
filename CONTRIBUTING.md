@@ -113,13 +113,17 @@ When adding new code, write tests to maintain or improve coverage. The build wil
 |---|---|---|
 | **on commit** | File hygiene (trailing whitespace, final newline, LF endings), `ruff check --fix`, `ruff format`, `deptry`, [secret and personal data scan](#secret-and-personal-data-checks) of the staged change | ~0.7s |
 | **on commit message** | The header follows [Commit Messages](#commit-messages); the same scan of the message | instant |
-| **on push** | The above, with the scan covering every outgoing commit and its message, plus `pytest` with the coverage gate, in parallel | ~70s |
+| **on push** | The above, with the scan covering every outgoing commit and its message, plus `pytest` with the coverage gate, in parallel | ~100s on an idle 12-thread machine |
 
 Tests run at push rather than at commit deliberately: it's once per push no
 matter how many commits it carries, and a push is the point where anything
 actually becomes visible to anyone else. Committing stays cheap enough to do
 constantly. The hook and CI run the suite in parallel with `-n auto --dist
 loadfile` (pytest-xdist); a plain `pytest` run stays serial.
+
+A push that changes only `backlog/`, `docs/` or Markdown files skips `pytest`,
+because no test reads them. A test that starts to read one must also change that
+condition in `.pre-commit-config.yaml`.
 
 To run the full set by hand, against the whole repo:
 
@@ -353,7 +357,7 @@ header *is* the header.
 2. Make your changes
 3. Update documentation if needed
 4. Add tests for new functionality
-5. `pre-commit run -a --hook-stage pre-push` passes
+5. The push checks pass; `git push` runs them
 6. Open the PR with a Conventional Commits title and a description of *why*
 
 ## Database Migrations
