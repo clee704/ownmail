@@ -1,16 +1,7 @@
 # Install all hook types:   pre-commit install
 # Run everything by hand:    pre-commit run -a --hook-stage pre-push
 #
-# Stages are split by cost. The commit-message check is instant. Lint and
-# hygiene run per-commit (~0.4s) so they don't tax the commit-often policy in
-# AGENTS.md. The test suite runs per-push (~100s on an idle 12-thread machine, in
-# parallel across CPU cores; a plain `pytest` stays serial) — once per push
-# regardless of how many commits it carries, at the moment master actually
-# becomes exposed.
-#
-# CI (.github/workflows/ci.yml) runs the same checks and stays the real gate:
-# local runs can't prove a green build on their own, since the supported range
-# is Python 3.10-3.12 and you're almost certainly on something newer.
+# Pushes select tests by changed paths. CI always runs the full matrix.
 
 default_install_hook_types: [pre-commit, commit-msg, pre-push]
 # Hooks without their own stages run on commit and push, not on the message.
@@ -88,9 +79,6 @@ repos:
         always_run: true
         stages: [manual]
 
-  # Tests + coverage gate, at push time. Local hook because it needs ownmail
-  # and its dependencies importable — pass_filenames since pytest takes no
-  # file args, and the suite is not split by what changed.
   - repo: local
     hooks:
       # Conventional Commit header, per CONTRIBUTING.md. CI checks pushed
@@ -101,17 +89,11 @@ repos:
         language: system
         stages: [commit-msg]
 
-      # No test reads the backlog, docs or Markdown files, so a push of only
-      # those skips the suite. A run by hand sets no refs and always runs it.
-      # git diff also fails on an unknown ref, which runs the suite.
+      # Always run so deletions and non-Python changes reach the selector.
       - id: pytest
-        name: pytest (with coverage gate)
-        entry: >-
-          bash -c '[ -n "$PRE_COMMIT_FROM_REF" ] &&
-          git diff --quiet "$PRE_COMMIT_FROM_REF" "$PRE_COMMIT_TO_REF" -- . ":!backlog" ":!docs" ":!*.md" ||
-          pytest --cov=ownmail -q -n auto --dist loadfile'
+        name: pytest (affected tests or full coverage)
+        entry: python3 scripts/check_tests.py --hook
         language: system
-        types: [python]
         pass_filenames: false
         always_run: true
         stages: [pre-push]

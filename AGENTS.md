@@ -196,10 +196,12 @@ Once signed off, these also go through a PR rather than straight to `master`
 
 ## Before you finish a turn
 
-- The pre-push gate passes: ruff, deptry, the secret and personal data scan, and
-  the full suite with the coverage gate, the same set CI runs. `git push` runs
-  it, so don't also run it by hand before a push. While you work, run only the
-  test files your change affects. If you end the turn without pushing, run
-  `pre-commit run -a --hook-stage pre-push`.
+- Record the starting commit before edits. During edits, run affected files
+  or `python scripts/check_tests.py --smoke`. After committing, run
+  `pre-commit run --hook-stage pre-push --from-ref <start> --to-ref HEAD`
+  unless pushing, when Git runs the checks. Include all task commits when
+  resuming work. If the base is uncertain or preparing a release, run
+  `pre-commit run -a --hook-stage pre-push`. See
+  [test selection](CONTRIBUTING.md#fast-feedback-and-shared-test-runners).
 - The backlog task reflects reality — status, ACs, notes.
 - The working tree is clean.

@@ -26,25 +26,52 @@ pip install -e ".[dev,mcp,sign-in]"
 # Install the web interface's HTML sanitizer dependencies (needs Node.js with npm)
 ownmail setup --web
 
-# Install commit and message checks, and the full test suite at push time
+# Install commit and message checks, and test selection at push time
 pre-commit install
 ```
 
 ## Fast feedback and shared test runners
 
-During edits, run the affected files. For a quick check of parsing and
-configuration use `pytest -q tests/test_parser.py tests/test_config.py`.
-Keep the full coverage gate before delivery.
+Run a specific file while editing, or use the selector from the repository root
+with the development environment active.
+
+```bash
+python scripts/check_tests.py --smoke       # parser and configuration
+python scripts/check_tests.py               # staged, unstaged and nonignored untracked files
+python scripts/check_tests.py --since HEAD~ # also include the last commit
+python scripts/check_tests.py --full        # all tests with coverage
+```
+
+Add `--dry-run` to preview the command. Pushes include the range supplied by
+pre-commit. After committing, use the starting commit of the task as `BASE` to
+run the same checks without pushing.
+
+```bash
+pre-commit run --hook-stage pre-push --from-ref "$BASE" --to-ref HEAD
+```
+
+| Change | Local pytest selection |
+|---|---|
+| Only `backlog/`, `docs/` or root Markdown | None |
+| Up to five standalone test modules | Edited tests |
+| Up to two [mapped source files](scripts/check_tests.py) plus up to five standalone test modules | Smoke tests, related suites and edited tests |
+| Everything else, including shared helpers, removed modules, fixtures, dependencies and missing push ranges | Full suite with coverage |
+
+Keep the map current when adding tests. Push the checked-out branch with a
+clean tree so tests run against the commit being pushed. A new branch can
+have a range if pre-commit finds a common base. A first push without a base
+runs full coverage. Before a release or if unsure of the impact, run
+`pre-commit run -a --hook-stage pre-push`. CI always runs the full matrix.
 
 By default pytest uses this checkout. To delegate full runs to a trusted
 executable, set `git config --local ownmail.testRunner /absolute/path/to/runner`.
 This setting applies across Git worktrees. The runner receives the original
 arguments for bare `pytest`, `pytest -q`, `pytest --cov=ownmail` and the push
-hook's pytest command. It must run the entire suite, preserve the configured
+hook's full pytest command. It must run the entire suite, preserve the configured
 coverage gate when requested and return a failing status on any failure.
 It inherits `OWNMAIL_TEST_PYTHON` and `OWNMAIL_TEST_RUNNER_ACTIVE=1` so it can
 call pytest without recursion. Use only synthetic inputs on remote workers.
-Other invocations, including focused tests, stay local. Disable delegation
+Focused tests bypass this setting. Disable delegation
 with `git config --local --unset ownmail.testRunner`.
 
 ## Running Locally
@@ -130,17 +157,10 @@ When adding new code, write tests to maintain or improve coverage. The build wil
 |---|---|---|
 | **on commit** | File hygiene (trailing whitespace, final newline, LF endings), `ruff check --fix`, `ruff format`, `deptry`, [secret and personal data scan](#secret-and-personal-data-checks) of the staged change | ~0.7s |
 | **on commit message** | The header follows [Commit Messages](#commit-messages); the same scan of the message | instant |
-| **on push** | The above, with the scan covering every outgoing commit and its message, plus `pytest` with the coverage gate, in parallel | ~100s on an idle 12-thread machine |
+| **on push** | Hygiene, lint, dependency and outgoing commit scans, plus [selected tests](#fast-feedback-and-shared-test-runners) | Depends on the changes |
 
-Tests run at push rather than at commit deliberately: it's once per push no
-matter how many commits it carries, and a push is the point where anything
-actually becomes visible to anyone else. Committing stays cheap enough to do
-constantly. The hook and CI run the suite in parallel with `-n auto --dist
-loadfile` (pytest-xdist); a plain `pytest` run stays serial.
-
-A push that changes only `backlog/`, `docs/` or Markdown files skips `pytest`,
-because no test reads them. A test that starts to read one must also change that
-condition in `.pre-commit-config.yaml`.
+The full hook and CI run pytest in parallel with `-n auto --dist loadfile`.
+Smaller selections use three workers.
 
 To run the full set by hand, against the whole repo:
 
