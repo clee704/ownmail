@@ -67,7 +67,8 @@
     <p class="ownmail-pdf-note">{% if not standalone_csp %}Local archived message. {% endif %}Remote images, fonts and other external content are blocked.</p>
     {% endif %}
     {% if body_html %}
-    <div id="ownmail-pdf-body">
+    {# A click on a control, such as a video's menu, could otherwise open something above the header. #}
+    <div id="ownmail-pdf-body"{% if print_page %} inert{% endif %}>
         <div id="ownmail-email-content" class="ownmail-email-content-html{% if needs_padding %} ownmail-email-content-padded{% endif %}"{{ body_attributes | xmlattr }}>{{ body_html | safe }}</div>
     </div>
     {% else %}

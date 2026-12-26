@@ -11,8 +11,12 @@ shell_app = test_email_contrast.shell_app
 spacing_sanitizer = test_reader_spacing.spacing_sanitizer
 
 
-def run_print_probe(shell_app, browser_node, sanitizer, markup, assertions):
-    """Render markup through the sanitizer and the Print route, then run assertions on its trusted text."""
+def run_print_probe(shell_app, browser_node, sanitizer, markup, assertions, inert=False):
+    """Render markup through the sanitizer and the Print route, then run assertions on its trusted text.
+
+    The message is not inert unless asked, as in the standalone document, which has the same header. The hit
+    test for covered text skips inert elements, so it would miss a cover that the reader can see.
+    """
     app, archive = shell_app
     app.config.update(sanitizer=sanitizer, block_images=True)
     message = EmailMessage()
@@ -26,6 +30,9 @@ def run_print_probe(shell_app, browser_node, sanitizer, markup, assertions):
     assert response.status_code == 200
     # The Print page opens the print dialog on load; the probe inspects the page instead.
     page = response.get_data(as_text=True).replace('<script src="/static/message-print.js"></script>', "")
+    assert '<div id="ownmail-pdf-body" inert>' in page
+    if not inert:
+        page = page.replace('<div id="ownmail-pdf-body" inert>', '<div id="ownmail-pdf-body">')
     test_email_contrast.run_contrast_browser(
         app,
         browser_node,
@@ -97,6 +104,60 @@ def test_message_top_layer_cannot_cover_trusted_text(shell_app, browser_node, sp
         assert.equal(await page.locator('#cover').evaluate(el => el.matches(':popover-open, :modal')), false);
         """
         + TRUSTED_TEXT_ON_TOP,
+    )
+
+
+def test_message_select_cannot_cover_trusted_text(shell_app, browser_node, spacing_sanitizer):
+    """A styled picker opens in the top layer, so a select is reduced to the text of its options."""
+    markup = (
+        "<style>select, ::picker(select) {appearance:base-select}"
+        f"::picker(select) {{position:fixed;inset:0;width:auto;height:3000px;max-height:none;margin:0;{COVER}}}</style>"
+        '<div id="choice"><select><option>One</option><option>Two</option></select></div>'
+    )
+    run_print_probe(
+        shell_app,
+        browser_node,
+        spacing_sanitizer,
+        markup,
+        """
+        assert.equal(await page.locator('#choice').textContent(), '\u2713 OneTwo');
+        await page.locator('#choice > :first-child').click();
+        """
+        + TRUSTED_TEXT_ON_TOP,
+    )
+
+
+def test_controls_in_the_message_ignore_clicks_and_keys(shell_app, browser_node, spacing_sanitizer):
+    """A native menu, a suggestion list, or a full-screen video would open above the trusted text."""
+    markup = (
+        "<style>* {interactivity:auto !important}</style><video controls></video>"
+        '<input list="names"><datalist id="names"><option value="Name"></datalist>'
+        '<input type="date"><p><a href="https://t.test/">Link</a></p>'
+    )
+    run_print_probe(
+        shell_app,
+        browser_node,
+        spacing_sanitizer,
+        markup,
+        """
+        await page.evaluate(() => {
+            window.reached = [];
+            for (const type of ['focusin', 'mousedown', 'keydown']) {
+                document.addEventListener(type, event => {
+                    if (event.target.closest('#ownmail-pdf-body')) window.reached.push(type + ' ' + event.target.tagName);
+                }, true);
+            }
+        });
+        const controls = await page.locator('video, input, a').all();
+        assert.equal(controls.length, 4);
+        for (const control of controls) {
+            await control.click({force: true, noWaitAfter: true});
+            await page.keyboard.press('Tab');
+        }
+        assert.deepEqual(await page.evaluate(() => window.reached), []);
+        """
+        + TRUSTED_TEXT_ON_TOP,
+        inert=True,
     )
 
 

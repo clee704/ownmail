@@ -137,6 +137,7 @@ def message_app(tmp_path):
     def create(markup, **options):
         message = EmailMessage()
         message["Subject"] = "Images"
+        message["Authentication-Results"] = DMARC_PASS
         message["From"] = "Sender <sender@example.com>"
         message.set_content(markup, subtype="html")
         (tmp_path / "message.eml").write_bytes(message.as_bytes())
@@ -186,6 +187,7 @@ def test_sanitized_attribute_markup_preserves_dom_and_real_image_rewrites(messag
     assert original[0].get("title") == "<img src=a.png>"
 
 
+DMARC_PASS = "mx.example.net; dmarc=pass header.from=example.com"
 REMOTE_IMAGE = '<p><img src="https://t.test/x.png" width="40"></p>'
 REMOTE_FONT = '<style>@font-face {font-family:X;src:url(https://t.test/x.woff2)}</style><p style="font-family:X">X</p>'
 
@@ -365,6 +367,7 @@ def browser_message_app(tmp_path, spacing_sanitizer):
     def build(markup):
         message = EmailMessage()
         message["Subject"] = "Synthetic message"
+        message["Authentication-Results"] = DMARC_PASS
         message["From"] = "Sender <sender@example.com>"
         message.set_content(markup, subtype="html")
         (tmp_path / "synthetic.eml").write_bytes(message.as_bytes())
@@ -417,6 +420,7 @@ def test_attribute_markup_handler_stays_inert_when_blocked_and_loaded(browser_me
 def image_app(tmp_path, spacing_sanitizer):
     message = EmailMessage()
     message["Subject"] = "Synthetic message"
+    message["Authentication-Results"] = DMARC_PASS
     message["From"] = "Sender <sender@example.com>"
     message.set_content(REMOTE_CONTENT_MESSAGE, subtype="html")
     (tmp_path / "synthetic.eml").write_bytes(message.as_bytes())

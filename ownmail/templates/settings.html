@@ -144,7 +144,7 @@
                                {{ 'checked' if settings.block_images }}>
                         Block remote content by default
                     </label>
-                    <p class="ownmail-settings-hint">Covers remote images, fonts, audio, and video. Content from trusted senders loads.</p>
+                    <p class="ownmail-settings-hint">Covers remote images, fonts, audio, and video. Content from a trusted sender loads if the message passed DMARC.</p>
                 </div>
 
                 <div class="ownmail-settings-field ownmail-settings-checkbox">
@@ -162,7 +162,7 @@
                     <label for="trusted_senders">Trusted sender emails (one per line)</label>
                     <textarea name="trusted_senders" id="trusted_senders" rows="8"
                               placeholder="user@example.com">{{ settings.trusted_senders | join('\n') }}</textarea>
-                    <p class="ownmail-settings-hint">Remote content from these senders loads even when blocking is on, unless the receiving server recorded that the sender could not be verified. You can still load it from the message.</p>
+                    <p class="ownmail-settings-hint">Remote content from these senders loads even when blocking is on, if your mail server recorded a DMARC pass. Otherwise you can still load it from the message.</p>
                 </div>
             </fieldset>
 

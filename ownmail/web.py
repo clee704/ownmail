@@ -2,6 +2,7 @@
 
 import email
 import html
+import mimetypes
 import os
 import re
 import sqlite3
@@ -69,17 +70,68 @@ ATTACHMENT_CSP = "default-src 'none'; sandbox"
 # Every response refuses to be framed by another site
 FRAME_CSP = "frame-ancestors 'self'"
 
-# A DMARC failure in an Authentication-Results header
-DMARC_FAILURE_RE = re.compile(r"(?:^|;)\s*dmarc\s*=\s*fail\b", re.IGNORECASE)
+# Real Authentication-Results headers are far shorter. Reading megabytes of one
+# would hold up the page.
+MAX_AUTHENTICATION_RESULTS_LENGTH = 100_000
+
+# The From domain in a DMARC result. Some servers write the whole address.
+HEADER_FROM_RE = re.compile(r"header\.from=<?(?:[^<>@,]+@)?([^<>@,]+)>?")
 
 
-def _failed_dmarc(msg: email.message.Message) -> bool:
-    """Whether the receiving server found that the From address may be forged.
+def _without_quotes_and_comments(header: str) -> str:
+    """Empty the quoted strings and drop the comments of a structured header.
+
+    Return an empty string when one of them never ends, or when a comment holds
+    a quote, even an escaped one. Some servers copy a quoted address into a
+    comment as it is, and text inside the quotes could then end the comment.
+    """
+    kept = []
+    comments = 0
+    quoted = escaped = False
+    for char in header:
+        if char == '"' and comments:
+            return ""
+        if escaped:
+            escaped = False
+        elif char == "\\" and (quoted or comments):
+            escaped = True
+        elif char == '"':
+            quoted = not quoted
+            kept.append(char)
+        elif quoted:
+            continue
+        elif char == "(":
+            comments += 1
+            kept.append(" ")
+        elif char == ")" and comments:
+            comments -= 1
+        elif not comments:
+            kept.append(char)
+    return "" if quoted or comments else "".join(kept)
+
+
+def _passed_dmarc(msg: email.message.Message, address: str) -> bool:
+    """Whether the receiving server confirmed the domain of the From address.
 
     Each server adds its header above the ones that arrived, so only the first
-    is the receiving server's own. The sender could have written the others.
+    is the receiving server's own. The sender could have written the others,
+    and can put text in the quoted strings and comments of the first.
     """
-    return DMARC_FAILURE_RE.search(str(msg.get("Authentication-Results", ""))) is not None
+    # The value as it arrived: Python would decode an encoded word that the
+    # sender hid in an address into further results.
+    header = next((str(value) for name, value in msg.raw_items() if name.lower() == "authentication-results"), "")
+    if len(header) > MAX_AUTHENTICATION_RESULTS_LENGTH:
+        return False
+    plain = " ".join(_without_quotes_and_comments(header).lower().split())
+    parts = [part.split() for part in plain.replace(" =", "=").replace("= ", "=").split(";")]
+    results = [words for words in parts if words and words[0].startswith("dmarc=")]
+    if len(results) != 1 or results[0][0] != "dmarc=pass":
+        return False
+    domains = [HEADER_FROM_RE.fullmatch(word) for word in results[0] if word.startswith("header.from=")]
+    if len(domains) != 1 or not domains[0]:
+        return False
+    # A server may name the organization's domain for an address below it.
+    return f".{address.rpartition('@')[2].lower()}".endswith(f".{domains[0][1]}")
 
 
 def _protect_response(response):
@@ -92,6 +144,8 @@ def _protect_response(response):
         response.headers["Content-Security-Policy"] = f"{policy}; {FRAME_CSP}"
     # Remote images and links would otherwise send the archive's host name.
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    # A browser must not find a page or script in a message or attachment.
+    response.headers["X-Content-Type-Options"] = "nosniff"
     return response
 
 
@@ -385,6 +439,14 @@ EMAIL_RE = re.compile(r"((?<![a-zA-Z0-9._%+-])[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.
 HEADER_RE = re.compile(r"^(From|Subject|Date|To|Reply-To|Cc|Bcc):\s*", re.IGNORECASE)
 # Quote level pattern (lines starting with >)
 QUOTE_RE = re.compile(r"^(&gt;)+")
+QUOTE_COLORS = ("#58a6c9", "#7ee787", "#f0a855", "#d2a8ff")
+
+# Levels of quoting shown. Deeper quotes join the last one.
+MAX_QUOTE_DEPTH = 20
+
+# Characters of styled HTML after which the rest of a plain text is only
+# escaped. A few bytes of text can open and close every quote level.
+MAX_STYLED_LENGTH = 2_000_000
 
 
 def _linkify_line(line: str) -> str:
@@ -403,6 +465,38 @@ def _linkify_line(line: str) -> str:
     )
 
 
+def _style_line(line: str, open_quotes: int) -> tuple[str, int]:
+    """Style one line of plain text that follows open_quotes levels of quoting.
+
+    Returns:
+        The line's HTML, and the levels of quoting it leaves open
+    """
+    escaped = html.escape(line)
+    quote_match = QUOTE_RE.match(escaped)
+    depth = min(quote_match.group(0).count("&gt;"), MAX_QUOTE_DEPTH) if quote_match else 0
+
+    # Adjust nesting level
+    result = ["</div>"] * (open_quotes - depth)
+    for level in range(open_quotes, depth):
+        color = QUOTE_COLORS[level % len(QUOTE_COLORS)]
+        result.append(
+            f'<div class="ownmail-quote-level" style="border-left: 2px solid {color}; '
+            f'color: {color}; padding-left: 6px; margin-left: 0;">'
+        )
+
+    if quote_match:
+        rest = _linkify_line(escaped[quote_match.end() :])
+        result.append(f'<div class="ownmail-quote-content">{rest or "&nbsp;"}</div>')
+    elif header_match := HEADER_RE.match(escaped):
+        # Header lines (From:, Subject:, etc.)
+        rest = _linkify_line(escaped[header_match.end() :])
+        result.append(f'<div><span class="ownmail-email-header-label">{header_match.group(1)}:</span> {rest}</div>')
+    else:
+        # Regular line - wrap in div
+        result.append(f"<div>{_linkify_line(escaped) or '&nbsp;'}</div>")
+    return "".join(result), depth
+
+
 def _linkify(text: str) -> str:
     """Convert URLs, emails, headers, and quotes in plain text to styled HTML.
 
@@ -410,64 +504,24 @@ def _linkify(text: str) -> str:
         text: Plain text content
 
     Returns:
-        HTML with URLs/emails as links, headers styled, quotes colored
+        HTML with URLs/emails as links, headers styled, quotes colored. Text
+        beyond MAX_STYLED_LENGTH of it is only escaped.
     """
     lines = text.split("\n")
-    result_lines = []
-
-    colors = ["#58a6c9", "#7ee787", "#f0a855", "#d2a8ff"]
-    current_depth = 0
-
-    for line in lines:
-        escaped = html.escape(line)
-
-        # Check for quote markers (>, >>, etc.)
-        quote_match = QUOTE_RE.match(escaped)
-        if quote_match:
-            depth = quote_match.group(0).count("&gt;")
-            rest = escaped[quote_match.end() :]
-            rest = _linkify_line(rest)
-
-            # Adjust nesting level
-            while current_depth < depth:
-                color = colors[current_depth % len(colors)]
-                result_lines.append(
-                    f'<div class="ownmail-quote-level" style="border-left: 2px solid {color}; '
-                    f'color: {color}; padding-left: 6px; margin-left: 0;">'
-                )
-                current_depth += 1
-
-            while current_depth > depth:
-                result_lines.append("</div>")
-                current_depth -= 1
-
-            # Add the content line
-            result_lines.append(f'<div class="ownmail-quote-content">{rest or "&nbsp;"}</div>')
-            continue
-
-        # Close all quote levels before non-quote content
-        while current_depth > 0:
-            result_lines.append("</div>")
-            current_depth -= 1
-
-        # Check for header lines (From:, Subject:, etc.)
-        header_match = HEADER_RE.match(escaped)
-        if header_match:
-            label = header_match.group(1)
-            rest = escaped[header_match.end() :]
-            rest = _linkify_line(rest)
-            result_lines.append(f'<div><span class="ownmail-email-header-label">{label}:</span> {rest}</div>')
-            continue
-
-        # Regular line - wrap in div
-        result_lines.append(f"<div>{_linkify_line(escaped) or '&nbsp;'}</div>")
-
-    # Close any remaining quote levels
-    while current_depth > 0:
-        result_lines.append("</div>")
-        current_depth -= 1
-
-    return "".join(result_lines)
+    result = []
+    length = 0
+    open_quotes = 0
+    for index, line in enumerate(lines):
+        if length + len(line) <= MAX_STYLED_LENGTH:
+            styled, depth = _style_line(line, open_quotes)
+            length += len(styled)
+            if length <= MAX_STYLED_LENGTH:
+                result.append(styled)
+                open_quotes = depth
+                continue
+        rest = html.escape("\n".join(lines[index:]))
+        return "".join(result) + "</div>" * open_quotes + f"<div>{rest}</div>"
+    return "".join(result) + "</div>" * open_quotes
 
 
 def _unquote_display_name(name: str) -> str:
@@ -721,7 +775,7 @@ def create_app(
         verbose: Enable request timing logs
         block_images: Block remote content by default
         page_size: Number of results per page
-        trusted_senders: Email addresses whose remote content loads unless DMARC failed
+        trusted_senders: Email addresses whose remote content loads after a DMARC pass
         config_path: Path to config.yaml for updating trusted senders
         date_format: strftime format for search result dates (default: "%b %d, %Y")
         auto_scale: Scale down wide emails to fit viewport
@@ -749,6 +803,10 @@ def create_app(
     # Set templates and static directories relative to this module
     template_dir = os.path.join(os.path.dirname(__file__), "templates")
     static_dir = os.path.join(os.path.dirname(__file__), "static")
+    # Python takes the types of these files from the registry on Windows, and
+    # with nosniff a browser refuses a script or stylesheet of another type.
+    mimetypes.add_type("text/javascript", ".js")
+    mimetypes.add_type("text/css", ".css")
     app = Flask(__name__, template_folder=template_dir, static_folder=static_dir)
     app.config["archive"] = archive
     app.config["verbose"] = verbose
@@ -1151,18 +1209,21 @@ def create_app(
         ), 404
 
     def remote_content_state(sender_email, msg):
-        """Return whether the sender is trusted and whether remote content is blocked.
+        """Return whether the sender is trusted and has remote content blocked.
 
-        Remote content loads by default when blocking is off or the sender is
-        trusted and did not fail DMARC; the reader's Load and Block actions
+        Remote content loads by default when blocking is off, or when the sender
+        is trusted and passed DMARC; the reader's Load and Block actions
         override that.
         """
         trusted_senders = app.config.get("trusted_senders", set())
         sender_is_trusted = bool(sender_email) and sender_email.lower() in trusted_senders
         images = request.args.get("images")
         if images in ("load", "block"):
-            return sender_is_trusted, images == "block"
-        return sender_is_trusted, app.config["block_images"] and (not sender_is_trusted or _failed_dmarc(msg))
+            images_blocked = images == "block"
+        else:
+            sender_is_verified = sender_is_trusted and _passed_dmarc(msg, sender_email)
+            images_blocked = app.config["block_images"] and not sender_is_verified
+        return sender_is_trusted, images_blocked
 
     @app.route("/email/<email_id>")
     def view_email(email_id: str):
@@ -1288,7 +1349,6 @@ def create_app(
                 images_blocked=images_blocked,
                 has_remote_content=has_remote_content,
                 sender_is_trusted=sender_is_trusted,
-                sender_failed_dmarc=_failed_dmarc(msg),
                 needs_padding=needs_padding,
                 supports_dark=supports_dark,
                 auto_scale=app.config["auto_scale"],
@@ -1446,7 +1506,6 @@ def create_app(
             as_attachment=inline_type is None,
             download_name=att_filename,
         )
-        response.headers["X-Content-Type-Options"] = "nosniff"
         if inline_type:
             # Set explicitly: werkzeug appends a charset of its own
             # to any text/* mimetype, which would leave two.
@@ -1787,7 +1846,7 @@ def run_server(
         verbose: Enable request timing logs
         block_images: Block remote content by default
         page_size: Number of results per page
-        trusted_senders: Email addresses whose remote content loads unless DMARC failed
+        trusted_senders: Email addresses whose remote content loads after a DMARC pass
         config_path: Path to config.yaml for updating trusted senders
         date_format: strftime format for search result dates (default: "%b %d, %Y")
         auto_scale: Scale down wide emails to fit viewport

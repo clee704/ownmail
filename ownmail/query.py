@@ -13,6 +13,7 @@ Supported syntax:
     to:bob                      Recipient filter (name, uses FTS)
     to:@example.com             Recipient filter (domain, uses FTS; from: too)
     subject:meeting             Subject field search (FTS)
+    subject:(hotel receipt)     Both words in the subject; also from:, to:, attachment:
     label:inbox                 Label/folder filter
     label:"[Gmail]/All Mail"    Label with spaces/special chars
     role:sent                   Canonical system-label role, any provider spelling
@@ -61,7 +62,7 @@ class Token:
 
     type: TokenType
     value: str
-    field: str = ""  # For FILTER tokens: from, to, subject, etc.
+    field: str = ""  # For FILTER tokens and their groups: from, to, subject, etc.
     negated: bool = False  # For negated filters and groups: -from:alice, -(a OR b)
     quoted: bool = False  # For text filters and negated phrases typed in quotes
 
@@ -171,6 +172,17 @@ GMAIL_CATEGORY_LABELS = {
 
 FILTER_NAMES = KNOWN_FILTERS | GMAIL_OPERATORS.keys()
 
+FILTER_ALIASES = {
+    "sender": "from",
+    "recipients": "to",
+    "tag": "label",
+    "attachments": "attachment",
+    "filename": "attachment",
+}
+
+# The start of a group for one filter, such as subject:( or -from:(
+FILTER_GROUP = re.compile(r"(-?)([a-z]+):\(", re.IGNORECASE)
+
 OR_NEEDS_TERMS = "OR needs a search term on both sides"
 
 # Date pattern: YYYY-MM-DD or YYYYMMDD. _normalize_date also reads YYYY/MM/DD.
@@ -233,6 +245,15 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
             i += 2
             continue
 
+        # Group for one filter: subject:(hotel receipt)
+        if match := FILTER_GROUP.match(query, i):
+            name = match[2].lower()
+            field_name = FILTER_ALIASES.get(name, name)
+            if field_name in TEXT_FILTERS:
+                tokens.append(Token(TokenType.LPAREN, "(", field=field_name, negated=bool(match[1])))
+                i = match.end()
+                continue
+
         # Negation (must be followed by a word or quote, not whitespace)
         if char == "-" and i + 1 < len(query) and not query[i + 1].isspace():
             next_char = query[i + 1]
@@ -276,15 +297,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
 
                         if not field_value and field_name not in GMAIL_OPERATORS:
                             return tokens, f"Empty value for '-{field_name}:' filter"
-                        # Normalize field names
-                        if field_name == "sender":
-                            field_name = "from"
-                        elif field_name == "recipients":
-                            field_name = "to"
-                        elif field_name == "tag":
-                            field_name = "label"
-                        elif field_name in ("attachments", "filename"):
-                            field_name = "attachment"
+                        field_name = FILTER_ALIASES.get(field_name, field_name)
                         # Note: has:attachment stays as-is, attachment:pdf stays as-is
 
                         tokens.append(
@@ -347,15 +360,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
 
                 if not field_value and field_name not in GMAIL_OPERATORS:
                     return tokens, f"Empty value for '{field_name}:' filter"
-                # Normalize field names
-                if field_name == "sender":
-                    field_name = "from"
-                elif field_name == "recipients":
-                    field_name = "to"
-                elif field_name == "tag":
-                    field_name = "label"
-                elif field_name in ("attachments", "filename"):
-                    field_name = "attachment"
+                field_name = FILTER_ALIASES.get(field_name, field_name)
                 # Note: has:attachment stays as-is, attachment:pdf stays as-is
 
                 tokens.append(
@@ -381,7 +386,7 @@ def _resolve_operator_words(tokens: list[Token]) -> list[Token]:
     negated = False
     for token, following in zip(tokens, [*tokens[1:], None]):
         if token.type == TokenType.WORD and following:
-            if token.value == "NEAR" and following.type == TokenType.LPAREN:
+            if token.value == "NEAR" and following.type == TokenType.LPAREN and not following.field:
                 continue
             if token.value == "NOT" and following.type not in (TokenType.OR, TokenType.RPAREN):
                 negated = True
@@ -389,6 +394,27 @@ def _resolve_operator_words(tokens: list[Token]) -> list[Token]:
         resolved.append(replace(token, negated=True) if negated else token)
         negated = False
     return resolved
+
+
+def _apply_filter_groups(tokens: list[Token]) -> list[Token]:
+    """Turn the plain words and phrases in a group such as subject:(...) into filters of that field."""
+    applied = []
+    fields = [""]
+    for token in tokens:
+        if token.type == TokenType.LPAREN:
+            fields.append(token.field or fields[-1])
+        elif token.type == TokenType.RPAREN:
+            fields.pop()
+        elif fields[-1] and token.type in (TokenType.WORD, TokenType.PHRASE, TokenType.NEGATION):
+            token = Token(
+                TokenType.FILTER,
+                token.value,
+                field=fields[-1],
+                negated=token.negated or token.type == TokenType.NEGATION,
+                quoted=token.quoted or token.type == TokenType.PHRASE,
+            )
+        applied.append(token)
+    return applied
 
 
 def _validate_tokens(tokens: list[Token]) -> str | None:
@@ -424,6 +450,11 @@ def _validate_tokens(tokens: list[Token]) -> str | None:
         return "Unclosed parenthesis"
 
     return None
+
+
+def _empty_value(token: Token) -> str:
+    """Return the error for a filter, or a group for one, that has no value."""
+    return f"Empty value for '{'-' if token.negated else ''}{token.field}:' filter"
 
 
 def _gmail_equivalent(field: str, value: str, sign: str) -> str:
@@ -638,12 +669,12 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
     if error:
         return ParsedQuery(error=error)
 
-    tokens = _resolve_operator_words(tokens)
+    tokens = _apply_filter_groups(_resolve_operator_words(tokens))
 
     # Translate tokens into FTS5 terms and SQL WHERE clauses. The last entry of
     # groups is the innermost open group, as a list of its OR alternatives.
     groups = [[_Alternative()]]
-    group_negated = []
+    open_groups = []  # The token that opened each group
     where_clauses = []
     params = []
     quoted_text = exact_text if exact_quotes else search_text
@@ -666,13 +697,16 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
 
         elif token.type == TokenType.LPAREN:
             groups.append([_Alternative()])
-            group_negated.append(token.negated)
+            open_groups.append(token)
 
         elif token.type == TokenType.RPAREN:
             alternatives = groups.pop()
+            opening = open_groups.pop()
             if len(alternatives) > 1 and any(alternative.is_empty() for alternative in alternatives):
                 return ParsedQuery(error=OR_NEEDS_TERMS)
-            _close_group(alternatives, groups[-1][-1], group_negated.pop())
+            if opening.field and alternatives[0].is_empty():
+                return ParsedQuery(error=_empty_value(opening))
+            _close_group(alternatives, groups[-1][-1], opening.negated)
 
         elif token.type == TokenType.FILTER:
             field = token.field
@@ -682,6 +716,8 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
 
             if message := _unsupported_filter(token):
                 return ParsedQuery(error=message)
+            if not value:
+                return ParsedQuery(error=_empty_value(token))
 
             # *@example.com means anyone at that domain
             if field == "to" or (field == "from" and not token.quoted):
@@ -803,7 +839,7 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
             # OR and parentheses only group FTS terms, so rejecting the filter
             # there beats answering a different question.
             beside_or = any(t.type == TokenType.OR for t in tokens[max(index - 1, 0) : index + 2])
-            if not is_text and (group_negated or beside_or):
+            if not is_text and (open_groups or beside_or):
                 term = f"{'-' if negated else ''}{field}:{value}"
                 return ParsedQuery(
                     error=f"'{term}' filters the whole search, so it cannot be used with OR or inside parentheses"

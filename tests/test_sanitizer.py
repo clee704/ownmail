@@ -971,7 +971,7 @@ class TestHtmlSanitizerIntegration(unittest.TestCase):
         ):
             with self.subTest(css=css):
                 assert self._stylesheet(css) == "/* CSS parse error */"
-        kept = '.probe { background: URL(https://example.invalid/a.png), url( "b.png" ); content: "a;b{c}"; }'
+        kept = '.probe { background: URL(https://example.invalid/a.png), url( "//b.test/b.png" ); content: "a;b{c}"; }'
         assert self._stylesheet(kept) == "#ownmail-email-content " + kept
 
     def test_drops_page_rules_and_named_pages(self):
