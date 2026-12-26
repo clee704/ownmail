@@ -322,6 +322,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzg | TASK-220 | low | Found in TASK-208: two search help examples are wrong |
 | 23zzh | TASK-219 | low | Found in TASK-208: date spellings that Gmail accepts are rejected |
 | 23zzi | TASK-222 | low | Found in the TASK-207 review: an interrupted rebuild with --pattern is not continued |
+| 23zzj | TASK-225 | low | Found while merging: a merge with a co-author line stops in the message scan |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
