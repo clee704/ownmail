@@ -4,7 +4,7 @@ title: Keep loosely related word forms from burying exact matches
 status: To Do
 assignee: []
 created_date: '2026-12-25 23:57'
-updated_date: '2026-12-26 07:11'
+updated_date: '2026-12-26 07:30'
 labels:
   - search
 dependencies: []
@@ -28,8 +28,8 @@ Check whether the unstemmed copies from TASK-167 are enough for option 1 or whet
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The maintainer has chosen an option, and the choice is recorded here
-- [ ] #2 With option 1 or 2, there is a search for reservation that does not return a message whose only related word is reserved
+- [x] #1 The maintainer has chosen an option, and the choice is recorded here
+- [ ] #2 A search for "reservation" in quotes does not return a message whose only related word is reserved, and an unquoted search finds what it found before
 - [ ] #3 The recall tests from TASK-161 still pass, or each changed expectation is approved
 <!-- AC:END -->
 
@@ -41,4 +41,7 @@ Found on 2026-12-25, before the decision: quotes do not turn off stemming, altho
 The maintainer expected quotes to mean an exact match. That gives a fourth option, now recommended over option 1: a quoted word or phrase matches only the words as typed, and + is not added. Unquoted searches stay as they are.
 
 The copies from TASK-167 are not enough. The index holds one for reservation and meeting but none for reserved, meet or hotel, so it cannot tell meet from meeting. Exact quotes need an index change, which can share the rebuild of TASK-207 and TASK-210. The copies also stand after the text, so an exact phrase needs a check of its own.
+Decided on 2026-12-26: the fourth option. A quoted word or phrase matches only the words as typed, + is not added, and unquoted searches stay as they are.
+
+It changes the search index, so it lands through a pull request. It starts after TASK-206, whose spelling suggestion reads the same index and also handles quoted words.
 <!-- SECTION:NOTES:END -->

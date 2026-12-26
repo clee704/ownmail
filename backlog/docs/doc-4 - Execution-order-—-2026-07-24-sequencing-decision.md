@@ -312,7 +312,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zx | TASK-206 | medium | Found in the same comparison: a misspelled search gives nothing; both other apps help |
 | 23zy | TASK-207 | medium | The most common reason for a missed message; the maintainer approved PDF through an optional dependency, by PR |
 | 23zz | TASK-210 | medium | Found in the same comparison; land with TASK-207 before one index rebuild |
-| 23zza | TASK-212 | medium | Needs the user's decision: reservation also finds every "All rights reserved" |
+| 23zza | TASK-212 | medium | reservation also finds every "All rights reserved"; the maintainer chose exact quotes without +, by PR, after TASK-206 |
 | 23zzb | TASK-211 | low | Found in the same comparison: wi-fi and wifi find different mail |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
@@ -377,8 +377,8 @@ adds unstemmed words to the index.
 
 TASK-206 through TASK-212 (filed 2026-12-25) come from running the same
 searches in ownmail, Gmail and Apple Mail on a real archive. TASK-207 and
-TASK-210 change indexed text, and TASK-211 and TASK-212 may, depending on the
-option chosen. Decide those before the next index rebuild.
+TASK-210 change indexed text, TASK-212 changes the index too, and TASK-211 may,
+depending on the option chosen. Land them before the next index rebuild.
 
 ## Keeping this current
 
