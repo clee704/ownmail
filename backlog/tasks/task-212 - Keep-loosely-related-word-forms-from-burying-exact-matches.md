@@ -53,7 +53,7 @@ Unquoted searches returned the same messages in all 13 queries compared. The fir
 
 An index in an older format keeps matching other word forms in quotes until 'ownmail rebuild', and the existing notice appears. The archive and the Active cache are each searched in their own format. The Active cache rebuilds its index when it is opened.
 
-In a quoted to:, subject: or attachment: value that ends in *, the words before the last match only as typed and the last one is a prefix, so subject:"hotel meetin*" finds "hotel meeting" but not "hotels meeting". The star has no meaning in other quoted text.
+In a quoted to:, subject: or attachment: value that ends in *, the words before the last match only as typed and the last one is a prefix, so subject:"hotel meetin*" finds "hotel meeting" but not "hotels meeting". The star has no meaning in other quoted text, and a complete address in to: is looked up as an address.
 
 The marked copy matches a phrase only where FTS5 splits it like the text. Format characters, such as those that isolate a text direction, are therefore indexed as spaces, and marks at which FTS5 would split a Cyrillic word, such as an underline or a strikethrough, are dropped. A test compares the words of text and copy with fts5vocab.
 

@@ -71,11 +71,22 @@ def test_quotes_are_exact_in_a_filter(tmp_path, field, column):
 @pytest.mark.parametrize("field,column", [("to", "recipients"), ("subject", "subject"), ("attachment", "attachments")])
 def test_a_star_in_a_quoted_filter_completes_only_the_last_word(tmp_path, field, column):
     db = ArchiveDatabase(tmp_path)
-    for text in ("hotel meeting", "hotel meetup", "hotels meeting", "hotel payment", "hotel ข้า"):
+    for text in (
+        "hotel meeting",
+        "hotel meetup",
+        "hotels meeting",
+        "hotel payment",
+        "hotel ratings",
+        "new capabilities",
+        "hotel ข้า",
+    ):
         add(db, text, **{column: text})
     assert found(db, f'{field}:"hotel meet*"') == {"hotel meeting", "hotel meetup"}
     assert found(db, f'{field}:"hotel meetin*"') == {"hotel meeting"}
     assert found(db, f'{field}:"hotel pay*"') == {"hotel payment"}
+    # Words that the stemmer changes to letters they do not start with
+    assert found(db, f'{field}:"hotel ratings*"') == {"hotel ratings"}
+    assert found(db, f'{field}:"new capabilities*"') == {"new capabilities"}
     assert found(db, f'{field}:"hotel ข้*"') == {"hotel ข้า"}
     assert found(db, f'{field}:"meetin*"') == {"hotel meeting", "hotels meeting"}
 

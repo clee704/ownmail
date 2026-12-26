@@ -98,7 +98,7 @@ FTS5_BAREWORD = re.compile(r"[A-Za-z0-9_\u0080-\U0010ffff]+")
 FTS5_OPERATORS = frozenset({"AND", "OR", "NOT"})
 
 # A prefix that the stemmer can change into letters the word does not start with
-RESTEMMED_PREFIX = re.compile(r"[aeiouy][a-z0-9]*(?:y(?:s|ed)?|ing)\Z")
+RESTEMMED_PREFIX = re.compile(r"[aeiouy][a-z0-9]*(?:y(?:s|ed)?|ings?|iliti(?:es)?)\Z")
 
 # A complete address is looked up exactly; anything less goes to full-text search
 FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
