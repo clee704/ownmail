@@ -1,11 +1,11 @@
 ---
 id: TASK-223
 title: Select local checks by changed files
-status: In Progress
+status: Done
 assignee:
   - '@codex'
 created_date: '2026-12-26 16:31'
-updated_date: '2026-12-26 16:39'
+updated_date: '2026-12-26 16:44'
 labels: []
 dependencies: []
 ordinal: 194000
@@ -38,4 +38,12 @@ Added staged, unstaged and untracked change selection, including deleted paths a
 The full hook ran in 183 seconds and propagated seven failures, all in PDF export on the Linux worker. Three renderer tests need a working Chromium sandbox and four interrupt tests timed out. The other tests and all non-pytest hooks passed. Repeat the full gate once the worker supports those cases.
 
 Replaying the previous 100 individual commit diffs against the current tree selected 23 documentation-only checks, 13 focused or impact checks and 64 full checks. This estimates selection for one commit at a time, not push frequency.
+
+The documentation-only hook skipped pytest in 0.1 seconds and ran the outgoing scan. The full all-files pre-push gate passed on d70f807 after the worker fix, with 7,015 tests, 542 subtests and 97% combined coverage.
 <!-- SECTION:NOTES:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Local checks now select standalone tests or related suites for small changes. Unclassified changes, releases and CI retain full coverage. Verified with selector regressions, a docs-only push range and the all-files gate.
+<!-- SECTION:FINAL_SUMMARY:END -->

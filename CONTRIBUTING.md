@@ -42,9 +42,11 @@ python scripts/check_tests.py --since HEAD~ # also include the last commit
 python scripts/check_tests.py --full        # all tests with coverage
 ```
 
-Add `--dry-run` to preview the command. Pushes include the range supplied by
-pre-commit. After committing, use the starting commit of the task as `BASE` to
-run the same checks without pushing.
+Add `--dry-run` to preview the command. The hook checks the range supplied by
+pre-commit and includes differences from its tip to the index, unstaged edits
+visible to the hook and nonignored untracked files. Tests run in the current
+checkout, even when the range ends at an older commit. After committing, set
+`BASE` to the starting commit of the task to run the same checks without pushing.
 
 ```bash
 pre-commit run --hook-stage pre-push --from-ref "$BASE" --to-ref HEAD
