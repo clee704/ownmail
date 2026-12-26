@@ -310,7 +310,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zv | TASK-208 | medium | Found by comparing with Gmail and Apple Mail on real mail: Gmail operators fail without saying so |
 | 23zw | TASK-209 | medium | Found in the same comparison: date searches use UTC while the reader shows local dates |
 | 23zx | TASK-206 | medium | Found in the same comparison: a misspelled search gives nothing; both other apps help |
-| 23zy | TASK-207 | medium | Needs the user's decision: the most common reason for a missed message; PDF needs a new dependency |
+| 23zy | TASK-207 | medium | The most common reason for a missed message; the maintainer approved PDF through an optional dependency, by PR |
 | 23zz | TASK-210 | medium | Found in the same comparison; land with TASK-207 before one index rebuild |
 | 23zza | TASK-212 | medium | Needs the user's decision: reservation also finds every "All rights reserved" |
 | 23zzb | TASK-211 | low | Found in the same comparison: wi-fi and wifi find different mail |
