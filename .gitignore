@@ -3,6 +3,9 @@
 ownmail-mcp-auth.db
 ownmail-mcp-auth.db-*
 
+# Claude Code worktrees, which hold copies of the whole repository
+.claude/worktrees/
+
 # Backlog.md runtime lock files
 backlog/.locks/
 
