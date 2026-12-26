@@ -56,7 +56,7 @@ Reporting: each command ends with the number of attachments not read or read onl
 
 PDF library: `pypdf[crypto]>=7.4.2,<8` as the optional extra `pdf-search`. It is pure Python, BSD-3-Clause, and supports Python 3.10 and later. `[crypto]` opens PDF files that are encrypted with an empty password; it adds only `cryptography`, which ownmail already requires. The name `pdf-search` keeps it apart from PDF export.
 
-Encodings: the declared charset with the same fallbacks as message text, plus UTF-16 with a byte order mark.
+Encodings: the declared charset with the same fallbacks as message text, plus UTF-16 with a byte order mark. A declared UTF-16 or UTF-32 charset needs no mark.
 
 Locking: earlier batch work is committed before the first attachment of a message is read, so other commands do not wait for the database during a slow file.
 

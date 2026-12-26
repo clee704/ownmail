@@ -9,6 +9,7 @@ import codecs
 import io
 import json
 import os
+import re
 import signal
 import sys
 import threading
@@ -194,7 +195,7 @@ def read_text(data: bytes, output: Output, charset: str | None, is_html: bool) -
     """Read a text or HTML file with the charset rules of message bodies."""
     if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         charset = "utf-16"
-    elif b"\0" in data[:1024]:
+    elif b"\0" in data[:1024] and not re.match("utf.?(16|32)", charset or "", re.IGNORECASE):
         raise Incomplete(DAMAGED)
     text = _decode_body(data, charset, is_html=is_html)
     output.add(EmailParser._extract_html_text(text)[1] if is_html else text)

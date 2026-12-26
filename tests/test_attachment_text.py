@@ -362,6 +362,12 @@ def test_pages_after_the_limit_are_left_out(monkeypatch):
     assert read(PDF, pdf("first", "second")) == ("first\n", TOO_LARGE)
 
 
+@pytest.mark.parametrize("charset", ["utf-16le", "UTF-16BE", "utf_32_le"])
+def test_a_declared_wide_charset_needs_no_byte_order_mark(charset):
+    with AttachmentReader() as reader:
+        assert reader.for_message("mail")(TEXT, "quokka".encode(charset), "a.csv", charset) == "quokka"
+
+
 def test_text_after_the_character_limit_is_left_out():
     assert read(TEXT, b"abcdef", characters=6) == ("abcdef", None)
     assert read(TEXT, b"abcdefg", characters=6) == ("abcdef", TOO_LARGE)
