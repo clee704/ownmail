@@ -13,7 +13,7 @@ from pathlib import Path
 from ownmail import roles
 from ownmail.attachment_text import CommitFailed
 from ownmail.query import parse_query
-from ownmail.search_text import INDEX_FORMAT, index_text
+from ownmail.search_text import EXACT_FORMATS, INDEX_FORMAT, index_text
 from ownmail.threads import set_thread_inputs, thread_member_ids
 
 
@@ -32,12 +32,13 @@ def record_index_format(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('search_index', ?)", (INDEX_FORMAT,))
 
 
+def _index_format(conn: sqlite3.Connection) -> str | None:
+    row = conn.execute("SELECT value FROM sync_state WHERE key = 'search_index'").fetchone()
+    return row[0] if row else None
+
+
 def _has_current_index(conn: sqlite3.Connection) -> bool:
-    return bool(
-        conn.execute(
-            "SELECT EXISTS (SELECT 1 FROM sync_state WHERE key = 'search_index' AND value = ?)", (INDEX_FORMAT,)
-        ).fetchone()[0]
-    )
+    return _index_format(conn) == INDEX_FORMAT
 
 
 def _needs_new_search_index(conn: sqlite3.Connection) -> bool:
@@ -1236,7 +1237,7 @@ class ArchiveDatabase:
         """
         with self._connect() as conn:
             # Parse query using the new query parser
-            parsed = parse_query(query, tz=tz, exact_quotes=_exact_quotes and _has_current_index(conn))
+            parsed = parse_query(query, tz=tz, exact_quotes=_exact_quotes and _index_format(conn) in EXACT_FORMATS)
 
             # If there's a parse error, return empty results
             # The caller (web.py or cli) should display parsed.error to the user
@@ -1549,6 +1550,11 @@ class ArchiveDatabase:
             return not _has_current_index(conn) and bool(
                 conn.execute("SELECT EXISTS (SELECT 1 FROM emails)").fetchone()[0]
             )
+
+    def has_exact_words(self) -> bool:
+        """Return whether the index can match quoted words only as typed."""
+        with self._connect() as conn:
+            return _index_format(conn) in EXACT_FORMATS
 
     def clear_index(self) -> None:
         """Clear the full-text search index.

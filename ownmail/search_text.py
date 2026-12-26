@@ -13,12 +13,16 @@ searches fully, so raise INDEX_FORMAT with every change.
 import re
 import unicodedata
 
-INDEX_FORMAT = "3"
+INDEX_FORMAT = "4"
+
+# Formats with a marked copy of every word, which exact quotes need. Format 3
+# lacks only the joined words.
+EXACT_FORMATS = frozenset({"3", INDEX_FORMAT})
 
 # Ends the copy of a word as typed, which the stemmer then leaves alone. FTS5 reads
 # private use characters as letters, so _fold removes them: mail uses them for icons.
 _MARK = "\ue000"
-# Stands between the text and the copies, so that no phrase runs from one to the other
+# Stands before the copies and each joined word, so that no phrase runs from one part to another
 _BREAK = "\ue001"
 _PRIVATE = re.compile("[\ue000-\uf8ff\U000f0000-\U0010ffff]")
 
@@ -54,6 +58,16 @@ _VOWELS_AND_TONES = {
 # A word as FTS5 splits text, or one of the vowel and tone marks above. FTS5 drops
 # an accent that _fold left on a Cyrillic letter, and the word continues after it.
 _WORD = re.compile("[^\\W_](?:[^\\W_]|[\u0300-\u036f])*|[\ue002-\uf8ff]")
+
+# Two parts with one hyphen, such as wi-fi, which are also written as one word.
+# Numbers, codes and longer chains, as in dates and links, are not. _fold turns a
+# non-breaking hyphen into U+2010. An en dash joins separate words. A word beside @
+# or a dot inside a name is part of an address: my-shop.com is not myshop.com.
+_HYPHENATED = re.compile(
+    "(?<![^\\W_])(?<![-\u2010@])(?<![^\\W_]\\.)(?<![^\\W_][-\u2010]\n)(?<![^\\W_][-\u2010]\r\n)"
+    "([^\\W\\d_]+)[-\u2010](?:\r?\n)?([^\\W\\d_]+)"
+    "(?![^\\W_]|[-\u2010@]|\\.[^\\W_])"
+)
 
 
 def _fold(text: str) -> str:
@@ -98,16 +112,32 @@ def exact_prefix(value: str) -> str:
     return before + after
 
 
+def joined_words(text: str) -> list[str]:
+    """Return the hyphenated words of a folded text without their hyphens, such as wifi for wi-fi."""
+    return [match[1] + match[2] for match in _HYPHENATED.finditer(text) if not _touches_mark(text, match)]
+
+
+def _touches_mark(text: str, match: re.Match) -> bool:
+    """Return whether a match is a fragment of a word that has a combining mark."""
+    beside = text[max(match.start() - 1, 0) : match.start()] + text[match.end() : match.end() + 1]
+    return any(unicodedata.category(char).startswith("M") for char in beside)
+
+
 def index_text(text: str | None) -> str:
     """Return text for one index column, followed by a marked copy of all its words in order.
 
     The index holds stems, so it cannot tell 'meeting' from 'meet'. The copies
     keep each word as typed: a quoted phrase is a phrase of marked words, and
     'meetin*' finds the copy of 'meeting'. Other searches never match a copy.
+
+    Joined words come last, so that 'wifi' finds 'wi-fi'. They have no mark,
+    because quotes match only the words as typed.
     """
     text = search_text(text or "")
     copies = _mark_words(text)
-    return f"{text} {_BREAK} {copies}" if copies != text else text
+    if copies == text:
+        return text
+    return f" {_BREAK} ".join([text, copies, *joined_words(text)])
 
 
 def _mark_words(text: str) -> str:

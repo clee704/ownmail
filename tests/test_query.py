@@ -526,7 +526,7 @@ class TestParseQuery:
         """Test prefix with special chars gets prefix quoted."""
         result = parse_query("year-end*")
         assert result.error is None
-        assert result.fts_query == '"year-end"*'
+        assert result.fts_query == '("year-end"* OR yearend*)'
 
     def test_negation(self):
         """Test negation becomes FTS NOT."""
