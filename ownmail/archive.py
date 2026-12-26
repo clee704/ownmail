@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from ownmail import capture, roles, same_message, sidecar
-from ownmail.attachment_text import AttachmentReader, reader_or_new
+from ownmail.attachment_text import AttachmentReader, CommitFailed, reader_or_new
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
 from ownmail.database import ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
@@ -710,6 +710,8 @@ class EmailArchive:
                         parsed = self._parse_for_index(raw_data, msg_id, self._batch_conn, attachments)
                     except KeyboardInterrupt:
                         break  # Not saved, so the next run downloads it again
+                    except CommitFailed as failure:
+                        raise failure.__cause__ from None
                     if not self._batch_conn.in_transaction:
                         self._batch_conn.execute("BEGIN IMMEDIATE")
                     filepath, email_date = self._save_email(raw_data, msg_id, emails_dir, self._batch_conn)

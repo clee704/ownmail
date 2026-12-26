@@ -39,7 +39,7 @@ Options 1 and 2 enlarge the index and need a full rebuild. Attachments are untru
 <!-- SECTION:NOTES:BEGIN -->
 The maintainer chose option 1 on 2026-12-25: text, HTML and Office Open XML files with the standard library, and PDF through a new optional dependency. The dependency needs a pull request. HWP files stay unsupported. Start after TASK-210, which edits the same parser code.
 
-Where the text goes: the `body` column of the full-text index, so a plain search word finds it. `attachment:` still matches file names only. No schema change. `ownmail read` leaves the contents out. So do snippets, with two exceptions that existed before this task: a message that consists only of a text file, and an attached HTML page that stands in for a missing body. `INDEX_FORMAT` is unchanged because search values are normalised as before; mail indexed earlier needs `ownmail rebuild --force`.
+Where the text goes: the `body` column of the full-text index, so a plain search word finds it. `attachment:` still matches file names only. No schema change. `ownmail read` leaves the contents out. So do snippets, except, as before this task, for attached plain text files, a message that is only a text file, and an attached HTML page that stands in for a missing body. `INDEX_FORMAT` is unchanged because search values are normalised as before; mail indexed earlier needs `ownmail rebuild --force`.
 
 Which commands read contents: download, import, scan, rebuild (whole archive and one file) and live capture into the archive. The Active cache does not, because it rebuilds its index each time it is opened and would read every attachment again. Its messages become searchable by contents once archived. The deprecated `GmailArchiveCompat` class does not read contents either.
 
@@ -60,7 +60,7 @@ PDF library: `pypdf[crypto]>=7.4.2,<8` as the optional extra `pdf-search`. It is
 
 Encodings: the declared charset with the same fallbacks as message text, plus UTF-16 and UTF-32 with a byte order mark, which comes before any declaration. A declared UTF-16 or UTF-32 charset needs no mark if the data has zero bytes. Without them the declaration is more likely wrong, and the older check for readable text decides. Message bodies follow the same rules.
 
-Locking: earlier batch work is committed before the first attachment of a message is read, so other commands do not wait for the database during a slow file.
+Locking: earlier batch work is committed before the first attachment of a message is read, so other commands do not wait for the database during a slow file. If that commit fails, the command stops with the error, as it does for its other commits, and a download does not move its sync state.
 
 Measurement: a synthetic archive of 3,000 messages, 178 MB, with 246 PDF, 90 Word, 46 Excel, 35 PowerPoint and 47 HTML files and 309 photos. Three full rebuilds with contents and three without, alternating:
 - Index database: 6.2 MB without and 8.8 MB with contents (+42%).

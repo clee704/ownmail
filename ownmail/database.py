@@ -11,6 +11,7 @@ from datetime import datetime
 from pathlib import Path
 
 from ownmail import roles
+from ownmail.attachment_text import CommitFailed
 from ownmail.query import parse_query
 from ownmail.search_text import INDEX_FORMAT, index_text
 from ownmail.threads import set_thread_inputs, thread_member_ids
@@ -95,6 +96,8 @@ def interruptible_batch(db_path: Path, on_interrupt):
             conn.execute("PRAGMA synchronous = NORMAL")
             try:
                 yield conn
+            except CommitFailed as failure:
+                raise failure.__cause__ from None
             finally:
                 conn.commit()
     finally:

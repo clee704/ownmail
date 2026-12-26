@@ -12,7 +12,7 @@ import signal
 import subprocess
 import sys
 from collections import Counter
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from pathlib import Path, PurePath
 
 from ownmail.terminal import printable
@@ -91,6 +91,14 @@ def kind_of(data: bytes, content_type: str, filename: str) -> str | None:
     return kind
 
 
+class CommitFailed(BaseException):
+    """Earlier messages of a batch could not be committed while a later one was parsed. The cause is the error.
+
+    Not an Exception, because parsing and indexing skip a bad message, and this
+    must end the batch: the earlier messages already count as done.
+    """
+
+
 class AttachmentReader:
     """Read attachment text for one operation, and report what was left out at its end.
 
@@ -122,18 +130,18 @@ class AttachmentReader:
         if process := self._process:
             process.kill()
 
-    def for_message(self, name: object, before_reading=None):
+    def for_message(self, name: object, commit=None):
         """Return a function that parse_file calls with each supported attachment of one message.
 
         Args:
             name: Names the message in the report
-            before_reading: Called before the first read, which can take long
+            commit: Called before the first read, which can take long. Raises CommitFailed if it fails.
         """
         seconds, characters = MAX_MESSAGE_SECONDS, MAX_MESSAGE_CHARACTERS
         worker_starts = True
 
         def read(kind: str, data: bytes, filename: str, charset: str | None = None) -> str:
-            nonlocal seconds, characters, before_reading, worker_starts
+            nonlocal seconds, characters, commit, worker_starts
             if kind == PDF and importlib.util.find_spec("pypdf") is None:
                 self._without_pdf_support += 1
                 return ""
@@ -145,10 +153,12 @@ class AttachmentReader:
             elif seconds <= 0:
                 reason = TOO_SLOW
             else:
-                if before_reading:
-                    with suppress(Exception):  # The caller's next write meets the problem again
-                        before_reading()
-                    before_reading = None
+                if commit:
+                    try:
+                        commit()
+                    except Exception as error:
+                        raise CommitFailed from error
+                    commit = None
                 request = {
                     "kind": kind,
                     "size": len(data),

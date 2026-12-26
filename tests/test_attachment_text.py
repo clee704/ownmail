@@ -214,15 +214,14 @@ def test_reading_a_message_leaves_attachment_contents_out():
     assert "quokka" not in EmailParser.parse_file(content=raw, for_reading=True)["body"]
 
 
-def _download(archive, *messages):
+def _download(archive, *messages, progress=None):
     provider = MagicMock(account="reader@example.test", source_name="synthetic")
     provider.name = "imap"
     results = {str(number): (raw, [], None) for number, raw in enumerate(messages)}
-    provider.get_new_message_ids.return_value = (list(results), None)
+    provider.get_new_message_ids.return_value = (list(results), "{}")
     provider.download_message.side_effect = lambda message_id: results[message_id][:2]
     provider.download_messages_batch.return_value = results
-    provider.get_current_sync_state.return_value = None
-    archive.backup(provider)
+    archive.backup(provider, progress=progress)
 
 
 def _import(archive, *messages):
@@ -283,6 +282,46 @@ def test_other_commands_can_write_while_an_attachment_is_read(archive, monkeypat
     assert len(writes) == 2 and found(archive, "quokka") == 2
 
 
+@pytest.fixture
+def failing_commit(monkeypatch):
+    """The commit before an attachment is read fails, and SQLite undoes the messages before it."""
+    for_message = AttachmentReader.for_message
+
+    def failing(self, name, commit):
+        conn = commit.__self__
+
+        def fail():
+            if conn.in_transaction:
+                conn.rollback()
+                raise sqlite3.OperationalError("disk I/O error")
+
+        return for_message(self, name, fail)
+
+    monkeypatch.setattr(AttachmentReader, "for_message", failing)
+
+
+@pytest.mark.parametrize("index", [_download, _import, _scan, _rebuild])
+def test_a_failed_commit_ends_the_batch(archive, failing_commit, index):
+    raw = [message((b"quokka", "a.csv", "text/csv"), subject=f"Report {number}") for number in range(3)]
+    with pytest.raises(sqlite3.OperationalError, match="disk I/O error"):
+        index(archive, *raw)
+    assert found(archive, "report") == 0
+
+
+def test_a_failed_commit_keeps_the_sync_state_of_a_download(archive, failing_commit, monkeypatch):
+    raw = [message((b"quokka", "a.csv", "text/csv"), subject=f"Report {number}") for number in range(2)]
+    progress = MagicMock()
+    with pytest.raises(sqlite3.OperationalError):
+        _download(archive, *raw, progress=progress)
+    assert archive.db.get_sync_state("reader@example.test", "sync_state") is None
+    progress.fail_exception.assert_called_once()
+
+    monkeypatch.undo()
+    _download(archive, *raw)
+    assert archive.db.get_sync_state("reader@example.test", "sync_state") == "{}"
+    assert found(archive, "quokka") == 2
+
+
 def _import_again(archive):
     archive.import_path(archive.archive_dir.parent / "mail")
 
@@ -298,23 +337,38 @@ def _import_again(archive):
 )
 def test_ctrl_c_gives_up_the_message_whose_attachment_is_read(archive, monkeypatch, capsys, index, again):
     """It must not count as indexed, and one key press must not wait for the time limit."""
-    start = AttachmentReader._worker
+    start, pressed = AttachmentReader._worker, []
+    slow_worker = """
+import ownmail.attachment_worker as worker
+read_text = worker.read_text
+def slow(data, *rest):
+    while data == b"wombat":
+        pass
+    read_text(data, *rest)
+worker.read_text = slow
+main()
+"""
+
+    def press():
+        pressed.append(time.monotonic())
+        os.kill(os.getpid(), signal.SIGINT)
 
     def interrupted_soon(self):
         process = start(self)
         if self._reads == 2:
-            threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT)).start()
+            threading.Timer(0.2, press).start()
         return process
 
-    monkeypatch.setattr(AttachmentReader, "_worker", interrupted_soon)
-    slow = (b"wombat " + b"<i>x</i>" * 300_000, "slow.html", BINARY)
-    messages = [message((b"quokka", "a.csv", "text/csv"), slow, subject=f"Report {number}") for number in range(2)]
-    index(archive, *messages)
+    contents = (b"quokka", "a.csv", "text/csv"), (b"wombat", "slow.csv", "text/csv")
+    messages = [message(*contents, subject=f"Report {number}") for number in range(2)]
+    with monkeypatch.context() as patch:
+        patch.setattr(AttachmentReader, "_worker", interrupted_soon)
+        patch.setattr(attachment_text, "_START", attachment_text._START.replace("main()\n", slow_worker))
+        index(archive, *messages)
+    assert time.monotonic() - pressed[0] < attachment_text.MAX_MESSAGE_SECONDS / 2
     assert found(archive, "quokka") == found(archive, "report") == 0
     assert "Stopping after current email" in capsys.readouterr().out
 
-    monkeypatch.setattr(AttachmentReader, "_worker", start)
-    monkeypatch.setattr(attachment_text, "MAX_BYTES", 1000)
     if again:
         again(archive)
     else:
@@ -684,12 +738,6 @@ def test_a_worker_that_does_not_start_is_not_tried_for_the_whole_message(monkeyp
             assert [read_attachment(TEXT, b"abc", "a.txt") for _ in range(3)] == [""] * 3
     assert start.call_count == 4
     assert f"not at all: 6 {NOT_READ}\n" in capsys.readouterr().out
-
-
-def test_a_commit_that_fails_does_not_cost_the_attachment():
-    with AttachmentReader() as reader:
-        commit = MagicMock(side_effect=sqlite3.OperationalError("database is locked"))
-        assert reader.for_message("mail", commit)(TEXT, b"abc", "a.txt") == "abc"
 
 
 def test_the_worker_ends_when_the_command_is_killed():
