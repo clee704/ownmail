@@ -44,6 +44,20 @@
             <tr><td><code>after:2024-01-15</code></td><td>Emails on or after this date</td></tr>
             <tr><td><code>before:2024-06-01</code></td><td>Emails before this date</td></tr>
             <tr><td><code>after:2024-01-01 before:2024-02-01</code></td><td>Emails in January 2024</td></tr>
+            <tr><td><code>after:2024/01/15</code></td><td>Dates can also use slashes</td></tr>
+        </table>
+
+        <h3>Gmail operators</h3>
+        <p class="ownmail-help-note">ownmail does not support these Gmail operators and shows an error
+        for them. To search for the text itself, put it in quotes, as in <code>"in:sent"</code>.</p>
+        <table class="ownmail-help-table">
+            <tr><td><code>in:sent</code></td><td>Use <code>role:sent</code>, or <code>label:</code> for a label</td></tr>
+            <tr><td><code>in:inbox</code></td><td>Use <code>is:active</code></td></tr>
+            <tr><td><code>cc:</code> <code>bcc:</code> <code>deliveredto:</code> <code>list:</code></td><td>Use <code>to:</code>, which finds To, Cc and Bcc recipients</td></tr>
+            <tr><td><code>older:</code> <code>older_than:</code></td><td>Use <code>before:</code> with a date</td></tr>
+            <tr><td><code>newer:</code> <code>newer_than:</code></td><td>Use <code>after:</code> with a date</td></tr>
+            <tr><td><code>category:promotions</code></td><td>Use <code>label:CATEGORY_PROMOTIONS</code> for mail downloaded through the Gmail API</td></tr>
+            <tr><td><code>is:unread</code> <code>is:starred</code> <code>has:drive</code> <code>larger:</code> <code>smaller:</code> <code>size:</code> <code>rfc822msgid:</code></td><td>No equivalent</td></tr>
         </table>
 
         <h3>Boolean operators</h3>

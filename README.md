@@ -205,6 +205,9 @@ ownmail search "dinner (tonight OR movie) -cancelled"
 
 Put `--` before a query that is only an exclusion, as in `ownmail search -- -movie`.
 The web interface includes search help with supported operators and examples.
+Gmail operators that ownmail does not support, such as `in:sent`, are errors that
+name the ownmail form when there is one. Put the text in quotes to search for it
+literally.
 
 For scripts, JSON mode searches the existing archive and cached Active view:
 

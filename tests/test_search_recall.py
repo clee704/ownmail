@@ -319,7 +319,7 @@ DIFFERENCES = [
     case("marmalade", "spreadsheet", ALL_FIELDS),
     # Link text is indexed. Link targets are not, to keep tracking tokens out of results.
     case("QX77", "html-link", ALL_FIELDS),
-    # Cc and Bcc share the recipients index column, so to: covers both.
+    # Cc and Bcc share the recipients index column, so to: covers both. The parse error names to:.
     case("cc:finch", "people", CC),
     # A space ends the value. The parse error tells the user, who can write from:"Ana Rivera".
     case("from: rivera", "people", HEADER_SPACE),

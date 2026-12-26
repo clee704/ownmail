@@ -7,6 +7,7 @@ from contextlib import closing
 import pytest
 
 from ownmail.query import (
+    ParsedQuery,
     Token,
     TokenType,
     _escape_fts5_value,
@@ -320,6 +321,13 @@ class TestNormalizeDate:
     def test_compact_format(self):
         """Test compact format is normalized."""
         assert _normalize_date("20240615") == "2024-06-15"
+
+    def test_slash_format(self):
+        """Gmail writes dates with slashes."""
+        assert _normalize_date("2024/06/15") == "2024-06-15"
+
+    def test_slash_format_is_validated(self):
+        assert _normalize_date("2024/13/01") is None
 
     def test_invalid_month(self):
         """Test invalid month returns None."""
@@ -976,3 +984,90 @@ class TestTokenizerStructure:
         _, error = _tokenize('label:"' + "x" * 60)
         assert error is not None
         assert "..." in error
+
+
+class TestGmailOperators:
+    """Gmail operators that ownmail lacks are errors; other text with a colon is searched."""
+
+    @pytest.mark.parametrize(
+        "query,equivalent",
+        [
+            ("in:sent", "'role:sent'"),
+            ("-in:sent", "'-role:sent'"),
+            ("IN:Sent", "'role:sent'"),
+            ("in:draft", "'role:drafts'"),
+            ("in:drafts", "'role:drafts'"),
+            ("in:spam", "'role:spam'"),
+            ("in:trash", "'role:trash'"),
+            ("is:sent", "'role:sent'"),
+            ("in:inbox", "'is:active'"),
+            ("in:archive", "'is:archived'"),
+            ("in:Work", "'label:Work'"),
+            ('in:"My Mail"', "'label:\"My Mail\"'"),
+            ("in:anywhere", "every folder"),
+            ("category:primary", "'label:CATEGORY_PERSONAL'"),
+            ("category:promotions", "'label:CATEGORY_PROMOTIONS'"),
+            ("cc:bob@example.com", "'to:bob@example.com'"),
+            ("-bcc:bob", "'-to:bob'"),
+            ('cc:"Bob Lee"', "'to:\"Bob Lee\"'"),
+            ("deliveredto:bob@example.com", "'to:bob@example.com'"),
+            ("list:info@example.com", "'to:info@example.com'"),
+            ("older:2024/01/02", "'before:2024/01/02'"),
+            ("newer:2024/01/02", "'after:2024/01/02'"),
+            ("older_than:1y", "'before:2024-01-31'"),
+            ("newer_than:7d", "'after:2024-01-31'"),
+            ("has:drive", "'has:attachment'"),
+            ("invoice has:youtube", "'has:attachment'"),
+        ],
+    )
+    def test_error_names_the_operator_and_its_equivalent(self, query, equivalent):
+        error = parse_query(query).error
+        operator = query.removeprefix("invoice ").split(":")[0].lower()
+        assert f"does not support '{operator}:" in error
+        assert equivalent in error
+
+        suggestion = equivalent.strip("'")
+        if ":" in suggestion:
+            assert parse_query(suggestion).error is None
+
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "larger:5M",
+            "smaller:5M",
+            "size:1000",
+            "rfc822msgid:a@example.com",
+            "in:snoozed",
+            "is:unread",
+            "is:starred",
+            "category:reservations",
+            "in:",
+            "-size:",
+        ],
+    )
+    def test_operator_without_an_equivalent_suggests_only_quoting(self, query):
+        assert parse_query(query).error == (
+            f"ownmail does not support '{query}'. To search for the text itself, put it in quotes."
+        )
+
+    @pytest.mark.parametrize("query", ["cc:", "cc: bob", "-cc:"])
+    def test_empty_operator_names_the_equivalent(self, query):
+        assert "Use 'to:'," in parse_query(query).error
+
+    @pytest.mark.parametrize("text", ["in:sent", "newer_than:7d", "is:unread"])
+    def test_quoted_operator_is_searched_as_text(self, text):
+        assert parse_query(f'"{text}"') == ParsedQuery(fts_query=f'"{text}"')
+        negated = parse_query(f'-"{text}"')
+        assert negated.error is None and negated.params == [f'"{text}"']
+
+    @pytest.mark.parametrize("text", ["https://example.com/in:sent", "12:30", "re:invoice", "within:sent", ":in"])
+    def test_other_text_with_a_colon_is_searched(self, text):
+        assert parse_query(text) == ParsedQuery(fts_query=f'"{text}"')
+
+    def test_has_value_is_case_insensitive(self):
+        assert parse_query("has:Attachment").where_clauses == ["e.has_attachments = 1"]
+
+    @pytest.mark.parametrize("field,comparison", [("before", "<"), ("after", ">=")])
+    def test_date_filters_accept_slashes(self, field, comparison):
+        parsed = parse_query(f"{field}:2024/01/02")
+        assert parsed == ParsedQuery(where_clauses=[f"e.email_date {comparison} ?"], params=["2024-01-02"])

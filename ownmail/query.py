@@ -18,7 +18,7 @@ Supported syntax:
     role:sent                   Canonical system-label role, any provider spelling
     has:attachment              Emails with attachments
     attachment:pdf              Attachment name or type (filename: is the same)
-    before:2024-06-01           Date filter
+    before:2024-06-01           Date filter (2024/06/01 is the same)
     after:2024-01-01            Date filter
     -keyword                    Exclude emails containing keyword
     invoice OR receipt          Boolean OR (AND is implicit and binds tighter)
@@ -27,6 +27,9 @@ Supported syntax:
 Filters that become SQL conditions (addresses, labels, roles, dates, has:, is:)
 apply to the whole search, and repeated ones must all match. They cannot be OR
 alternatives or go inside parentheses.
+
+Gmail operators that ownmail lacks, such as in: and newer_than:, are errors that
+name the ownmail form when there is one. Any other word with a colon is text.
 """
 
 from __future__ import annotations
@@ -100,9 +103,8 @@ RESTEMMED_PREFIX = re.compile(r"[aeiouy][a-z0-9]*(?:y(?:s|ed)?|ing)\Z")
 # A complete address is looked up exactly; anything less goes to full-text search
 FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
 
-# Recognized field:value prefixes. A segment with any other prefix is treated
-# as a plain word, so this set is what makes `role:sent` a filter rather than
-# an FTS term.
+# Supported field:value prefixes. A segment whose prefix is neither here nor in
+# GMAIL_OPERATORS is treated as a plain word.
 KNOWN_FILTERS = frozenset(
     {
         "from",
@@ -123,10 +125,52 @@ KNOWN_FILTERS = frozenset(
     }
 )
 
+# Gmail operators that ownmail lacks, with the ownmail filter that comes closest
+GMAIL_OPERATORS = {
+    "in": None,  # Depends on the value; see _gmail_equivalent
+    "category": None,
+    "cc": "to",
+    "bcc": "to",
+    "deliveredto": "to",
+    "list": "to",
+    "older": "before",
+    "newer": "after",
+    "older_than": "before",
+    "newer_than": "after",
+    "larger": None,
+    "smaller": None,
+    "size": None,
+    "rfc822msgid": None,
+}
+
+# Gmail in: and is: values that name a system folder
+GMAIL_FOLDERS = {
+    "inbox": "is:active",  # A stored INBOX label can be out of date; see roles.STALE_STATE_LABELS
+    "sent": "role:sent",
+    "draft": "role:drafts",
+    "drafts": "role:drafts",
+    "spam": "role:spam",
+    "trash": "role:trash",
+    "archive": "is:archived",
+}
+
+# Gmail in: and is: values for message state, which ownmail does not archive
+GMAIL_STATES = frozenset({"read", "unread", "starred", "important", "snoozed", "muted", "chat", "chats"})
+
+# Categories that the Gmail API reports as labels
+GMAIL_CATEGORY_LABELS = {
+    "primary": "CATEGORY_PERSONAL",
+    "social": "CATEGORY_SOCIAL",
+    "promotions": "CATEGORY_PROMOTIONS",
+    "updates": "CATEGORY_UPDATES",
+    "forums": "CATEGORY_FORUMS",
+}
+
+FILTER_NAMES = KNOWN_FILTERS | GMAIL_OPERATORS.keys()
 
 OR_NEEDS_TERMS = "OR needs a search term on both sides"
 
-# Date pattern: YYYY-MM-DD or YYYYMMDD
+# Date pattern: YYYY-MM-DD or YYYYMMDD. _normalize_date also reads YYYY/MM/DD.
 DATE_PATTERN = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})$")
 
 
@@ -215,7 +259,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                     field_name = word[:colon_pos].lower()
                     field_value = word[colon_pos + 1 :]
 
-                    if field_name in KNOWN_FILTERS:
+                    if field_name in FILTER_NAMES:
                         quoted = not field_value and j < len(query) and query[j] == '"'
                         # Support quoted filter values: -label:"[Gmail]/All Mail"
                         if quoted:
@@ -227,7 +271,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                                 return tokens, f"Unclosed quote after '{partial}'"
                             j = end + 1
 
-                        if not field_value:
+                        if not field_value and field_name not in GMAIL_OPERATORS:
                             return tokens, f"Empty value for '-{field_name}:' filter"
                         # Normalize field names
                         if field_name == "sender":
@@ -286,7 +330,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
             field_name = segment[:colon_pos].lower()
             field_value = segment[colon_pos + 1 :]
 
-            if field_name in KNOWN_FILTERS:
+            if field_name in FILTER_NAMES:
                 quoted = not field_value and j < len(query) and query[j] == '"'
                 # Support quoted filter values: label:"[Gmail]/All Mail"
                 if quoted:
@@ -298,7 +342,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                         return tokens, f"Unclosed quote after '{partial}'"
                     j = end + 1
 
-                if not field_value:
+                if not field_value and field_name not in GMAIL_OPERATORS:
                     return tokens, f"Empty value for '{field_name}:' filter"
                 # Normalize field names
                 if field_name == "sender":
@@ -379,6 +423,52 @@ def _validate_tokens(tokens: list[Token]) -> str | None:
     return None
 
 
+def _gmail_equivalent(field: str, value: str, sign: str) -> str:
+    """Return a sentence naming the ownmail form of a Gmail filter, or '' if there is none."""
+    name = value.lower()
+    if any(char.isspace() or char in "()" for char in value):
+        value = f'"{value}"'
+
+    if field in ("in", "is"):
+        if name in GMAIL_FOLDERS:
+            return f"Use '{sign}{GMAIL_FOLDERS[name]}'."
+        if name == "anywhere":
+            return "A search already covers every folder."
+        if name and name not in GMAIL_STATES:
+            return f"Use '{sign}label:{value}' with the exact label name."
+    elif field == "has":
+        return "The only 'has:' filter is 'has:attachment'."
+    elif field == "category" and name in GMAIL_CATEGORY_LABELS:
+        return f"For mail downloaded through the Gmail API, use '{sign}label:{GMAIL_CATEGORY_LABELS[name]}'."
+    elif field in ("older_than", "newer_than"):
+        equivalent = GMAIL_OPERATORS[field]
+        return f"Use '{equivalent}:' with a date, such as '{equivalent}:2024-01-31'."
+    elif equivalent := GMAIL_OPERATORS.get(field):
+        covers = ", which finds To, Cc and Bcc recipients" if equivalent == "to" else ""
+        return f"Use '{sign if value else ''}{equivalent}:{value}'{covers}."
+    return ""
+
+
+def _unsupported_filter(token: Token) -> str | None:
+    """Return the error for a filter that Gmail has and ownmail does not, or None."""
+    value = token.value.lower()
+    if token.field == "is":
+        unsupported = value in GMAIL_STATES or value in GMAIL_FOLDERS
+    elif token.field == "has":
+        unsupported = value not in ("attachment", "attachments")
+    else:
+        unsupported = token.field in GMAIL_OPERATORS
+    if not unsupported:
+        return None
+    sign = "-" if token.negated else ""
+    parts = [
+        f"ownmail does not support '{sign}{token.field}:{token.value}'.",
+        _gmail_equivalent(token.field, token.value, sign),
+        "To search for the text itself, put it in quotes.",
+    ]
+    return " ".join(part for part in parts if part)
+
+
 def _escape_fts5_value(value: str) -> str:
     """Return the FTS5 text that searches for a value in the form the index holds.
 
@@ -405,9 +495,11 @@ def _quote_fts5(text: str) -> str:
 def _normalize_date(date_str: str) -> str | None:
     """Normalize date string to YYYY-MM-DD format.
 
-    Accepts YYYY-MM-DD or YYYYMMDD.
+    Accepts YYYY-MM-DD, YYYYMMDD, or YYYY/MM/DD as Gmail writes it.
     Returns None if invalid.
     """
+    if re.fullmatch(r"\d{4}/\d{2}/\d{2}", date_str):
+        date_str = date_str.replace("/", "-")
     match = DATE_PATTERN.match(date_str)
     if not match:
         return None
@@ -582,6 +674,9 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
             negated = token.negated
             is_text = False
 
+            if message := _unsupported_filter(token):
+                return ParsedQuery(error=message)
+
             # *@example.com means anyone at that domain
             if field in ("from", "to") and not token.quoted:
                 value = re.sub(r"^\*(?=@)", "", value)
@@ -680,7 +775,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                     where_clauses.append("e.email_date >= ?")
                 params.append(utc_date)
 
-            elif field == "has" and value in ("attachment", "attachments"):
+            elif field == "has":
                 # Emails with attachments - use has_attachments column in emails table
                 if negated:
                     where_clauses.append("e.has_attachments = 0")

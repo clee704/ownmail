@@ -108,6 +108,9 @@ class TestCmdSearch:
         assert "Invalid search: Unclosed quote" in captured.out
         assert "No results found" not in captured.out
 
+        cmd_search(archive, "in:sent")
+        assert "Invalid search: ownmail does not support 'in:sent'. Use 'role:sent'." in capsys.readouterr().out
+
 
 class TestCmdStats:
     """Tests for stats command."""

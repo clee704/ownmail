@@ -105,6 +105,7 @@ def test_list_recent_is_newest_first_where_search_ranks_by_relevance(tmp_path, m
         ),
         ("list_recent", {"offset": -1}, ["search", "--json", "--offset", "-1", "--", ""], "invalid_pagination"),
         ("search_messages", {"query": "from:"}, ["search", "--json", "--", "from:"], "invalid_query"),
+        ("search_messages", {"query": "in:sent"}, ["search", "--json", "--", "in:sent"], "invalid_query"),
         ("read_message", {"message_id": "unknown-id"}, ["read", "unknown-id"], "not_found"),
         ("read_message", {"message_id": ""}, ["read", ""], "invalid_id"),
         ("read_message", {"message_id": "x", "body_limit": 0}, ["read", "x", "--body-limit", "0"], "invalid_limit"),

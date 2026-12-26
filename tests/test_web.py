@@ -222,6 +222,15 @@ class TestCreateApp:
             assert response.status_code == 200
             assert b"error" in response.data.lower()
 
+    def test_unsupported_operator_is_explained(self, mock_archive):
+        """An operator that ownmail lacks should show its equivalent."""
+        app = create_test_app(mock_archive)
+        with app.test_client() as client:
+            page = html.fromstring(client.get("/search?q=in:sent").data)
+        [alert] = page.xpath('//*[@role="alert"]')
+        assert "ownmail does not support 'in:sent'. Use 'role:sent'." in alert.text_content()
+        mock_archive.search.assert_not_called()
+
     def test_help_route(self, mock_archive):
         """Help route should return help page."""
         app = create_test_app(mock_archive)
