@@ -1,7 +1,7 @@
 ---
 id: TASK-207
 title: Search inside attachments
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25 23:57'
 updated_date: '2026-12-26 07:11'

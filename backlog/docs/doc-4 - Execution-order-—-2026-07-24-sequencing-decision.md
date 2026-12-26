@@ -310,10 +310,17 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zv | TASK-208 | medium | Found by comparing with Gmail and Apple Mail on real mail: Gmail operators fail without saying so |
 | 23zw | TASK-209 | medium | Found in the same comparison: date searches use UTC while the reader shows local dates |
 | 23zx | TASK-206 | medium | Found in the same comparison: a misspelled search gives nothing; both other apps help |
-| 23zy | TASK-207 | medium | The most common reason for a missed message; the maintainer approved PDF through an optional dependency, by PR |
+| 23zy | TASK-207 | medium | The most common reason for a missed message; the maintainer approved PDF through an optional dependency; [pull request 17](https://github.com/clee704/ownmail/pull/17) waits for the maintainer |
 | 23zz | TASK-210 | medium | Found in the same comparison; land with TASK-207 before one index rebuild |
-| 23zza | TASK-212 | medium | reservation also finds every "All rights reserved"; the maintainer chose exact quotes without +, by PR, after TASK-206 |
-| 23zzb | TASK-211 | low | Found in the same comparison: wi-fi and wifi find different mail |
+| 23zza | TASK-212 | medium | reservation also finds every "All rights reserved"; the maintainer chose exact quotes without +; [pull request 16](https://github.com/clee704/ownmail/pull/16) waits for the maintainer |
+| 23zzb | TASK-211 | low | Found in the same comparison: wi-fi and wifi find different mail; [pull request 18](https://github.com/clee704/ownmail/pull/18) waits for the maintainer, merge it after TASK-212 |
+| 23zzc | TASK-216 | medium | Found in TASK-207: search leaves out undated messages without saying so |
+| 23zzd | TASK-217 | medium | Found in TASK-210: hidden text of some HTML mail is indexed; land before the next index rebuild |
+| 23zze | TASK-221 | medium | Found in the TASK-204 review: wrong or missing results after an IMAP folder is rebuilt |
+| 23zzf | TASK-218 | low | Found in TASK-207, which it depends on; land before the next index rebuild |
+| 23zzg | TASK-220 | low | Found in TASK-208: two search help examples are wrong |
+| 23zzh | TASK-219 | low | Found in TASK-208: date spellings that Gmail accepts are rejected |
+| 23zzi | TASK-222 | low | Found in the TASK-207 review: an interrupted rebuild with --pattern is not continued |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
