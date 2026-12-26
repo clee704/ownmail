@@ -19,7 +19,7 @@ Supported syntax:
     has:attachment              Emails with attachments
     attachment:pdf              Attachment name or type (filename: is the same)
     before:2024-06-01           Date filter (2024/06/01 is the same)
-    after:2024-01-01            Date filter
+    after:2024-01-01            Date filter, from midnight in the configured or local time zone
     -keyword                    Exclude emails containing keyword
     invoice OR receipt          Boolean OR (AND is implicit and binds tighter)
     lunch (monday OR tuesday)   Group terms; -(monday OR tuesday) excludes both
@@ -514,30 +514,20 @@ def _normalize_date(date_str: str) -> str | None:
     return f"{year}-{month}-{day}"
 
 
-def _date_to_utc_iso(date_str: str, tz=None) -> str | None:
-    """Convert a YYYY-MM-DD date to a UTC ISO datetime string.
+def _date_to_utc_iso(date_str: str, tz=None) -> str:
+    """Convert a YYYY-MM-DD date to the UTC time of its midnight, to compare with email_date.
 
-    When tz is set, the date is interpreted as midnight in that timezone
-    and converted to UTC. Without tz, returns the date as-is (for string
-    comparison against email_date which starts with the date portion).
-
-    Args:
-        date_str: Normalized YYYY-MM-DD date string
-        tz: Optional ZoneInfo timezone
-
-    Returns:
-        UTC ISO string like '2016-03-08T15:00:00+00:00' if tz is set,
-        or the original YYYY-MM-DD string if tz is None.
-        Returns None on error.
+    Midnight is in tz, or in the computer's local time zone without one, at the
+    offset in force on that date. If a clock change skips or repeats midnight,
+    the result is the first moment of that day. The result has no offset suffix,
+    because stored dates with and without one must both sort at or after an equal
+    time. A date that does not exist, such as 2024-02-31, is returned unchanged.
     """
-    if not tz:
-        return date_str
     try:
-        year, month, day = date_str.split("-")
-        local_midnight = datetime(int(year), int(month), int(day), tzinfo=tz)
-        utc_dt = local_midnight.astimezone(timezone.utc)
-        return utc_dt.strftime("%Y-%m-%dT%H:%M:%S+00:00")
-    except Exception:
+        # astimezone reads a datetime without tzinfo as local time.
+        midnight = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=tz)
+        return midnight.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+    except (ValueError, OverflowError, OSError):
         return date_str
 
 
@@ -613,9 +603,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
 
     Args:
         query: User's search query string
-        tz: Optional ZoneInfo timezone for date filter interpretation.
-            When set, before:/after: dates are treated as local dates
-            in this timezone and converted to UTC for comparison.
+        tz: Time zone of before:/after: dates (None = the computer's local zone)
 
     Returns:
         ParsedQuery with fts_query, where_clauses, params, and optional error

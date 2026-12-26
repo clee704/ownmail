@@ -17,6 +17,7 @@ from flask import Flask, abort, g, make_response, redirect, render_template, req
 
 from ownmail import roles
 from ownmail.archive import EmailArchive
+from ownmail.config import resolve_timezone
 from ownmail.conversations import Conversation, read_conversation, search_conversations
 from ownmail.message_content import (
     _attachment_bytes,
@@ -227,19 +228,6 @@ def _get_timezone_list_with_offsets() -> list:
         label = f"(UTC{offset}) {tz_name}" if offset else tz_name
         items.append({"value": tz_name, "label": label})
     return items
-
-
-def _resolve_timezone(tz_name: str | None) -> ZoneInfo | None:
-    """Resolve a timezone name to a ZoneInfo object.
-
-    Returns None if the name is invalid or empty (meaning: use server local).
-    """
-    if not tz_name:
-        return None
-    try:
-        return ZoneInfo(tz_name)
-    except (KeyError, Exception):
-        return None
 
 
 def _to_local_datetime(date_str: str, tz: ZoneInfo | None = None) -> datetime | None:
@@ -770,7 +758,7 @@ def create_app(
     app.config["config_path"] = config_path
     app.config["date_format"] = date_format  # None = default
     app.config["detail_date_format"] = detail_date_format  # None = default
-    app.config["timezone"] = _resolve_timezone(display_timezone)
+    app.config["timezone"] = resolve_timezone(display_timezone)
     app.config["timezone_name"] = display_timezone or ""
     app.config["auto_scale"] = auto_scale
     app.config["conversations"] = conversations
@@ -1558,7 +1546,7 @@ def create_app(
         timezone_name = settings["timezone"] or ""
         app.config.update(
             settings,
-            timezone=_resolve_timezone(timezone_name),
+            timezone=resolve_timezone(timezone_name),
             timezone_name=timezone_name,
             trusted_senders=set(trusted_list),
         )

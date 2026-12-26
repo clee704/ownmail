@@ -22,7 +22,7 @@ from ownmail.search_readonly import SearchUnavailable
 QUERY_HELP = (
     "Query syntax: words match all fields; "
     '"exact phrase"; from:, to:, subject:, label:, role:sent; has:attachment; '
-    "before:/after:YYYY-MM-DD; is:active; -word excludes; OR between terms (AND is implicit). "
+    "before:/after:YYYY-MM-DD (midnight in the time zone set for ownmail, or else its computer's); is:active; -word excludes; OR between terms (AND is implicit). "
     "Full syntax: https://github.com/clee704/ownmail#search"
 )
 READ_ONLY = ToolAnnotations(read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False)

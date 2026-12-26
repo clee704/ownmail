@@ -85,6 +85,7 @@ class TestCmdSearch:
         from ownmail.archive import EmailArchive
 
         archive = MagicMock(spec=EmailArchive)
+        archive.config = {}
         archive.search.return_value = [("message", "message.eml", "Subject", "sender@example.test", "", "Body", 0)]
         archive.db = MagicMock()
         archive.db.has_outdated_index.return_value = False

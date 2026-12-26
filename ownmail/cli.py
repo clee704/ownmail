@@ -16,6 +16,7 @@ from ownmail.config import (
     get_sources,
     load_config,
     parse_secret_ref,
+    search_timezone,
     validate_config,
     validate_credential_store,
 )
@@ -827,7 +828,7 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
         return
     _print_outdated_index_notice(archive)
 
-    results = archive.search(query, limit=limit)
+    results = archive.search(query, limit=limit, tz=search_timezone(archive.config))
 
     if not results:
         print("No results found.")

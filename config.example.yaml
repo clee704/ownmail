@@ -171,7 +171,8 @@ web:
   # Default: ownmail
   # brand_name: My Mail Archive
 
-  # Timezone for displaying email dates.
+  # Timezone for displaying email dates, and for before: and after: in searches
+  # from the web interface, the command line and MCP.
   # Uses IANA timezone names (e.g., America/New_York, Asia/Tokyo).
   # Default: server local timezone
   # timezone: America/New_York

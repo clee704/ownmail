@@ -5,6 +5,7 @@ import unicodedata
 from collections.abc import Collection
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ownmail import roles
 from ownmail.live import LiveLookupError
@@ -97,6 +98,21 @@ def get_db_dir(config: dict[str, Any]) -> Path | None:
     if db_dir:
         return Path(db_dir)
     return None
+
+
+def resolve_timezone(name: str | None) -> ZoneInfo | None:
+    """Return the time zone with this name, or None (the computer's local zone) if it is empty or invalid."""
+    if not name:
+        return None
+    try:
+        return ZoneInfo(name)
+    except Exception:
+        return None
+
+
+def search_timezone(config: dict[str, Any]) -> ZoneInfo | None:
+    """Return the time zone of dates in searches: the one in which the web reader shows dates."""
+    return resolve_timezone((config.get("web") or {}).get("timezone"))
 
 
 def get_sources(config: dict[str, Any]) -> list[dict[str, Any]]:

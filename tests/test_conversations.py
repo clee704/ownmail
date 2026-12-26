@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -87,7 +88,9 @@ def names(archive, email_ids):
 
 def listing(archive, query="", *, limit=50, offset=0, sort="date_desc"):
     """Return (all message names, matching names) per listed conversation, and the total."""
-    page, total = search_conversations(archive, query, archive.active_infos(), limit=limit, offset=offset, sort=sort)
+    page, total = search_conversations(
+        archive, query, archive.active_infos(), limit=limit, offset=offset, sort=sort, tz=ZoneInfo("UTC")
+    )
     rows = []
     for conversation in page:
         name = names(archive, [m.email_id for m in conversation.messages])

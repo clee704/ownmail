@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from ownmail.active_search import archive_links
+from ownmail.config import search_timezone
 from ownmail.query import parse_query
 
 
@@ -29,7 +30,13 @@ def _export_rows(archive, output: Path, query: str):
     ):
         active_ids = set(archive_links(archive).values())
     return archive.db.search(
-        query, limit=-1, sort="date_asc", _active_ids=active_ids, _with_order=True, _raise_fts_errors=True
+        query,
+        limit=-1,
+        sort="date_asc",
+        tz=search_timezone(archive.config),
+        _active_ids=active_ids,
+        _with_order=True,
+        _raise_fts_errors=True,
     )
 
 

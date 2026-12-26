@@ -1428,7 +1428,7 @@ class EmailArchive:
             limit: Maximum results
             offset: Number of results to skip (for pagination)
             sort: Sort order - 'relevance', 'date_desc', or 'date_asc'
-            tz: Optional ZoneInfo timezone for date filter interpretation
+            tz: Time zone of before:/after: dates (None = the computer's local zone)
 
         Returns:
             List of search results

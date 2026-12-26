@@ -3,6 +3,7 @@
 import sqlite3
 import string
 from contextlib import closing
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -453,17 +454,17 @@ class TestParseQuery:
 
     def test_before_filter(self):
         """Test before: filter becomes SQL WHERE."""
-        result = parse_query("before:2024-06-01")
+        result = parse_query("before:2024-06-01", tz=ZoneInfo("UTC"))
         assert result.error is None
         assert "e.email_date < ?" in result.where_clauses
-        assert "2024-06-01" in result.params
+        assert result.params == ["2024-06-01T00:00:00"]
 
     def test_after_filter(self):
         """Test after: filter becomes SQL WHERE."""
-        result = parse_query("after:2024-01-01")
+        result = parse_query("after:2024-01-01", tz=ZoneInfo("UTC"))
         assert result.error is None
         assert "e.email_date >= ?" in result.where_clauses
-        assert "2024-01-01" in result.params
+        assert result.params == ["2024-01-01T00:00:00"]
 
     def test_invalid_date_error(self):
         """Test invalid date returns error."""
@@ -693,39 +694,21 @@ class TestParseQuery:
 class TestDateFilterTimezone:
     """Tests for timezone-aware before:/after: date filters."""
 
-    def test_before_without_tz_uses_date_string(self):
-        """Without timezone, before: uses the raw date for comparison."""
-        result = parse_query("before:2024-01-15")
-        assert "e.email_date < ?" in result.where_clauses
-        assert result.params[0] == "2024-01-15"
-
     def test_before_with_tz_converts_to_utc(self):
         """With timezone, before: converts local midnight to UTC."""
-        from zoneinfo import ZoneInfo
-
         tz = ZoneInfo("Asia/Seoul")  # UTC+9
         result = parse_query("before:2024-01-15", tz=tz)
         assert "e.email_date < ?" in result.where_clauses
         # 2024-01-15 00:00 KST = 2024-01-14 15:00 UTC
-        assert result.params[0] == "2024-01-14T15:00:00+00:00"
+        assert result.params[0] == "2024-01-14T15:00:00"
 
     def test_after_with_tz_converts_to_utc(self):
         """With timezone, after: converts local midnight to UTC."""
-        from zoneinfo import ZoneInfo
-
         tz = ZoneInfo("America/New_York")  # UTC-5
         result = parse_query("after:2024-06-01", tz=tz)
         assert "e.email_date >= ?" in result.where_clauses
         # 2024-06-01 00:00 EDT (UTC-4 in summer) = 2024-06-01 04:00 UTC
-        assert result.params[0] == "2024-06-01T04:00:00+00:00"
-
-    def test_before_with_utc_tz_matches_midnight(self):
-        """UTC timezone should produce midnight UTC."""
-        from zoneinfo import ZoneInfo
-
-        tz = ZoneInfo("UTC")
-        result = parse_query("before:2024-01-15", tz=tz)
-        assert result.params[0] == "2024-01-15T00:00:00+00:00"
+        assert result.params[0] == "2024-06-01T04:00:00"
 
 
 class TestNegatedFilters:
@@ -905,25 +888,15 @@ class TestNormalizeDateBounds:
 class TestDateToUtcIso:
     """Tests for _date_to_utc_iso timezone conversion."""
 
-    def test_without_timezone_returns_input(self):
-        """With no timezone the date should pass through unchanged."""
-        from ownmail.query import _date_to_utc_iso
-
-        assert _date_to_utc_iso("2024-01-15") == "2024-01-15"
-
     def test_converts_local_midnight_to_utc(self):
         """Midnight in a +09:00 zone is 15:00 UTC the previous day."""
-        from zoneinfo import ZoneInfo
-
         from ownmail.query import _date_to_utc_iso
 
         result = _date_to_utc_iso("2024-01-15", ZoneInfo("Asia/Seoul"))
-        assert result == "2024-01-14T15:00:00+00:00"
+        assert result == "2024-01-14T15:00:00"
 
     def test_malformed_date_falls_back_to_input(self):
         """An unparseable date should be returned as-is rather than raising."""
-        from zoneinfo import ZoneInfo
-
         from ownmail.query import _date_to_utc_iso
 
         assert _date_to_utc_iso("not-a-date", ZoneInfo("UTC")) == "not-a-date"
@@ -1069,5 +1042,5 @@ class TestGmailOperators:
 
     @pytest.mark.parametrize("field,comparison", [("before", "<"), ("after", ">=")])
     def test_date_filters_accept_slashes(self, field, comparison):
-        parsed = parse_query(f"{field}:2024/01/02")
-        assert parsed == ParsedQuery(where_clauses=[f"e.email_date {comparison} ?"], params=["2024-01-02"])
+        parsed = parse_query(f"{field}:2024/01/02", tz=ZoneInfo("UTC"))
+        assert parsed == ParsedQuery(where_clauses=[f"e.email_date {comparison} ?"], params=["2024-01-02T00:00:00"])

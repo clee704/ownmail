@@ -1213,7 +1213,7 @@ class ArchiveDatabase:
             offset: Number of results to skip (for pagination)
             sort: Sort order - 'relevance', 'date_desc', or 'date_asc'
             include_unknown: Include emails without parsed dates (default: False)
-            tz: Optional ZoneInfo timezone for date filter interpretation
+            tz: Time zone of before:/after: dates (None = the computer's local zone)
             _active: Keep only the emails in _active_ids (True) or only the others (False)
             _with_order: Append each row's sort value and break ties by email_id
             _raise_fts_errors: Raise ValueError instead of returning no matches for invalid FTS

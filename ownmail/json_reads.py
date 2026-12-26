@@ -5,7 +5,7 @@ import sys
 from contextlib import redirect_stdout
 from pathlib import Path
 
-from ownmail.config import get_archive_root, load_config, validate_config
+from ownmail.config import get_archive_root, load_config, search_timezone, validate_config
 from ownmail.query import parse_query
 from ownmail.search_json import search_error_json, search_results_json, validate_search_pagination
 from ownmail.search_readonly import SearchUnavailable, open_search_archive
@@ -97,7 +97,7 @@ def search_document(get_config, query, limit, offset, sort="relevance") -> tuple
         with redirect_stdout(sys.stderr):
             root, config = get_config()
             with open_search_archive(root, config) as archive:
-                rows = archive.search(query, limit=limit + 1, offset=offset, sort=sort)
+                rows = archive.search(query, limit=limit + 1, offset=offset, sort=sort, tz=search_timezone(config))
                 cache = archive.active_cache()
                 outdated = archive.db.has_outdated_index() or (cache is not None and cache.db.has_outdated_index())
                 return 0, search_results_json(

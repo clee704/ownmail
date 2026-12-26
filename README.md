@@ -209,6 +209,10 @@ Gmail operators that ownmail does not support, such as `in:sent`, are errors tha
 name the ownmail form when there is one. Put the text in quotes to search for it
 literally.
 
+Dates in `before:` and `after:` start at midnight in the `web.timezone` setting of the
+configuration, or in the computer's local time zone without it. This is the same in the
+web interface, the command line and MCP.
+
 For scripts, JSON mode searches the existing archive and cached Active view:
 
 ```bash

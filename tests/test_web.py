@@ -8,6 +8,7 @@ from unittest.mock import MagicMock
 import pytest
 from lxml import html
 
+from ownmail.config import resolve_timezone
 from ownmail.message_content import _format_size
 from ownmail.web import (
     IMAGE_BLOCKING_CSP,
@@ -17,7 +18,6 @@ from ownmail.web import (
     _format_date_long,
     _format_date_short,
     _get_server_timezone_name,
-    _resolve_timezone,
     _to_local_datetime,
     create_app,
     decode_header,
@@ -1259,22 +1259,22 @@ class TestFormatDateLong:
 
 
 class TestResolveTimezone:
-    """Tests for _resolve_timezone."""
+    """Tests for resolve_timezone."""
 
     def test_valid_timezone(self):
         from zoneinfo import ZoneInfo
 
-        result = _resolve_timezone("America/New_York")
+        result = resolve_timezone("America/New_York")
         assert result == ZoneInfo("America/New_York")
 
     def test_empty_string_returns_none(self):
-        assert _resolve_timezone("") is None
+        assert resolve_timezone("") is None
 
     def test_none_returns_none(self):
-        assert _resolve_timezone(None) is None
+        assert resolve_timezone(None) is None
 
     def test_invalid_timezone_returns_none(self):
-        assert _resolve_timezone("Not/ATimezone") is None
+        assert resolve_timezone("Not/ATimezone") is None
 
 
 class TestGetServerTimezoneName:
