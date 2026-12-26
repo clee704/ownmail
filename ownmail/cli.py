@@ -56,7 +56,7 @@ sources:
 #     - https://mail.example
 #   page_size: 50            # Emails per search page (default: 50)
 #   block_images: true       # Block remote content by default (default: true)
-#   trusted_senders:         # Always load remote content from these senders
+#   trusted_senders:         # Load remote content from these senders after a DMARC pass
 #     - sender@example.com
 """
 

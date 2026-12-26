@@ -945,7 +945,9 @@ def is_attachment(part) -> bool:
         return False
 
 
-FILENAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+# Control characters, and those that reorder the text around them. A name with
+# U+202E can show an .exe file as .jpg.
+FILENAME_CONTROL_RE = re.compile(r"[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]")
 
 # Joins a folded header back onto one line, per RFC 5322 unfolding
 HEADER_UNFOLD_RE = re.compile(rb"\r?\n[ \t]+")
@@ -1028,7 +1030,8 @@ def extract_attachment_filename(part) -> str:
     """Return the part's decoded attachment filename, or "attachment" if it has none.
 
     Control characters become spaces: a line break is not valid in the response
-    header or the URL that carries the name.
+    header or the URL that carries the name, and a direction control can
+    disguise its extension.
     """
     name = replace_surrogates(_decode_attachment_filename(part))
     return FILENAME_CONTROL_RE.sub(" ", name).strip() or "attachment"

@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from lxml import html
 
-from ownmail import message_content
+from ownmail import message_content, web
 from ownmail.message_content import (
     MAX_MIME_DEPTH,
     SRCSET_URL_RE,
@@ -19,9 +19,12 @@ from ownmail.message_content import (
     _message_body,
 )
 from ownmail.parser import MAX_PARSED_HEADER_LENGTH, MESSAGE_POLICY, EmailParser
-from ownmail.web import _linkify, parse_recipients
+from ownmail.web import MAX_QUOTE_DEPTH, MAX_STYLED_LENGTH, _linkify, parse_recipients
+from tests import test_reader_spacing
 from tests.conftest import create_test_app, mock_archive_db
 from tests.conftest import message_content as displayed_message
+
+spacing_sanitizer = test_reader_spacing.spacing_sanitizer
 
 # Linear work on these inputs takes milliseconds and quadratic work takes far
 # longer than this, so a slow test machine does not matter.
@@ -96,6 +99,40 @@ def test_long_lines_are_linkified_in_linear_time(text):
     assert "a" in _linkify(text)
 
 
+@pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize(
+    "text",
+    [
+        ">" * 1_000_000,
+        "".join(f"{'>' * depth}\n" for depth in range(1, 800)),
+        f"{'>' * MAX_QUOTE_DEPTH}\n\n" * 20_000,
+        "\n" * 5_000_000,
+        "a@x.test " * 200_000,
+        "a@x.test " * 400_000,
+    ],
+    ids=["one-line", "deeper-each-line", "open-and-close", "empty-lines", "links", "more-links"],
+)
+def test_plain_text_makes_a_page_of_limited_size(text):
+    # Escaping ">" makes it four times as long.
+    assert len(_linkify(text)) < MAX_STYLED_LENGTH + 4 * len(text) + 1000
+
+
+def test_deep_quotes_join_the_last_level():
+    linked = _linkify(f"{'>' * MAX_QUOTE_DEPTH} first\n{'>' * 500} second\nafter")
+    page = html.fragment_fromstring(linked, create_parent=True)
+    assert len(page.xpath("//*[@class='ownmail-quote-level']")) == MAX_QUOTE_DEPTH
+    assert [text.strip() for text in page.xpath("//text()")] == ["first", "second", "after"]
+
+
+def test_text_over_the_styling_limit_is_kept_outside_the_quote(monkeypatch):
+    monkeypatch.setattr(web, "MAX_STYLED_LENGTH", 1000)
+    lines = [f">> line {number} <b>" for number in range(40)]
+    page = html.fragment_fromstring(_linkify("\n".join(lines)), create_parent=True)
+    assert [word for word in page.text_content().split() if word.isdigit()] == [str(number) for number in range(40)]
+    assert not page.xpath("//b")
+    assert page[-1].text.endswith("\n>> line 39 <b>")
+
+
 def test_addresses_next_to_punctuation_still_become_links():
     linked = _linkify("Write to <jane.doe+list@mail.example.com>, or (bob@example.com).")
     assert 'href="mailto:jane.doe+list@mail.example.com"' in linked
@@ -106,6 +143,14 @@ def test_addresses_next_to_punctuation_still_become_links():
 def test_remote_content_patterns_take_linear_time():
     assert not any(SRCSET_URL_RE.findall("," * 100_000))
     assert not _css_has_remote_urls("/*" * 200_000)
+
+
+@pytest.mark.usefixtures("bounded_time")
+def test_nested_image_sets_are_read_in_linear_time(spacing_sanitizer):
+    nested = "image-set(linear-gradient(" * 50_000 + "image-set(var(--a)"
+    clean, _, _ = spacing_sanitizer.sanitize(f'<p style="background:{nested}">Text</p>')
+    assert "Text" in clean
+    assert "var(--a)" not in clean
 
 
 def test_unclosed_css_comment_hides_the_rest():

@@ -40,6 +40,9 @@ const PURIFY_CONFIG = {
     "math", "svg", "noscript",
     // Unwrapped: KEEP_CONTENT keeps the controls, which then have no form to submit
     "form",
+    // CSS can restyle a select's picker, which opens in the top layer, above the
+    // trusted header of a standalone document. Its options stay as text.
+    "select",
     // "link" is NOT forbidden — we filter it in the uponSanitizeElement hook
   ],
 
@@ -108,11 +111,12 @@ function ensureFontFallback(value) {
 }
 
 /**
- * Check if a URL is from a trusted font provider.
+ * Check if a URL is from a trusted font provider. "https:fonts.googleapis.com"
+ * is a path on the reader where new URL() finds the provider's host.
  */
 function isTrustedFontUrl(url) {
   try {
-    return TRUSTED_FONT_HOSTS.includes(new URL(url).hostname);
+    return !isReaderUrl(url) && TRUSTED_FONT_HOSTS.includes(new URL(url).hostname);
   } catch {
     return false;
   }
@@ -613,6 +617,88 @@ function rewriteViewportUnits(value) {
   return last ? result + text.slice(last) : value;
 }
 
+// Stands in for an address on the reader. It holds no image, and does not end in
+// a comma, which a srcset would read as the end of the candidate.
+const EMPTY_URL = "data:,x";
+
+/**
+ * Whether a browser would load the URL from the reader. That includes
+ * "http:path", which is relative on a page with the same scheme. "//host" is
+ * another host.
+ */
+function isReaderUrl(url) {
+  // Browsers drop these characters before they read a URL, and read a
+  // backslash as a slash.
+  const read = url.replace(/[\t\n\r]/g, "").replace(/^[\0- ]+/, "").replace(/\\/g, "/");
+  return !/^(?:(?:https?:)?\/\/|(?!https?:)[a-z][a-z0-9+.-]*:)/i.test(read);
+}
+
+const IMAGE_SET = /^(?:-webkit-)?image-set$/;
+
+// Functions that cannot stand for a string in an image-set(), unlike var()
+const IMAGE_SET_FUNCTION = /^(?:url|type|calc|min|max|clamp|(?:-webkit-)?(?:repeating-)?(?:linear|radial|conic)-gradient)$/;
+
+/**
+ * Point every URL in preprocessed CSS that would load from the reader at
+ * nothing. An image-set() also takes strings, so one that contains a function
+ * that could supply a string is dropped.
+ */
+function dropReaderUrls(css, tokens) {
+  const blocks = [];
+  let result = "";
+  let last = 0;
+  const dropBlock = (block, end) => {
+    result = block.result + css.slice(block.last, block.start) + "none";
+    last = end;
+  };
+  for (const { type, value, start, end } of tokens) {
+    const parent = blocks[blocks.length - 1];
+    const inImageSet = parent !== undefined && IMAGE_SET.test(parent.name);
+    if (type === "url" && isReaderUrl(value)) {
+      result += css.slice(last, start) + `url(${EMPTY_URL})`;
+      last = end;
+    } else if (type === "string" && parent && (inImageSet || parent.name === "url") && isReaderUrl(value)) {
+      result += css.slice(last, start) + `"${EMPTY_URL}"`;
+      last = end;
+    } else if (BLOCK_ENDS[type]) {
+      const name = type === "function" ? asciiLower(value) : "";
+      if (inImageSet && name && !IMAGE_SET_FUNCTION.test(name)) parent.drop = true;
+      blocks.push({ name, end: BLOCK_ENDS[type], drop: false, result, last, start });
+    } else if (parent && type === parent.end) {
+      blocks.pop();
+      if (parent.drop) dropBlock(parent, end);
+    }
+  }
+  // The end of the text closes every open block.
+  const open = blocks.find((block) => block.drop);
+  if (open) dropBlock(open, css.length);
+  return result + css.slice(last);
+}
+
+/** Do the same in a srcset, read as a browser does. */
+function dropReaderSrcset(srcset) {
+  const url = /[\t\n\f\r ,]*([^\t\n\f\r ,][^\t\n\f\r ]*)/y;
+  const descriptors = /[^,(]*(?:\([^)]*\)?[^,(]*)*/y;
+  let result = "";
+  let last = 0;
+  for (let match; (match = url.exec(srcset)); ) {
+    const [, word] = match;
+    let length = word.length;
+    while (word[length - 1] === ",") length--;
+    const start = url.lastIndex - word.length;
+    if (isReaderUrl(word.slice(0, length))) {
+      result += srcset.slice(last, start) + EMPTY_URL;
+      last = start + length;
+    }
+    // A comma right after the URL ends the candidate, which has no descriptors.
+    if (length < word.length) continue;
+    descriptors.lastIndex = url.lastIndex;
+    descriptors.exec(srcset);
+    url.lastIndex = descriptors.lastIndex;
+  }
+  return result + srcset.slice(last);
+}
+
 /** Undo rewriteViewportUnits so padding detection sees the authored size. */
 function restoreViewportUnits(value) {
   return value.replace(/calc\(([^ ]+) \* var\(--ownmail-v(?:h|w|min|max), 1([^)]+)\)\)/g, "$1$2");
@@ -733,7 +819,8 @@ function scopeAndSanitizeCSS(css, body = null) {
   const scoped = root.toString();
   const text = preprocessCSS(scoped);
   const tokens = cssTokens(text);
-  return isScopedStylesheet(tokens) && hasOnlyTrustedImports(text, tokens) ? scoped : "/* CSS parse error */";
+  if (!isScopedStylesheet(tokens) || !hasOnlyTrustedImports(text, tokens)) return "/* CSS parse error */";
+  return dropReaderUrls(text, tokens);
 }
 
 function hasScopeAncestor(node) {
@@ -763,7 +850,8 @@ function sanitizeInlineStyle(css) {
     (match, value) => "font-family: " + ensureFontFallback(value.trim())
   );
 
-  return rewriteViewportUnits(css);
+  const text = preprocessCSS(rewriteViewportUnits(css));
+  return dropReaderUrls(text, cssTokens(text));
 }
 
 // Head styles arrive before BODY attributes are sanitized. Keep their source
@@ -822,6 +910,15 @@ purify.addHook("afterSanitizeAttributes", (node) => {
       pendingBodyStyles.delete(style);
     }
   }
+
+  // A resource without a host of its own would load from the reader, which
+  // blocking remote content allows.
+  for (const name of ["src", "poster", "background"]) {
+    const url = node.getAttribute(name);
+    if (url !== null && isReaderUrl(url)) node.setAttribute(name, EMPTY_URL);
+  }
+  const srcset = node.getAttribute("srcset");
+  if (srcset !== null) node.setAttribute("srcset", dropReaderSrcset(srcset));
 
   // An image name, and with it the image id, names a property on the frame
   // document, so <img name="fonts"> would shadow the document.fonts that reader

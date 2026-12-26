@@ -2686,6 +2686,7 @@ class TestRawAndDownloadRoutes:
             assert client.get("/raw/id1").status_code == 404
 
     HTML_EML = (
+        b"Authentication-Results: mx.example.net; dmarc=pass header.from=example.com\r\n"
         b"From: Sender <a@example.com>\r\nTo: b@example.com\r\nSubject: Print test\r\n"
         b"MIME-Version: 1.0\r\nContent-Type: text/html\r\n\r\n"
         b'<p id="copy">Printable body</p><img src="https://fixture.test/i.png" width="4" height="2">\r\n'

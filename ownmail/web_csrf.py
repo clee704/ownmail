@@ -161,9 +161,7 @@ def register_csrf_protection(app):
 
     @app.get("/csrf-token")
     def fresh_csrf_token():
-        response = jsonify(token=csrf_token())
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        return response
+        return jsonify(token=csrf_token())
 
     # A context processor, unlike a Jinja global, leaves the template environment
     # uncreated, so run_server can still enable template reloading.

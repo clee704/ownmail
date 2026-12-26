@@ -75,6 +75,8 @@ def test_render_standalone_html_applies_the_viewers_image_choice(real_sanitizer,
     assert ("Block images" if load_images else "Load images") in rendered
     assert "referrerpolicy=" not in rendered
     assert "window.bad" not in rendered and "message-print.js" not in rendered
+    # Only the Print page stops clicks on links in the message.
+    assert '<div id="ownmail-pdf-body">' in rendered
 
 
 def test_render_command_reports_sanitizer_failure(tmp_path, monkeypatch, capsysbinary):
