@@ -97,6 +97,7 @@ class AttachmentReader:
     def __init__(self, list_all: bool = False):
         self._list_all = list_all
         self._process = None
+        self._interrupted = False
         self._reads = 0
         self._reasons = Counter()
         self._listed = []
@@ -107,6 +108,16 @@ class AttachmentReader:
 
     def __exit__(self, *_error) -> None:
         self.finish()
+
+    def interrupt(self) -> None:
+        """Give up the message being read. A batch loop calls this from its Ctrl-C handler.
+
+        The read then raises KeyboardInterrupt, so the message is not indexed
+        without its contents and the next run takes it again.
+        """
+        self._interrupted = True
+        if process := self._process:
+            process.kill()
 
     def for_message(self, name: object, before_reading=None):
         """Return a function that parse_file calls with each supported attachment of one message.
@@ -155,6 +166,8 @@ class AttachmentReader:
         pieces = []
         try:
             process = self._worker()
+            if self._interrupted:  # Ctrl-C came before there was a process to stop
+                raise KeyboardInterrupt
             process.stdin.write(json.dumps(request).encode() + b"\n")
             process.stdin.write(data)
             process.stdin.flush()
@@ -165,8 +178,11 @@ class AttachmentReader:
                 pieces.append(reply["text"])
         except (OSError, ValueError):  # The worker died before the request or within a line
             pass
+        reason = self._stop()
+        if self._interrupted:
+            raise KeyboardInterrupt
         # Another worker for this message could die in the same way
-        return "".join(pieces), self._stop(), MAX_MESSAGE_SECONDS
+        return "".join(pieces), reason, MAX_MESSAGE_SECONDS
 
     def _worker(self) -> subprocess.Popen:
         if self._reads == MAX_WORKER_READS:
@@ -181,7 +197,7 @@ class AttachmentReader:
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
-                start_new_session=True,  # Ctrl-C lets the current message finish
+                start_new_session=True,  # Ctrl-C reaches only the command, which decides what to do
             )
         return self._process
 

@@ -572,6 +572,7 @@ class EmailArchive:
                 sys.exit(1)
             interrupted = True
             print("\n\n⏸ Stopping after current email... (Ctrl-C again to force quit)")
+            attachments.interrupt()
 
         last_rate = 0.0
         last_eta_str = "..."
@@ -705,7 +706,10 @@ class EmailArchive:
                         continue
 
                     # Save to file. Until the commit, no other command can register it.
-                    parsed = self._parse_for_index(raw_data, msg_id, self._batch_conn, attachments)
+                    try:
+                        parsed = self._parse_for_index(raw_data, msg_id, self._batch_conn, attachments)
+                    except KeyboardInterrupt:
+                        break  # Not saved, so the next run downloads it again
                     if not self._batch_conn.in_transaction:
                         self._batch_conn.execute("BEGIN IMMEDIATE")
                     filepath, email_date = self._save_email(raw_data, msg_id, emails_dir, self._batch_conn)
@@ -1149,7 +1153,14 @@ class EmailArchive:
     def _empty_batch_result() -> dict:
         return {"imported_count": 0, "duplicate_count": 0, "error_count": 0, "interrupted": False}
 
-    def _run_batch(self, files: list[Path], process_fn, noun: str, count_label: str) -> dict:
+    def _run_batch(
+        self,
+        files: list[Path],
+        process_fn,
+        noun: str,
+        count_label: str,
+        attachments: AttachmentReader | None = None,
+    ) -> dict:
         """Shared progress/Ctrl-C/batch-commit loop for import_path and scan_archive.
 
         Args:
@@ -1157,6 +1168,7 @@ class EmailArchive:
             process_fn: Callable(filepath, conn) -> "imported" | "duplicate" | "error"
             noun: Operation name for the summary header (e.g. "Import", "Scan")
             count_label: Label for the success count line (e.g. "Imported", "Registered")
+            attachments: The reader that process_fn uses, which Ctrl-C stops
         """
         result = self._empty_batch_result()
         print("(Press Ctrl-C to stop - progress is saved, you can resume anytime)\n")
@@ -1173,6 +1185,8 @@ class EmailArchive:
                 sys.exit(1)
             interrupted = True
             print("\n\n⏸ Stopping after current email... (Ctrl-C again to force quit)")
+            if attachments:
+                attachments.interrupt()
 
         with interruptible_batch(self.db.db_path, signal_handler) as conn:
             for i, filepath in enumerate(files, 1):
@@ -1181,7 +1195,10 @@ class EmailArchive:
 
                 print(f"\r\033[K  [{i}/{len(files)}] {printable(filepath.name[:40])}", end="", flush=True)
 
-                status = process_fn(filepath, conn)
+                try:
+                    status = process_fn(filepath, conn)
+                except KeyboardInterrupt:
+                    break  # While reading attachments: not registered, so the next run takes it
                 result[f"{status}_count"] += 1
 
                 processed = result["imported_count"] + result["duplicate_count"] + result["error_count"]
@@ -1246,6 +1263,7 @@ class EmailArchive:
                 ),
                 noun="Import",
                 count_label="Imported",
+                attachments=attachments,
             )
 
     def unregistered_files(self, registered: set[str]) -> list[str]:
@@ -1306,6 +1324,7 @@ class EmailArchive:
                 ),
                 noun="Scan",
                 count_label="Registered",
+                attachments=attachments,
             )
 
     @staticmethod

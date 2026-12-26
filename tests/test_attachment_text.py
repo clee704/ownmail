@@ -3,7 +3,12 @@
 import importlib.util
 import io
 import os
+import signal
 import sqlite3
+import subprocess
+import sys
+import threading
+import time
 import zipfile
 from email.message import EmailMessage
 from unittest.mock import MagicMock
@@ -245,6 +250,52 @@ def test_other_commands_can_write_while_an_attachment_is_read(archive, monkeypat
     assert len(writes) == 2 and found(archive, "quokka") == 2
 
 
+def _import_again(archive):
+    archive.import_path(archive.archive_dir.parent / "mail")
+
+
+@pytest.mark.parametrize(
+    ("index", "again"),
+    [
+        (_download, None),
+        (_import, _import_again),
+        (_scan, EmailArchive.scan_archive),
+        (_rebuild, commands.cmd_rebuild),
+    ],
+)
+def test_ctrl_c_gives_up_the_message_whose_attachment_is_read(archive, monkeypatch, capsys, index, again):
+    """It must not count as indexed, and one key press must not wait for the time limit."""
+    start = AttachmentReader._worker
+
+    def interrupted_soon(self):
+        process = start(self)
+        if self._reads == 2:
+            threading.Timer(0.2, os.kill, (os.getpid(), signal.SIGINT)).start()
+        return process
+
+    monkeypatch.setattr(AttachmentReader, "_worker", interrupted_soon)
+    slow = (b"wombat " + b"<i>x</i>" * 300_000, "slow.html", BINARY)
+    messages = [message((b"quokka", "a.csv", "text/csv"), slow, subject=f"Report {number}") for number in range(2)]
+    index(archive, *messages)
+    assert found(archive, "quokka") == found(archive, "report") == 0
+    assert "Stopping after current email" in capsys.readouterr().out
+
+    monkeypatch.setattr(AttachmentReader, "_worker", start)
+    monkeypatch.setattr(attachment_text, "MAX_BYTES", 1000)
+    if again:
+        again(archive)
+    else:
+        _download(archive, *messages)
+    assert found(archive, "quokka") == 2
+
+
+def test_ctrl_c_before_the_worker_starts_is_not_lost():
+    with AttachmentReader() as reader:
+        reader.interrupt()
+        with pytest.raises(KeyboardInterrupt):
+            reader.for_message("mail")(TEXT, b"abc", "a.txt")
+
+
 # --- Attachments that cannot be read, or only in part -------------------------
 
 
@@ -470,6 +521,29 @@ def test_one_worker_serves_many_attachments_and_ends_with_its_reader(monkeypatch
         assert os.getsid(workers[0].pid if workers[0].poll() is None else workers[2].pid) != os.getsid(0)
     assert workers[0] is workers[1] is not workers[2]
     assert all(worker.poll() is not None for worker in workers)
+
+
+def test_the_worker_ends_when_the_command_is_killed():
+    """The command cannot stop it then, and a slow attachment would keep it for up to a minute."""
+    command = """
+import time
+from ownmail import attachment_text
+busy = "import _watch as watch; import time; watch(); print('ready', flush=True); time.sleep(60)"
+attachment_text._START = attachment_text._START.replace("import main\\nmain()", busy)
+worker = attachment_text.AttachmentReader()._worker()
+worker.stdout.readline()
+print(worker.pid, flush=True)
+time.sleep(60)
+"""
+    with subprocess.Popen([sys.executable, "-c", command], stdout=subprocess.PIPE) as process:
+        worker = int(process.stdout.readline())
+        os.kill(worker, 0)
+        process.kill()
+    deadline = time.monotonic() + 10
+    with pytest.raises(ProcessLookupError):
+        while time.monotonic() < deadline:
+            os.kill(worker, 0)
+            time.sleep(0.02)
 
 
 @pytest.mark.parametrize(

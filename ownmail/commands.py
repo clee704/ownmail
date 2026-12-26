@@ -200,6 +200,7 @@ def _rebuild_index(
         nonlocal interrupted
         interrupted = True
         print("\n\n⏸ Stopping after current email...")
+        reader.interrupt()
 
     # A shared connection makes batching much faster on slow disks.
     with (
@@ -222,7 +223,11 @@ def _rebuild_index(
                 continue
 
             # Index the email (updates emails table, FTS synced via triggers)
-            if _index_email_for_rebuild(archive, msg_id, filepath, batch_conn, reader):
+            try:
+                indexed = _index_email_for_rebuild(archive, msg_id, filepath, batch_conn, reader)
+            except KeyboardInterrupt:
+                break  # While reading attachments: not indexed, so the next run takes it
+            if indexed:
                 success_count += 1
             else:
                 error_count += 1

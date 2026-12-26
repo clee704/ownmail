@@ -222,8 +222,11 @@ def answer(request: dict, data: bytes, send) -> None:
     send({"reason": reason, "seconds": time.process_time() - started})
 
 
-def _limit_memory() -> None:  # pragma: no cover - limits the process it runs in
+def _watch() -> None:  # pragma: no cover - ends the process it runs in
+    """End this process when it takes too much memory or the command that started it is gone."""
     import resource
+
+    parent = os.getppid()
 
     # macOS ignores the memory limits of setrlimit, so a thread watches the size
     def used() -> int:
@@ -233,7 +236,7 @@ def _limit_memory() -> None:  # pragma: no cover - limits the process it runs in
         return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
     def watch() -> None:
-        while used() < MAX_MEMORY:
+        while used() < MAX_MEMORY and os.getppid() == parent:
             time.sleep(0.05)
         os._exit(MEMORY_EXIT)
 
@@ -254,7 +257,7 @@ def main() -> None:  # pragma: no cover - runs in a process of its own
     for number in timers:
         signal.signal(number, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, timers)
-    _limit_memory()
+    _watch()
     signal.alarm(0)  # The time limit for starting
     while line := source.readline():
         request = json.loads(line)

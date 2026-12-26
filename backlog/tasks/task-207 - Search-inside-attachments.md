@@ -4,7 +4,7 @@ title: Search inside attachments
 status: In Progress
 assignee: []
 created_date: '2026-12-25 23:57'
-updated_date: '2026-12-26 07:52'
+updated_date: '2026-12-26 08:18'
 labels:
   - search
 dependencies: []
@@ -66,5 +66,7 @@ Measurement: a synthetic archive of 3,000 messages, 178 MB, with 246 PDF, 90 Wor
 - Elapsed time: 19 to 27 s without and 38 to 43 s with. The machine was heavily loaded, so elapsed time is only a rough guide. An earlier run with 2,000 messages took 9 s without and 13 s with.
 - Real mail with many PDF pages will take longer: other PDF files, mostly graphics, took about 80 ms per page.
 
-Not verified: the memory limit on Linux, where CI runs the test for it, and Ctrl-C during a slow attachment.
+Not verified: the memory limit on Linux, where CI runs the test for it.
+
+Ctrl-C while an attachment is read: download, import, scan and rebuild give up that message at once, and the next run takes it again. Finishing it first could take the whole time limit, about 50 seconds on a loaded machine, and rebuild had no way to force an end. If the command itself is killed, the reader process notices that and ends within seconds; before, it could go on for up to a minute. Checked with real processes and signals on a synthetic archive: the database stayed intact, the interrupted message was not registered or not marked as indexed, and a second run completed the rest.
 <!-- SECTION:NOTES:END -->
