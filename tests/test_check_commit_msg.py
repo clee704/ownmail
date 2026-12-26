@@ -1,5 +1,6 @@
 """Tests for the Conventional Commit header check."""
 
+import os
 import subprocess
 
 import pytest
@@ -47,6 +48,10 @@ def test_header_option_checks_pull_request_titles():
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
+    # A push from a linked worktree exports GIT_DIR, which would redirect these commands to the real repository.
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+
     def git(*args):
         return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True).stdout.strip()
 
