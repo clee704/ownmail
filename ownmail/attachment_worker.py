@@ -1,15 +1,13 @@
 """The process in which attachment_text.py reads attachments.
 
 A request is a line of JSON and the attachment's bytes. The answer is lines of
-JSON: pieces of text as they are found, so that they survive if this process
-dies, and then the reason why text is missing, if any.
+JSON: a mark that reading starts, pieces of text as they are found, so that they
+survive if this process dies, and then the reason why text is missing, if any.
 """
 
-import codecs
 import io
 import json
 import os
-import re
 import signal
 import sys
 import threading
@@ -18,7 +16,17 @@ import zipfile
 
 from lxml import etree
 
-from ownmail.attachment_text import DAMAGED, ENCRYPTED, HTML, MEMORY_EXIT, OFFICE, TEXT, TOO_LARGE, TOO_SLOW
+from ownmail.attachment_text import (
+    DAMAGED,
+    ENCRYPTED,
+    HTML,
+    MEMORY_EXIT,
+    OFFICE,
+    PACKAGE,
+    TEXT,
+    TOO_LARGE,
+    TOO_SLOW,
+)
 from ownmail.parser import EmailParser, _decode_body, replace_surrogates
 
 MAX_MEMORY = 1024 * 1024 * 1024
@@ -92,6 +100,7 @@ class _OfficeText:
         self._skipped_depth = 0
         self._in_text = False
         self._in_formula_text = False
+        self._separate = True  # Before the next text, so that cells left out add nothing
 
     def doctype(self, *_declaration) -> None:
         raise Incomplete(DAMAGED)  # Office files have none, and it can define entities that expand
@@ -101,7 +110,7 @@ class _OfficeText:
         if self._skipped_depth or name in self.SKIPPED:
             self._skipped_depth += 1
         elif name in self.BREAKS:
-            self._output.add("\n")
+            self._separate = True
         elif name == "c":  # Other cells hold numbers or point to shared text
             self._in_formula_text = attributes.get("t") == "str"
         elif name == "t" or (name == "v" and self._in_formula_text):
@@ -114,15 +123,27 @@ class _OfficeText:
         name = tag.rpartition("}")[2]
         if name in ("t", "v"):
             self._in_text = False
+        elif name == "c":
+            self._in_formula_text = False
         if name in ("p", "v"):
-            self._output.add("\n")
+            self._separate = True
 
     def data(self, text: str) -> None:
         if self._in_text and not self._skipped_depth:
-            self._output.add(text)
+            self._output.add(f"\n{text}" if self._separate else text)
+            self._separate = False
 
     def close(self) -> None:
         pass
+
+
+def is_office(data: bytes) -> bool:
+    """Tell an Office file from other zip files with the same kind of table of contents, or with an Office file inside."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            return any(name.startswith(OFFICE_FOLDERS) for name in archive.namelist())
+    except (zipfile.BadZipFile, NotImplementedError, ValueError):
+        return False
 
 
 def read_office(data: bytes, output: Output) -> None:
@@ -161,7 +182,6 @@ def read_office(data: bytes, output: Output) -> None:
                 raise
             except Exception:
                 damaged = True  # The other files can still be whole
-            output.add("\n")
     if damaged:
         raise Incomplete(DAMAGED)
 
@@ -193,11 +213,9 @@ def read_pdf(data: bytes, output: Output) -> None:
 
 def read_text(data: bytes, output: Output, charset: str | None, is_html: bool) -> None:
     """Read a text or HTML file with the charset rules of message bodies."""
-    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
-        charset = "utf-16"
-    elif b"\0" in data[:1024] and not re.match("utf.?(16|32)", charset or "", re.IGNORECASE):
-        raise Incomplete(DAMAGED)
     text = _decode_body(data, charset, is_html=is_html)
+    if "\0" in text[:1024]:  # Not a text file
+        raise Incomplete(DAMAGED)
     output.add(EmailParser._extract_html_text(text)[1] if is_html else text)
 
 
@@ -209,6 +227,9 @@ def answer(request: dict, data: bytes, send) -> None:
     try:
         if kind == OFFICE:
             read_office(data, output)
+        elif kind == PACKAGE:
+            if is_office(data):
+                read_office(data, output)
         elif kind in (TEXT, HTML):
             read_text(data, output, request["charset"], kind == HTML)
         else:
@@ -223,8 +244,11 @@ def answer(request: dict, data: bytes, send) -> None:
     send({"reason": reason, "seconds": time.process_time() - started})
 
 
-def _watch() -> None:  # pragma: no cover - ends the process it runs in
-    """End this process when it takes too much memory or the command that started it is gone."""
+def _watch():  # pragma: no cover - ends the process it runs in
+    """End this process when it takes too much memory or the command that started it is gone.
+
+    Returns a function that checks the memory at once.
+    """
     import resource
 
     parent = os.getppid()
@@ -236,12 +260,17 @@ def _watch() -> None:  # pragma: no cover - ends the process it runs in
                 return int(sizes.read().split()[1]) * resource.getpagesize()
         return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
+    def check() -> None:
+        if used() >= MAX_MEMORY or os.getppid() != parent:
+            os._exit(MEMORY_EXIT)
+
     def watch() -> None:
-        while used() < MAX_MEMORY and os.getppid() == parent:
+        while True:
+            check()
             time.sleep(0.05)
-        os._exit(MEMORY_EXIT)
 
     threading.Thread(target=watch, daemon=True).start()
+    return check
 
 
 def main() -> None:  # pragma: no cover - runs in a process of its own
@@ -258,13 +287,15 @@ def main() -> None:  # pragma: no cover - runs in a process of its own
     for number in timers:
         signal.signal(number, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, timers)
-    _watch()
+    check = _watch()
     signal.alarm(0)  # The time limit for starting
     while line := source.readline():
         request = json.loads(line)
         data = source.read(request["size"])
         if len(data) < request["size"]:
             return
+        check()  # What an earlier attachment did must not count against this one
+        send({"started": time.process_time()})
         signal.setitimer(signal.ITIMER_PROF, request["seconds"] + request["extra_seconds"])
         signal.setitimer(signal.ITIMER_REAL, MAX_WALL_SECONDS)
         try:

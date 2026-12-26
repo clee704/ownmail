@@ -2,7 +2,7 @@
 
 Attachments are hostile input: a small file can keep a parser busy for hours or
 fill the memory. A worker process therefore reads them (attachment_worker.py).
-It limits itself, and its death costs only the text of one message's attachments.
+It limits itself, and its death costs only text of the attachment that caused it.
 """
 
 import importlib.util
@@ -12,12 +12,13 @@ import signal
 import subprocess
 import sys
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from pathlib import Path, PurePath
 
 from ownmail.terminal import printable
 
 TEXT, HTML, OFFICE, PDF = "text", "html", "office", "pdf"
+PACKAGE = "package"  # A zip file that can be an Office file, although nothing declares it as one
 
 DAMAGED, ENCRYPTED, TOO_LARGE, TOO_SLOW = "damaged", "encrypted", "too large", "too slow"
 NOT_READ = "the attachment reader did not run"
@@ -29,6 +30,7 @@ MAX_MESSAGE_SECONDS = 10  # Processor time for all attachments of one message
 # The worker stops between pages or blocks of XML when that time is up. The system
 # ends it if one page or block takes this much longer.
 EXTRA_SECONDS = 5
+NEW_WORKER_SECONDS = 0.5  # Charged at least for a file that ends the worker, or many could start one each
 MAX_WORKER_READS = 500  # A new worker then frees what the libraries still hold
 MAX_LISTED = 10
 MEMORY_EXIT = 3  # Exit status of a worker that used too much memory
@@ -76,15 +78,16 @@ def kind_of(data: bytes, content_type: str, filename: str) -> str | None:
     """
     if not data:
         return None
-    if b"%PDF-" in data[:1024]:
-        return PDF
     kind = _KINDS.get(content_type) or _KINDS.get(PurePath(filename).suffix.lower())
     if content_type.startswith(_OFFICE_TYPE):
         kind = OFFICE
+    # A PDF can have other bytes before its header, but a text can also mention one
+    if data.startswith(b"%PDF-") or (b"%PDF-" in data[:1024] and kind not in (TEXT, HTML)):
+        return PDF
     if data.startswith(_OLE):  # An older Office file, or the wrapper of an encrypted new one
         return OFFICE if "EncryptedPackage".encode("utf-16-le") in data else None
     if data.startswith(b"PK\x03\x04"):
-        return OFFICE if kind == OFFICE or b"[Content_Types].xml" in data else None
+        return OFFICE if kind == OFFICE else PACKAGE if b"[Content_Types].xml" in data else None
     return kind
 
 
@@ -127,20 +130,24 @@ class AttachmentReader:
             before_reading: Called before the first read, which can take long
         """
         seconds, characters = MAX_MESSAGE_SECONDS, MAX_MESSAGE_CHARACTERS
+        worker_starts = True
 
         def read(kind: str, data: bytes, filename: str, charset: str | None = None) -> str:
-            nonlocal seconds, characters, before_reading
+            nonlocal seconds, characters, before_reading, worker_starts
             if kind == PDF and importlib.util.find_spec("pypdf") is None:
                 self._without_pdf_support += 1
                 return ""
             text = ""
             if len(data) > MAX_BYTES or not characters:
                 reason = TOO_LARGE
+            elif not worker_starts:
+                reason = NOT_READ
             elif seconds <= 0:
                 reason = TOO_SLOW
             else:
                 if before_reading:
-                    before_reading()
+                    with suppress(Exception):  # The caller's next write meets the problem again
+                        before_reading()
                     before_reading = None
                 request = {
                     "kind": kind,
@@ -153,6 +160,7 @@ class AttachmentReader:
                 text, reason, used = self._ask(request, data)
                 characters -= len(text)
                 seconds -= used
+                worker_starts = reason != NOT_READ
             if reason:
                 self._reasons[reason] += 1
                 if self._list_all or len(self._listed) < MAX_LISTED:
@@ -163,29 +171,37 @@ class AttachmentReader:
 
     def _ask(self, request: dict, data: bytes) -> tuple[str, str | None, float]:
         """Return the text the worker read, why it is incomplete, and the seconds it took."""
-        pieces = []
-        try:
-            process = self._worker()
-            if self._interrupted:  # Ctrl-C came before there was a process to stop
+        pieces, started = [], None
+        for _ in range(2):  # An old worker can die just before it takes the request
+            try:
+                process = self._worker()
+                if self._interrupted:  # Ctrl-C came before there was a process to stop
+                    raise KeyboardInterrupt
+                process.stdin.write(json.dumps(request).encode() + b"\n")
+                process.stdin.write(data)
+                process.stdin.flush()
+                for line in process.stdout:
+                    reply = json.loads(line)
+                    if "started" in reply:
+                        started = reply["started"]
+                    elif "text" in reply:
+                        pieces.append(reply["text"])
+                    elif self._interrupted:
+                        raise KeyboardInterrupt
+                    else:
+                        return "".join(pieces), reply["reason"], reply["seconds"]
+            except (OSError, ValueError):  # The worker died before the request or within a line
+                pass
+            reason, seconds = self._stop()
+            if self._interrupted:
                 raise KeyboardInterrupt
-            process.stdin.write(json.dumps(request).encode() + b"\n")
-            process.stdin.write(data)
-            process.stdin.flush()
-            for line in process.stdout:
-                reply = json.loads(line)
-                if "text" not in reply:
-                    return "".join(pieces), reply["reason"], reply["seconds"]
-                pieces.append(reply["text"])
-        except (OSError, ValueError):  # The worker died before the request or within a line
-            pass
-        reason = self._stop()
-        if self._interrupted:
-            raise KeyboardInterrupt
-        # Another worker for this message could die in the same way
-        return "".join(pieces), reason, MAX_MESSAGE_SECONDS
+            if started is not None:
+                used = MAX_MESSAGE_SECONDS if reason == TOO_SLOW else max(seconds - started, NEW_WORKER_SECONDS)
+                return "".join(pieces), reason, used
+        return "", NOT_READ, 0
 
     def _worker(self) -> subprocess.Popen:
-        if self._reads == MAX_WORKER_READS:
+        if self._reads == MAX_WORKER_READS or (self._process and self._process.poll() is not None):
             self._stop()
         self._reads += 1
         if self._process is None:
@@ -201,11 +217,12 @@ class AttachmentReader:
             )
         return self._process
 
-    def _stop(self) -> str:
-        """End the worker and return what its death says about the attachment it was reading."""
+    def _stop(self) -> tuple[str, float]:
+        """End the worker. Return what its death says about the attachment it was reading, and its processor time."""
         process, self._process, self._reads = self._process, None, 0
         if process is None:
-            return NOT_READ
+            return NOT_READ, 0
+        before = os.times()
         try:
             process.stdin.close()  # An idle worker ends here
         except OSError:
@@ -216,11 +233,13 @@ class AttachmentReader:
             process.kill()
             status = process.wait()
         process.stdout.close()
+        after = os.times()  # The time of a process joins that of its parent's children when it is waited for
+        seconds = after.children_user + after.children_system - before.children_user - before.children_system
         if status in (-signal.SIGPROF, -signal.SIGALRM):
-            return TOO_SLOW
+            return TOO_SLOW, seconds
         if status in (MEMORY_EXIT, -signal.SIGKILL):  # Linux kills a process when memory runs out
-            return TOO_LARGE
-        return DAMAGED if status < 0 else NOT_READ
+            return TOO_LARGE, seconds
+        return DAMAGED, seconds
 
     def finish(self) -> None:
         """Stop the worker and print which attachments search does not fully cover."""

@@ -1,7 +1,9 @@
 """Words inside attachments are searchable, and a bad attachment costs only its own text."""
 
+import base64
 import importlib.util
 import io
+import json
 import os
 import signal
 import sqlite3
@@ -23,6 +25,7 @@ from ownmail.attachment_text import (
     HTML,
     NOT_READ,
     OFFICE,
+    PACKAGE,
     PDF,
     TEXT,
     TOO_LARGE,
@@ -30,7 +33,7 @@ from ownmail.attachment_text import (
     AttachmentReader,
     kind_of,
 )
-from ownmail.parser import EmailParser
+from ownmail.parser import EmailParser, _decode_body
 
 needs_pypdf = pytest.mark.skipif(importlib.util.find_spec("pypdf") is None, reason="needs ownmail[pdf-search]")
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -97,6 +100,8 @@ def message(*attachments, body="See the attached file.", subject="Report"):
 
 
 BINARY = "application/octet-stream"
+# A worker that has told the reader that it is reading
+STARTED = """import os, signal, time; print('{"started": 0}', flush=True); """
 
 
 @pytest.fixture
@@ -166,11 +171,28 @@ def test_a_message_that_is_only_a_file_is_searchable(archive, add):
     assert found(archive, "quokka")
 
 
-def test_a_file_declared_as_text_is_indexed_by_its_contents(archive, add):
-    data = docx("<w:p><w:t>quokka</w:t></w:p>")
-    add(message((data, "a.docx", "text/plain")))
-    assert found(archive, "quokka")
-    assert not found(archive, "document.xml")
+@pytest.mark.parametrize("content_type", ["text/plain", "text/html"])
+@pytest.mark.parametrize("alone", [True, False], ids=["alone", "beside a part"])
+@pytest.mark.parametrize("words", ["quokka", ""], ids=["text", "no text"])
+def test_a_file_declared_as_text_is_indexed_by_its_contents(content_type, alone, words):
+    data = base64.b64encode(docx(f"<w:p><w:t>{words}</w:t></w:p>")).decode()
+    raw = (
+        f"Content-Type: {content_type}\nContent-Transfer-Encoding: base64\n"
+        f"Content-Disposition: attachment; filename=a.docx\n\n{data}\n"
+    )
+    if not alone:
+        raw = f"Content-Type: multipart/mixed; boundary=b\n\n--b\n{raw}--b--\n"
+    with AttachmentReader() as reader:
+        parsed = EmailParser.parse_file(content=raw.encode(), read_attachment=reader.for_message("mail"))
+    assert (parsed["body"].strip(), parsed["snippet"]) == (words, "")
+
+
+def test_a_message_that_is_only_a_text_file_is_read_as_message_text():
+    raw = b"Content-Type: text/csv\nContent-Disposition: attachment; filename=a.csv\n\nname,quokka"
+    read_attachment = MagicMock()
+    parsed = EmailParser.parse_file(content=raw, read_attachment=read_attachment)
+    assert parsed["body"] == parsed["snippet"] == "name,quokka"
+    read_attachment.assert_not_called()
 
 
 def test_an_attached_text_file_is_read_once_as_message_text():
@@ -179,6 +201,12 @@ def test_an_attached_text_file_is_read_once_as_message_text():
     raw = message((b"quokka", "a.txt", "text/plain"))
     assert EmailParser.parse_file(content=raw, read_attachment=read_attachment)["body"].count("quokka") == 1
     read_attachment.assert_not_called()
+
+
+@pytest.mark.parametrize("raw_text", [b"%PDF-1.7 is a header. quokka", b"PK\x03\x04 [Content_Types].xml quokka"])
+def test_a_text_attachment_that_looks_like_another_format_keeps_its_text(archive, add, raw_text):
+    add(message((raw_text, "a.txt", "text/plain")))
+    assert found(archive, "quokka")
 
 
 def test_reading_a_message_leaves_attachment_contents_out():
@@ -222,9 +250,9 @@ def _rebuild(archive, *messages):
     commands.cmd_rebuild(archive)
 
 
-def _rebuild_file(archive, *messages):
+def _rebuild_file(archive, *messages, debug=False):
     _not_indexed(archive, messages)
-    commands.cmd_rebuild(archive, file_path=archive.archive_dir / "0.eml")
+    commands.cmd_rebuild(archive, file_path=archive.archive_dir / "0.eml", debug=debug)
 
 
 @pytest.mark.parametrize("index", [_download, _import, _scan, _rebuild, _rebuild_file])
@@ -232,6 +260,11 @@ def test_every_way_of_indexing_reads_attachments_and_reports_a_bad_one(archive, 
     index(archive, message((b"quokka", "a.csv", "text/csv"), (b"PK\x03\x04", "bad.docx", BINARY)))
     assert found(archive, "quokka")
     assert "bad.docx (damaged)" in capsys.readouterr().out
+
+
+def test_debug_lists_every_unreadable_attachment_of_one_file(archive, capsys):
+    _rebuild_file(archive, message(*[(b"PK\x03\x04", "bad.docx", BINARY)] * 12), debug=True)
+    assert capsys.readouterr().out.count("bad.docx (damaged)") == 12
 
 
 @pytest.mark.parametrize("index", [_download, _import, _scan, _rebuild])
@@ -292,6 +325,21 @@ def test_ctrl_c_gives_up_the_message_whose_attachment_is_read(archive, monkeypat
 def test_ctrl_c_before_the_worker_starts_is_not_lost():
     with AttachmentReader() as reader:
         reader.interrupt()
+        with pytest.raises(KeyboardInterrupt):
+            reader.for_message("mail")(TEXT, b"abc", "a.txt")
+
+
+def test_ctrl_c_during_the_last_reply_is_not_lost(monkeypatch):
+    with AttachmentReader() as reader:
+        loads = json.loads
+
+        def interrupted(line):
+            reply = loads(line)
+            if "reason" in reply:
+                reader.interrupt()
+            return reply
+
+        monkeypatch.setattr(attachment_text.json, "loads", interrupted)
         with pytest.raises(KeyboardInterrupt):
             reader.for_message("mail")(TEXT, b"abc", "a.txt")
 
@@ -368,9 +416,42 @@ def test_a_declared_wide_charset_needs_no_byte_order_mark(charset):
         assert reader.for_message("mail")(TEXT, "quokka".encode(charset), "a.csv", charset) == "quokka"
 
 
+@pytest.mark.parametrize("words", ["مرحبا بالعالم", "สวัสดี ชาวโลก", "שלום עולם", "नमस्ते दुनिया"])
+@pytest.mark.parametrize("charset", ["utf-16", "utf-16le", "utf-32", "utf-32be"])
+@pytest.mark.parametrize("content_type", ["text/plain", "text/csv"])
+def test_unicode_text_is_read_in_every_script(charset, words, content_type):
+    """The codecs without a byte order in their name write a mark, and need no declaration."""
+    declared = f"; charset={charset}" if charset[-2:] in ("le", "be") else ""
+    raw = (
+        f"Content-Type: multipart/mixed; boundary=b\n\n--b\nContent-Type: {content_type}{declared}\n"
+        "Content-Disposition: attachment; filename=a.txt\nContent-Transfer-Encoding: base64\n\n"
+        f"{base64.b64encode(words.encode(charset)).decode()}\n--b--\n"
+    )
+    with AttachmentReader() as reader:
+        body = EmailParser.parse_file(content=raw.encode(), read_attachment=reader.for_message("mail"))["body"]
+    assert body == words
+
+
+def test_ascii_text_with_a_wrong_wide_charset_is_not_read_as_that_charset():
+    words = "The UTF-16 label IS WRONG. 1"
+    raw = f"Content-Type: text/plain; charset=utf-16le\n\n{words}"
+    assert EmailParser.parse_file(content=raw.encode())["body"] == words
+
+
+def test_an_empty_text_with_an_unknown_charset_is_not_an_error():
+    assert _decode_body(b"", "bogus") == ""
+
+
 def test_text_after_the_character_limit_is_left_out():
     assert read(TEXT, b"abcdef", characters=6) == ("abcdef", None)
     assert read(TEXT, b"abcdefg", characters=6) == ("abcdef", TOO_LARGE)
+    assert read(OFFICE, docx("<w:p><w:t>abcdefg</w:t></w:p>"), characters=6) == ("\nabcde", TOO_LARGE)
+
+
+def test_numbers_left_out_do_not_use_up_the_character_limit():
+    sheet = f"<row>{'<c><v>7</v></c>' * 1000}<c t='str'><v>quokka</v></c></row>"
+    text, reason = read(OFFICE, office(xl__worksheets__sheet1=sheet), characters=10)
+    assert (text.split(), reason) == (["quokka"], None)
 
 
 def test_a_file_that_unpacks_to_too_much_stops_early(monkeypatch):
@@ -457,7 +538,7 @@ def test_attachments_of_one_message_share_a_text_limit(monkeypatch):
         pytest.param(
             office(
                 xl__worksheets__sheet1='<row><c t="s"><v>7</v></c><c><v>8</v></c>'
-                '<c t="str"><f>x</f><v>a</v></c><c t="inlineStr"><is><t>b</t></is></c></row>'
+                '<c t="str"><f>x</f><v>a</v></c><v>9</v><c t="inlineStr"><is><t>b</t></is></c></row>'
             ),
             "a b",
             id="cells",
@@ -469,12 +550,28 @@ def test_office_text(data, words):
     assert (text.split(), reason) == (words.split(), None)
 
 
+def test_other_packages_are_left_out_without_a_report(archive, add, capsys):
+    holds_docx = io.BytesIO()
+    with zipfile.ZipFile(holds_docx, "w") as files:
+        files.writestr("a.docx", SUPPORTED["word"][0])
+    drawing = office(visio__document="<t>x</t>")
+    files = [(drawing, "a.vsdx"), (holds_docx.getvalue(), "a.zip"), (drawing[:-40], "b.vsdx")]
+    assert all(kind_of(data, BINARY, name) == PACKAGE for data, name in files)
+    add(message(*((data, name, BINARY) for data, name in files)))
+    assert found(archive, "subject:report")
+    assert "Attachments" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     ("data", "content_type", "name", "kind"),
     [
         (b"%PDF-1.7", BINARY, "scan", PDF),
         (b"%PDF-1.7", "application/pdf", "a.docx", PDF),
         (b"x", "application/pdf", "", PDF),
+        (b"\n%PDF-1.7", BINARY, "scan", PDF),
+        (b"see %PDF-1.7", BINARY, "a.log", TEXT),
+        (b"see %PDF-1.7", "text/html", "", HTML),
+        (b"%PDF-1.7", "text/plain", "a.txt", PDF),
         (b"x", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "", OFFICE),
         (b"PK\x03\x04", BINARY, "photos.zip", None),
         (OLE, BINARY, "old.doc", None),
@@ -523,10 +620,76 @@ def test_one_worker_serves_many_attachments_and_ends_with_its_reader(monkeypatch
         for _ in range(3):
             assert reader.for_message("mail")(TEXT, b"abc", "a.txt") == "abc"
             workers.append(reader._process)
-        # Ctrl-C reaches every process of the terminal's session, and the current message must finish
+        # Ctrl-C reaches every process of the terminal's session, and only the command may act on it
         assert os.getsid(workers[0].pid if workers[0].poll() is None else workers[2].pid) != os.getsid(0)
     assert workers[0] is workers[1] is not workers[2]
     assert all(worker.poll() is not None for worker in workers)
+
+
+def worker_that(monkeypatch, change):
+    """Start workers whose code is changed first. In it, worker is the module and answer its original function."""
+    start = attachment_text._START.replace("main()\n", "")
+    prepare = "import os, signal, time\nimport ownmail.attachment_worker as worker\nanswer = worker.answer\n"
+    monkeypatch.setattr(attachment_text, "_START", f"{start}{prepare}{change}\nmain()\n")
+
+
+CRASHES = """
+def crash_on_x(request, data, send):
+    if data == b"x":
+        send({"text": "found before"})
+        os.kill(os.getpid(), signal.SIGSEGV)
+    answer(request, data, send)
+worker.answer = crash_on_x
+"""
+
+
+def test_a_crash_costs_only_the_attachment_that_caused_it(monkeypatch, capsys):
+    worker_that(monkeypatch, CRASHES)
+    with AttachmentReader() as reader:
+        read_attachment = reader.for_message("mail")
+        assert [read_attachment(TEXT, data, f"{data}.txt") for data in (b"a", b"x", b"b")] == ["a", "found before", "b"]
+    out = capsys.readouterr().out
+    assert "not at all: 1 damaged\n" in out and "b'x'.txt (damaged)" in out
+
+
+def test_a_message_can_end_only_so_many_workers(monkeypatch, capsys):
+    monkeypatch.setattr(attachment_text, "MAX_MESSAGE_SECONDS", 1)
+    worker_that(monkeypatch, CRASHES)
+    with AttachmentReader() as reader:
+        read_attachment = reader.for_message("mail")
+        for _ in range(9):
+            read_attachment(TEXT, b"x", "a.txt")
+    counts = capsys.readouterr().out.split("not at all: ")[1].split("\n")[0]
+    assert counts in ("7 too slow, 2 damaged", "8 too slow, 1 damaged")
+
+
+@pytest.mark.parametrize("wait", [True, False], ids=["dead", "dying"])
+def test_a_worker_that_dies_after_its_answer_does_not_cost_the_next_attachment(monkeypatch, capsys, wait):
+    worker_that(monkeypatch, "worker.answer = lambda *request: (answer(*request), os._exit(3))")
+    if not wait:  # The reader then sees it only when it sends the request
+        monkeypatch.setattr(subprocess.Popen, "poll", lambda self: None)
+    with AttachmentReader() as reader:
+        for data in (b"a", b"b"):
+            assert reader.for_message("mail")(TEXT, data, "a.txt") == data.decode()
+            os.waitid(os.P_PID, reader._process.pid, os.WEXITED | os.WNOWAIT)
+    assert capsys.readouterr().out == ""
+
+
+def test_a_worker_that_does_not_start_is_not_tried_for_the_whole_message(monkeypatch, capsys):
+    start = MagicMock(side_effect=OSError("no processes"))
+    monkeypatch.setattr(attachment_text.subprocess, "Popen", start)
+    with AttachmentReader() as reader:
+        for name in ("first", "second"):
+            read_attachment = reader.for_message(name)
+            assert [read_attachment(TEXT, b"abc", "a.txt") for _ in range(3)] == [""] * 3
+    assert start.call_count == 4
+    assert f"not at all: 6 {NOT_READ}\n" in capsys.readouterr().out
+
+
+def test_a_commit_that_fails_does_not_cost_the_attachment():
+    with AttachmentReader() as reader:
+        commit = MagicMock(side_effect=sqlite3.OperationalError("database is locked"))
+        assert reader.for_message("mail", commit)(TEXT, b"abc", "a.txt") == "abc"
 
 
 def test_the_worker_ends_when_the_command_is_killed():
@@ -556,8 +719,8 @@ time.sleep(60)
     ("start", "reason"),
     [
         ("raise SystemExit(1)", NOT_READ),
-        ("import os, signal; os.kill(os.getpid(), signal.SIGSEGV)", DAMAGED),
-        ("import os, time; os.close(1); time.sleep(60)", TOO_LARGE),
+        (STARTED + "os.kill(os.getpid(), signal.SIGSEGV)", DAMAGED),
+        (STARTED + "os.close(1); time.sleep(60)", TOO_LARGE),
     ],
     ids=["import error", "crash", "killed"],
 )
@@ -566,13 +729,6 @@ def test_a_worker_that_dies_is_reported(archive, add, monkeypatch, capsys, start
     add(message((b"quokka", "a.csv", "text/csv")))
     assert found(archive, "subject:report")
     assert f"a.csv ({reason})" in capsys.readouterr().out
-
-
-def test_a_worker_that_the_system_refuses_is_reported(monkeypatch, capsys):
-    monkeypatch.setattr(attachment_text.subprocess, "Popen", MagicMock(side_effect=OSError("no processes")))
-    with AttachmentReader() as reader:
-        assert reader.for_message("mail")(TEXT, b"abc", "a.txt") == ""
-    assert NOT_READ in capsys.readouterr().out
 
 
 def test_a_worker_that_takes_too_much_memory_is_stopped(monkeypatch, capsys):

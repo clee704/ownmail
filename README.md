@@ -224,8 +224,9 @@ pip install 'ownmail[pdf-search]'
 
 With pipx, run `pipx inject ownmail 'pypdf[crypto]>=7.4.2,<8'` instead. Older
 Office formats, HWP files, text in images and scanned pages, and numbers in
-spreadsheet cells are not searched. `attachment:` matches names and types only, and
-snippets and `ownmail read` leave attachment contents out.
+spreadsheet cells are not searched. `attachment:` matches file names only. `ownmail
+read` leaves attachment contents out. So do snippets, unless the message consists only
+of a text file, or an attached HTML page stands in for a missing body.
 
 `ownmail download`, `import`, `scan` and `rebuild` read attachments as they index
 a message. Mail that was indexed before, or before the extra was installed, needs

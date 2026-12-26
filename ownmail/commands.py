@@ -120,7 +120,7 @@ def _rebuild_index(
             return
 
         print(f"Indexing: {printable(file_path.name)}")
-        if _index_single_email(archive, result[0], file_path):
+        if _index_single_email(archive, result[0], file_path, debug):
             print("✓ Indexed successfully")
         else:
             print("✗ Failed to index")
@@ -648,12 +648,13 @@ def _index_single_email(
     archive: EmailArchive,
     email_id: str,
     filepath: Path,
+    debug: bool = False,
 ) -> bool:
     """Index a single email file."""
     try:
         content = filepath.read_bytes()
         content_hash = hashlib.sha256(content).hexdigest()
-        with AttachmentReader() as reader:
+        with AttachmentReader(list_all=debug) as reader:
             parsed = EmailParser.parse_file(content=content, read_attachment=reader.for_message(filepath.name))
 
         # Compute email_date from parsed date_str
