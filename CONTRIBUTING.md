@@ -30,6 +30,23 @@ ownmail setup --web
 pre-commit install
 ```
 
+## Fast feedback and shared test runners
+
+During edits, run the affected files. For a quick check of parsing and
+configuration use `pytest -q tests/test_parser.py tests/test_config.py`.
+Keep the full coverage gate before delivery.
+
+By default pytest uses this checkout. To delegate full runs to a trusted
+executable, set `git config --local ownmail.testRunner /absolute/path/to/runner`.
+This setting applies across Git worktrees. The runner receives the original
+arguments for bare `pytest`, `pytest -q`, `pytest --cov=ownmail` and the push
+hook's pytest command. It must run the entire suite, preserve the configured
+coverage gate when requested and return a failing status on any failure.
+It inherits `OWNMAIL_TEST_PYTHON` and `OWNMAIL_TEST_RUNNER_ACTIVE=1` so it can
+call pytest without recursion. Use only synthetic inputs on remote workers.
+Other invocations, including focused tests, stay local. Disable delegation
+with `git config --local --unset ownmail.testRunner`.
+
 ## Running Locally
 
 ```bash

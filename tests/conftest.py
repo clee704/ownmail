@@ -5,6 +5,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -15,6 +16,24 @@ from flask import Flask
 from flask.testing import FlaskClient
 from lxml import html
 from werkzeug.datastructures import Headers
+
+
+@pytest.hookimpl(tryfirst=True)
+def pytest_cmdline_main(config):
+    """Let an explicitly configured runner split full runs across hosts."""
+    args = config.invocation_params.args
+    if args not in ((), ("-q",), ("--cov=ownmail",), ("--cov=ownmail", "-q", "-n", "auto", "--dist", "loadfile")):
+        return None
+    if os.environ.get("OWNMAIL_TEST_RUNNER_ACTIVE") or not Path(".git").exists() or not shutil.which("git"):
+        return None
+    runner = subprocess.run(
+        ["git", "config", "--local", "--get", "ownmail.testRunner"], capture_output=True, text=True, check=False
+    )
+    if runner.returncode == 1:
+        return None
+    runner.check_returncode()
+    env = dict(os.environ, OWNMAIL_TEST_RUNNER_ACTIVE="1", OWNMAIL_TEST_PYTHON=sys.executable)
+    return subprocess.call([runner.stdout.strip(), *args], env=env)
 
 
 class CsrfTestClient(FlaskClient):
