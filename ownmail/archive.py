@@ -7,6 +7,7 @@ to backup, index, and search emails.
 import ctypes
 import errno
 import hashlib
+import json
 import os
 import signal
 import sqlite3
@@ -24,7 +25,7 @@ from email.utils import parsedate_to_datetime as _parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
-from ownmail import roles, same_message, sidecar
+from ownmail import capture, roles, same_message, sidecar
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
 from ownmail.database import ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
@@ -433,6 +434,19 @@ class EmailArchive:
         excluded = frozenset(source.get("exclude_labels", ()))
         return [label for label in labels if label not in excluded]
 
+    def uid_validity(self, account: str) -> dict[str, str]:
+        """The UIDVALIDITY that the short "folder:uid" IDs of each IMAP folder belong to."""
+        stored = self.db.get_sync_state(account, "uid_validity")
+        if stored:
+            return json.loads(stored)
+        # Earlier versions kept it only with the position of the last download
+        cursor = capture.load(self.db.get_sync_state(account, "sync_state")).cursor
+        try:
+            folders = json.loads(cursor or "{}")
+            return {name: state["uidvalidity"] for name, state in folders.items() if state.get("uidvalidity")}
+        except (json.JSONDecodeError, AttributeError):
+            return {}
+
     def backup(
         self,
         provider: EmailProvider,
@@ -472,6 +486,9 @@ class EmailArchive:
         # Also load content hashes for content-based dedup
         # (handles provider_id format changes, e.g. INBOX:uid → [Gmail]/All Mail:uid)
         downloaded_hashes = self.db.get_downloaded_content_hashes(account)
+        # A copy counts only as long as the archive has its message
+        copies = self.db.get_archived_copies(account)
+        downloaded_ids.update(mid for mid, content_hash in copies.items() if content_hash in downloaded_hashes)
         if verbose:
             print(f"[verbose] Found {len(downloaded_ids)} previously downloaded IDs", flush=True)
 
@@ -482,6 +499,9 @@ class EmailArchive:
         sync_state = self.db.get_sync_state(account, sync_key)
         if verbose:
             print(f"[verbose] Sync state: {sync_state}", flush=True)
+
+        uid_validity = self.uid_validity(account) if provider.name == "imap" else {}
+        provider.uid_validity = dict(uid_validity)
 
         # Get new message IDs (with optional date filter)
         print("Checking for new emails...", flush=True)
@@ -496,6 +516,10 @@ class EmailArchive:
             return {"success_count": 0, "error_count": 0, "interrupted": True, "failed_ids": []}
         if verbose:
             print(f"[verbose] Provider returned {len(new_ids)} message IDs", flush=True)
+
+        # Before the first download, because a run that stops early stores no sync state
+        if provider.uid_validity != uid_validity:
+            self.db.set_sync_state(account, "uid_validity", json.dumps(provider.uid_validity))
 
         # Filter out already downloaded
         new_ids = [mid for mid in new_ids if mid not in downloaded_ids]
@@ -643,6 +667,9 @@ class EmailArchive:
                     # (handles provider_id format changes across scan methods)
                     content_hash = hashlib.sha256(raw_data).hexdigest()
                     if content_hash in downloaded_hashes:
+                        # Until the whole run succeeds, each run lists this ID again
+                        self.db.add_archived_copy(account, msg_id, content_hash, self._batch_conn)
+                        self._batch_conn.commit()
                         success_count += 1
                         if progress:
                             progress.advance(skipped=1)

@@ -231,6 +231,8 @@ class ImapProvider(EmailProvider):
         self._conn: Connection | None = None
         self._folder_roles: dict[str, str] = {}
         self._watermarks: dict[str, dict] = {}
+        self.uid_validity: dict[str, str] = {}  # What EmailArchive.uid_validity returns; scans add folders
+        self._current_validity: dict[str, str | None] = {}
         self._label_folders: list[str] = []
         self._scan_used_all_mail = False
         self._excluded_ids: frozenset[str] = frozenset()
@@ -394,7 +396,7 @@ class ImapProvider(EmailProvider):
         status, select_data = self._conn.select(f'"{folder}"', readonly=True)
         if status != "OK":
             return []
-        uidvalidity = self._get_uidvalidity(select_data)
+        uidvalidity = self._read_uidvalidity(folder, select_data)
 
         status, data = self._conn.uid("search", None, "ALL")
         if status != "OK":
@@ -421,15 +423,16 @@ class ImapProvider(EmailProvider):
             all_mail: The All Mail folder's name on this server
 
         Returns:
-            "folder:uid" ids currently in a transient excluded role
+            Composite ids currently in a transient excluded role
         """
         wanted = self._excluded_roles() & roles.TRANSIENT_EXCLUDE_ROLES & _ALL_MAIL_ROLE_SEARCH.keys()
         if not wanted:
             return frozenset()
 
-        status, _ = self._conn.select(f'"{all_mail}"', readonly=True)
+        status, select_data = self._conn.select(f'"{all_mail}"', readonly=True)
         if status != "OK":
             raise RuntimeError(f"Cannot select folder: {all_mail}")
+        self._read_uidvalidity(all_mail, select_data)
 
         ids: set[str] = set()
         for role in sorted(wanted):
@@ -438,7 +441,7 @@ class ImapProvider(EmailProvider):
             if status != "OK":
                 raise RuntimeError(f"Cannot determine which messages are in {role}: SEARCH {criterion} failed")
             if data and data[0]:
-                ids.update(f"{all_mail}:{int(uid)}" for uid in data[0].split())
+                ids.update(self._composite_id(all_mail, int(uid)) for uid in data[0].split())
 
         return frozenset(ids)
 
@@ -452,13 +455,14 @@ class ImapProvider(EmailProvider):
         A failed SEARCH raises: reading it as "all deleted" would drop
         messages that were only filed, and nothing would list them again.
         """
-        status, _ = self._conn.select(f'"{all_mail}"', readonly=True)
+        status, select_data = self._conn.select(f'"{all_mail}"', readonly=True)
         if status != "OK":
             raise RuntimeError(f"Cannot select folder: {all_mail}")
+        self._read_uidvalidity(all_mail, select_data)
         status, data = self._conn.uid("search", None, "ALL")
         if status != "OK" or not data or data[0] is None:
             raise RuntimeError(f"Cannot determine which messages are still in {all_mail}")
-        return ids & {f"{all_mail}:{int(uid)}" for uid in data[0].split()}
+        return ids & {self._composite_id(all_mail, int(uid)) for uid in data[0].split()}
 
     def _get_copies(self, folder: str, uids: list[int]) -> dict[int, _ServerCopy]:
         """Fetch what identifies each message of a batch of UIDs.
@@ -547,7 +551,7 @@ class ImapProvider(EmailProvider):
         nothing else. A message without a Message-ID has nothing to dedup on,
         so it stands alone. This can select another folder.
         """
-        composite_id = f"{folder}:{uid}"
+        composite_id = self._composite_id(folder, uid)
         entry = None
         if copy:
             entries = seen.setdefault((copy.message_id, copy.headers), [])
@@ -610,7 +614,7 @@ class ImapProvider(EmailProvider):
         For other IMAP servers: scans all folders with Message-ID deduplication.
 
         Returns:
-            List of "folder:uid" strings (one per unique message)
+            List of composite ids (one per unique message)
         """
         folders = self._list_folders()
         print(f"  Found {len(folders)} folders to scan", flush=True)
@@ -632,7 +636,7 @@ class ImapProvider(EmailProvider):
         bodies are fetched.
 
         Returns:
-            "folder:uid" -> every folder name holding that message. None for
+            Composite id -> every folder name holding that message. None for
             the Gmail All-Mail path, which keys membership by Message-ID rather
             than by the composite id archived rows carry.
         """
@@ -668,7 +672,8 @@ class ImapProvider(EmailProvider):
         if since or until:
             all_mail_uids = self._filter_uids_by_date(all_mail, all_mail_uids, since, until)
 
-        all_ids = [f"{all_mail}:{uid}" for uid in all_mail_uids if f"{all_mail}:{uid}" not in self._excluded_ids]
+        all_ids = [self._composite_id(all_mail, uid) for uid in all_mail_uids]
+        all_ids = [composite_id for composite_id in all_ids if composite_id not in self._excluded_ids]
 
         # Phase 2: Scan other folders for label mapping
         # Build message_id -> [folders] from smaller folders. Drawn from the
@@ -882,7 +887,7 @@ class ImapProvider(EmailProvider):
                 continue
 
             # Check UIDVALIDITY
-            uidvalidity = self._get_uidvalidity(select_data)
+            uidvalidity = self._read_uidvalidity(folder, select_data)
             folder_state = state.get(folder, {})
             old_validity = folder_state.get("uidvalidity")
             old_max_uid = folder_state.get("max_uid", 0)
@@ -910,7 +915,7 @@ class ImapProvider(EmailProvider):
                 if all_mail and folder == all_mail:
                     # Gmail: All Mail UIDs are download candidates, no header fetch needed
                     for uid in all_uids:
-                        composite_id = f"{all_mail}:{uid}"
+                        composite_id = self._composite_id(all_mail, uid)
                         if composite_id not in self._excluded_ids:
                             new_ids.append(composite_id)
                 elif all_mail:
@@ -989,6 +994,30 @@ class ImapProvider(EmailProvider):
             pass
         return None
 
+    def _read_uidvalidity(self, folder: str, select_data) -> str | None:
+        """Note the UIDVALIDITY of the selected folder, for its composite ids."""
+        current = self._current_validity[folder] = self._get_uidvalidity(select_data)
+        if current:
+            self.uid_validity.setdefault(folder, current)
+        return current
+
+    def _composite_id(self, folder: str, uid: int) -> str:
+        """The id of a message: "folder:uid", or "folder:uid@uidvalidity" in a rebuilt folder.
+
+        A rebuilt folder reuses UIDs, so there the short form can belong to
+        another message that is already archived.
+        """
+        current = self._current_validity.get(folder)
+        if not current or current == self.uid_validity[folder]:
+            return f"{folder}:{uid}"
+        return f"{folder}:{uid}@{current}"
+
+    @staticmethod
+    def _parse_composite_id(composite_id: str) -> tuple[str, int]:
+        """The folder and UID that a composite id names."""
+        folder, uid = composite_id.rsplit(":", 1)
+        return folder, int(uid.partition("@")[0])
+
     def _archive_labels(self, labels):
         """Omit server status views while preserving ordinary folder names."""
         ignored = set(getattr(self, "_status_folders", ()))
@@ -1022,14 +1051,13 @@ class ImapProvider(EmailProvider):
         return self._archive_labels([folder])
 
     def download_message(self, msg_id: str) -> tuple[bytes, list[str]]:
-        """Download a message by its composite ID (folder:uid).
+        """Download a message by its composite ID.
 
         Returns:
             Tuple of (raw_email_bytes, labels)
             Labels are the IMAP folder names where this message appears.
         """
-        folder, uid_str = msg_id.rsplit(":", 1)
-        uid = int(uid_str)
+        folder, uid = self._parse_composite_id(msg_id)
 
         # readonly=True and BODY.PEEK[] both keep \Seen off: RFC 3501 says a
         # plain RFC822/BODY[] fetch sets \Seen as a side effect, which would
@@ -1068,7 +1096,7 @@ class ImapProvider(EmailProvider):
         batched FETCH commands to download multiple messages at once.
 
         Args:
-            msg_ids: List of composite IDs ("folder:uid")
+            msg_ids: List of composite IDs
 
         Returns:
             Dict mapping msg_id -> (raw_data, labels, error_msg)
@@ -1081,8 +1109,7 @@ class ImapProvider(EmailProvider):
         # Group by folder to minimize SELECT calls
         folder_groups: dict[str, list[tuple[str, int]]] = {}
         for msg_id in msg_ids:
-            folder, uid_str = msg_id.rsplit(":", 1)
-            uid = int(uid_str)
+            folder, uid = self._parse_composite_id(msg_id)
             folder_groups.setdefault(folder, []).append((msg_id, uid))
 
         try:
@@ -1094,7 +1121,7 @@ class ImapProvider(EmailProvider):
             # Resolve labels for successfully downloaded messages
             for mid, (raw_data, labels, _error) in list(results.items()):
                 if raw_data is not None and labels is None:
-                    folder = mid.rsplit(":", 1)[0]
+                    folder, _ = self._parse_composite_id(mid)
                     results[mid] = (raw_data, self._get_labels_for_downloaded(mid, raw_data, folder), None)
 
         return results

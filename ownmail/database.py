@@ -616,6 +616,27 @@ class ArchiveDatabase:
             ).fetchall()
             return {row[0] for row in results}
 
+    def get_archived_copies(self, account: str) -> dict[str, str]:
+        """Get the server copies that were downloaded and found archived under another ID.
+
+        Returns:
+            Dict mapping provider_id -> content_hash
+        """
+        prefix = f"{account}/copy/"
+        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            results = conn.execute(
+                "SELECT substr(key, length(?1) + 1), value FROM sync_state WHERE substr(key, 1, length(?1)) = ?1",
+                (prefix,),
+            ).fetchall()
+            return dict(results)
+
+    def add_archived_copy(self, account: str, provider_id: str, content_hash: str, conn: sqlite3.Connection) -> None:
+        """Record that a server copy is archived under another ID."""
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)",
+            (f"{account}/copy/{provider_id}", content_hash),
+        )
+
     def get_email_by_id(self, email_id: str) -> tuple | None:
         """Get email info by email_id.
 

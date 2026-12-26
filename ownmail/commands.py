@@ -1188,10 +1188,11 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
                         removed += 1
                         if account:
                             affected_accounts.add(account)
-                # Also reset sync state in the same transaction
+                # Also reset sync state in the same transaction. uid_validity
+                # stays: it tells what the remaining IMAP IDs refer to.
                 for account in affected_accounts:
                     conn.execute(
-                        "DELETE FROM sync_state WHERE substr(key, 1, length(?1)) = ?1",
+                        "DELETE FROM sync_state WHERE substr(key, 1, length(?1)) = ?1 AND key <> ?1 || 'uid_validity'",
                         (f"{account}/",),
                     )
             issues_fixed += 1
@@ -1448,6 +1449,7 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
             source_name=source["name"],
             exclude_roles=source.get("exclude_roles"),
         )
+        provider.uid_validity = archive.uid_validity(account)
     else:
         print(f"❌ sync-check is not supported for source type '{source_type}'")
         return
@@ -1848,6 +1850,7 @@ def _relabel_source(
         source_name=source["name"],
         exclude_roles=source.get("exclude_roles"),
     )
+    provider.uid_validity = archive.uid_validity(account)
     provider.authenticate()
 
     try:

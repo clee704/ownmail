@@ -3,11 +3,14 @@
 import imaplib
 import json
 import re
+import sqlite3
+from contextlib import closing
 from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ownmail import capture
+from ownmail import capture, commands
+from ownmail.archive import EmailArchive
 
 
 @pytest.fixture(autouse=True)
@@ -2519,8 +2522,15 @@ class _MailboxServer:
         self.after_search = lambda: None
         self.refused = set()
         self.selected = None
+        self.uidvalidity = {}  # "7" for a folder that is not named here
+        self.all_mail = None
+        self.inbox_uids = []  # Of the messages in All Mail
+        self.failing = set()  # UIDs whose download fails
+        self.downloaded = []
 
     def list(self):
+        if self.all_mail:
+            return "OK", [f'(\\HasNoChildren \\All) "/" "{self.all_mail}"'.encode()]
         return "OK", [f'(\\HasNoChildren) "/" "{name}"'.encode() for name in self.folders]
 
     def select(self, name, readonly):
@@ -2529,16 +2539,24 @@ class _MailboxServer:
         return ("NO", [b""]) if self.selected in self.refused else ("OK", [b"1"])
 
     def response(self, code):
-        return code, [b"7"]
+        return code, [self.uidvalidity.get(self.selected, "7").encode()]
 
     def uid(self, command, *args):
         mail = self.folders[self.selected]
         if command == "search":
-            start = 0 if args[1] == "ALL" else int(re.fullmatch(r"UID (\d+):\*", args[1])[1])
+            if args[1].startswith("X-GM-RAW") or args[1] == "DRAFT":
+                return "OK", [" ".join(map(str, self.inbox_uids if "inbox" in args[1] else [])).encode()]
+            start = (
+                0 if args[1] == "ALL" or args[1].startswith("SINCE") else int(re.fullmatch(r"UID (\d+):\*", args[1])[1])
+            )
             # "N:*" always matches the last message, even below N
             uids = [uid for uid in mail if uid >= start or uid == max(mail)]
             self.after_search()
             return "OK", [" ".join(map(str, uids)).encode()]
+        if args[1] == "(BODY.PEEK[])":
+            uids = [uid for uid in map(int, args[0].split(",")) if uid not in self.failing]
+            self.downloaded += uids
+            return "OK", [(b"1 (UID %d BODY[] {%d}" % (uid, len(mail[uid])), mail[uid]) for uid in uids]
         data = []
         for uid in map(int, args[0].split(",")):
             head = mail[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
@@ -2610,3 +2628,167 @@ class TestImapSkippedMail:
         provider = _imap_provider(_MailboxServer({"Work": {1: _mail(), 2: _mail(subject=b"Other")}}))
 
         assert provider.get_all_message_ids() == ["Work:1", "Work:2"]
+
+
+class TestImapRebuiltFolder:
+    """A rebuilt folder gives new UIDs to old messages and old UIDs to new ones."""
+
+    ACCOUNT = "alice@gmail.com"
+    OLD_1, OLD_2, NEW = _mail(subject=b"Old 1"), _mail(subject=b"Old 2"), _mail(subject=b"New")
+
+    @pytest.fixture
+    def archive(self, tmp_path):
+        return EmailArchive(tmp_path, {})
+
+    @pytest.fixture
+    def server(self):
+        return _MailboxServer({"Work": {1: self.OLD_1, 2: self.OLD_2}})
+
+    def _backup(self, archive, server, host="imap.example.com", **kwargs):
+        """Run one download, returning the UIDs that it fetched."""
+        server.downloaded = []
+        archive.backup(_imap_provider(server, host=host), **kwargs)
+        return server.downloaded
+
+    def _rebuild(self, server, mail, uidvalidity="8", folder="Work"):
+        server.folders[folder] = mail
+        server.uidvalidity[folder] = uidvalidity
+
+    def _archived(self, archive):
+        """Provider ID -> contents of every archived message."""
+        with closing(sqlite3.connect(archive.db.db_path)) as conn:
+            rows = conn.execute("SELECT provider_id, filename FROM emails").fetchall()
+        return {provider_id: (archive.archive_dir / filename).read_bytes() for provider_id, filename in rows}
+
+    def test_only_the_message_with_a_reused_uid_is_added(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.NEW, 2: self.OLD_1, 3: self.OLD_2})
+
+        self._backup(archive, server)
+        assert self._archived(archive) == {"Work:1": self.OLD_1, "Work:2": self.OLD_2, "Work:1@8": self.NEW}
+        assert self._backup(archive, server) == []
+
+    def test_messages_without_a_message_id(self, archive):
+        old, new = b"Subject: Old\r\n\r\nBody", b"Subject: New\r\n\r\nBody"
+        server = _MailboxServer({"Work": {1: old}})
+        self._backup(archive, server)
+        self._rebuild(server, {1: new, 2: old})
+
+        self._backup(archive, server)
+        assert self._archived(archive) == {"Work:1": old, "Work:1@8": new}
+
+    def test_mail_that_arrives_after_the_rescan_can_reuse_a_uid(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.OLD_1})
+        self._backup(archive, server)
+
+        server.folders["Work"][2] = self.NEW
+        assert self._backup(archive, server) == [2]
+        assert self._archived(archive)["Work:2@8"] == self.NEW
+
+    def test_a_second_rebuild(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.NEW})
+        self._backup(archive, server)
+        newest = _mail(subject=b"Newest")
+        self._rebuild(server, {1: newest}, uidvalidity="9")
+
+        self._backup(archive, server)
+        assert self._archived(archive)["Work:1@9"] == newest
+
+    def test_a_rescan_that_fails_does_not_download_the_rest_again(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.OLD_2, 2: self.OLD_1, 3: self.NEW})
+        server.failing = {3}
+
+        assert self._backup(archive, server) == [1, 2]
+        assert self._backup(archive, server) == []
+        server.failing = set()
+        assert self._backup(archive, server) == [3]
+        assert self._archived(archive)["Work:3@8"] == self.NEW
+
+    def test_a_copy_is_downloaded_again_when_its_message_left_the_archive(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {5: self.OLD_1})
+        self._backup(archive, server)
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+            conn.execute("DELETE FROM emails WHERE provider_id = 'Work:1'")
+
+        self._backup(archive, server, since="2024-01-01")
+        assert self._archived(archive)["Work:5@8"] == self.OLD_1
+
+    def test_a_rebuild_before_the_first_download_is_complete(self, archive, server):
+        server.failing = {2}
+        self._backup(archive, server)
+        server.failing = set()
+        self._rebuild(server, {1: self.NEW})
+
+        self._backup(archive, server)
+        assert self._archived(archive) == {"Work:1": self.OLD_1, "Work:1@8": self.NEW}
+
+    def test_full_scans_after_the_sync_state_was_reset(self, archive, server):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.NEW, 2: self.OLD_1})
+        archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+
+        self._backup(archive, server)
+        assert self._archived(archive)["Work:1@8"] == self.NEW
+        archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        assert self._backup(archive, server) == []
+
+    def test_an_archive_from_before_the_uidvalidity_was_kept_separately(self, archive, server):
+        self._backup(archive, server)
+        archive.db.delete_sync_state(self.ACCOUNT, "uid_validity")
+        self._rebuild(server, {1: self.NEW})
+
+        self._backup(archive, server)
+        assert self._archived(archive)["Work:1@8"] == self.NEW
+
+    @pytest.fixture
+    def rebuilt(self, archive, server):
+        """An archive whose first message lost its UID to another one, with its IMAP source."""
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.NEW})
+        archive.config = {"sources": [{"name": "imap", "type": "imap", "account": self.ACCOUNT}]}
+        provider = _imap_provider(server, host="imap.example.com")
+        with (
+            patch("ownmail.providers.imap.ImapProvider", return_value=provider),
+            patch.object(provider, "authenticate"),
+            patch.object(provider, "close"),
+        ):
+            yield archive
+
+    def test_relabel_leaves_the_message_that_lost_its_uid_alone(self, rebuilt, capsys):
+        commands.cmd_relabel(rebuilt, "imap")
+
+        assert "Not found on the server: 2 " in capsys.readouterr().out
+
+    def test_sync_check_reports_a_message_with_a_reused_uid(self, rebuilt, capsys):
+        commands.cmd_sync_check(rebuilt)
+
+        assert "Work:1@8" in capsys.readouterr().out
+
+    def test_verify_keeps_what_the_remaining_ids_refer_to(self, archive, server):
+        self._backup(archive, server)
+        with closing(sqlite3.connect(archive.db.db_path)) as conn:
+            query = "SELECT filename FROM emails WHERE provider_id = 'Work:2'"
+            (archive.archive_dir / conn.execute(query).fetchone()[0]).unlink()
+        commands.cmd_verify(archive, fix=True)
+        self._rebuild(server, {1: self.NEW})
+
+        self._backup(archive, server)
+        assert self._archived(archive) == {"Work:1": self.OLD_1, "Work:1@8": self.NEW}
+
+    def test_rebuilt_all_mail(self, archive):
+        name = "[Gmail]/All Mail"
+        server = _MailboxServer({name: {1: self.OLD_1}})
+        server.all_mail = name
+        self._backup(archive, server, host="imap.gmail.com")
+        self._rebuild(server, {1: self.NEW, 2: self.OLD_1, 3: self.OLD_2}, folder=name)
+        server.inbox_uids = [3]
+
+        assert self._backup(archive, server, host="imap.gmail.com") == [1, 2]
+        assert self._archived(archive) == {f"{name}:1": self.OLD_1, f"{name}:1@8": self.NEW}
+        server.inbox_uids = []  # Filed, which the next run sees only by comparing the two
+        assert self._backup(archive, server, host="imap.gmail.com") == [3]
+        assert self._archived(archive)[f"{name}:3@8"] == self.OLD_2
