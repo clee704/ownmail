@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from enum import Enum, auto
 
 from ownmail import roles
-from ownmail.search_text import exact_prefix, exact_text, has_words, search_text
+from ownmail.search_text import exact_prefix, exact_text, has_words, joined_words, search_text
 
 
 class TokenType(Enum):
@@ -99,6 +99,9 @@ FTS5_OPERATORS = frozenset({"AND", "OR", "NOT"})
 
 # A prefix that the stemmer can change into letters the word does not start with
 RESTEMMED_PREFIX = re.compile(r"[aeiouy][a-z0-9]*(?:y(?:s|ed)?|ings?|iliti(?:es)?)\Z")
+
+# A search for one hyphenated word, with the * of a prefix search
+HYPHENATED_VALUE = re.compile(r"[^\w@]*([^\W_]+[-\u2010][^\W_]+)[^\w@*]*(\*?)")
 
 # A complete address is looked up exactly; anything less goes to full-text search
 FULL_ADDRESS = re.compile(r"[^@\s<>]+@[^@\s<>]+")
@@ -489,6 +492,16 @@ def _escape_fts5_value(value: str, form=search_text) -> str:
     return prefix
 
 
+def _unquoted_value(value: str) -> str:
+    """Return the FTS5 text for a value without quotes, which finds wi-fi as wifi too."""
+    fts = _escape_fts5_value(value)
+    # Only a whole value: my-shop.com is a different address from myshop.com
+    word = HYPHENATED_VALUE.fullmatch(search_text(value))
+    if not word or not (joined := joined_words(word[1])):
+        return fts
+    return f"({fts} OR {_escape_fts5_value(joined[0] + word[2])})"
+
+
 def _quote_fts5(text: str) -> str:
     if FTS5_BAREWORD.fullmatch(text) and text not in FTS5_OPERATORS:
         return text
@@ -608,7 +621,7 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
         query: User's search query string
         tz: Time zone of before:/after: dates (None = the computer's local zone)
         exact_quotes: Match only the words as typed in quoted text. This needs an
-            index in the current format; an older one would find nothing.
+            index in one of EXACT_FORMATS; an older one would find nothing.
 
     Returns:
         ParsedQuery with fts_query, where_clauses, params, and optional error
@@ -640,13 +653,13 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
         current = groups[-1][-1]
 
         if token.type == TokenType.WORD:
-            current.add_term(_escape_fts5_value(token.value), token.value, token.negated)
+            current.add_term(_unquoted_value(token.value), token.value, token.negated)
 
         elif token.type == TokenType.PHRASE:
             current.add_term(_quote_fts5(quoted_text(token.value)), token.value, token.negated)
 
         elif token.type == TokenType.NEGATION:
-            escaped = _quote_fts5(quoted_text(token.value)) if token.quoted else _escape_fts5_value(token.value)
+            escaped = _quote_fts5(quoted_text(token.value)) if token.quoted else _unquoted_value(token.value)
             current.add_term(escaped, token.value, True)
 
         elif token.type == TokenType.OR:
@@ -679,10 +692,10 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
             if field in TEXT_FILTERS:
                 if token.quoted and (field == "from" or not value.endswith("*")):
                     escaped = _quote_fts5(quoted_text(value))
-                elif token.quoted and exact_quotes:
-                    escaped = _escape_fts5_value(value, exact_prefix)
+                elif token.quoted:
+                    escaped = _escape_fts5_value(value, exact_prefix if exact_quotes else search_text)
                 else:
-                    escaped = _escape_fts5_value(value)
+                    escaped = _unquoted_value(value)
 
             if field == "from":
                 if FULL_ADDRESS.fullmatch(value):

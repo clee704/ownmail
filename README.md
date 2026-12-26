@@ -210,6 +210,12 @@ quotes match other forms too until you run `ownmail rebuild`. A `*` at the end
 of a quoted `to:`, `subject:` or `attachment:` value still makes the last word a
 prefix.
 
+A word with one hyphen and the same word without it find each other: `wi-fi`
+finds "wifi", and `wifi` finds "wi-fi". This applies to words made of letters
+only, so dates and numbers match as written. `"wifi"` in quotes finds only
+"wifi", and `"wi-fi"` finds "wi-fi" and "wi fi". With an index from an older
+version, `wifi` does not find "wi-fi" until you run `ownmail rebuild`.
+
 ```bash
 ownmail search '"hotel reservation"'
 ownmail search 'subject:"meeting"'
