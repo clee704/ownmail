@@ -31,14 +31,19 @@ def record_index_format(conn: sqlite3.Connection) -> None:
     conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('search_index', ?)", (INDEX_FORMAT,))
 
 
+def _has_current_index(conn: sqlite3.Connection) -> bool:
+    return bool(
+        conn.execute(
+            "SELECT EXISTS (SELECT 1 FROM sync_state WHERE key = 'search_index' AND value = ?)", (INDEX_FORMAT,)
+        ).fetchone()[0]
+    )
+
+
 def _needs_new_search_index(conn: sqlite3.Connection) -> bool:
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'emails_fts'").fetchone():
         return True
     # An older version can leave text of deleted mail behind, for rows that new mail reuses.
-    return not conn.execute(
-        "SELECT EXISTS (SELECT 1 FROM emails) OR EXISTS (SELECT 1 FROM sync_state WHERE key = 'search_index' AND value = ?)",
-        (INDEX_FORMAT,),
-    ).fetchone()[0]
+    return not (_has_current_index(conn) or conn.execute("SELECT EXISTS (SELECT 1 FROM emails)").fetchone()[0])
 
 
 def _create_search_index(conn: sqlite3.Connection) -> None:
@@ -1203,6 +1208,7 @@ class ArchiveDatabase:
         _raise_fts_errors: bool = False,
         _matches_only: bool = False,
         _only_ids: set[str] | None = None,
+        _exact_quotes: bool = True,
     ) -> list[tuple]:
         """Search emails.
 
@@ -1220,13 +1226,14 @@ class ArchiveDatabase:
             _matches_only: Return (email_id, email_date, rank) for up to limit matches, unordered;
                 rank is None unless sorting a text search by relevance
             _only_ids: Consider only these emails
+            _exact_quotes: Match quoted words only as typed, if the index is new enough to tell
 
         Returns:
             List of (email_id, filename, subject, sender, date_str, snippet, has_attachments)
         """
         with self._connect() as conn:
             # Parse query using the new query parser
-            parsed = parse_query(query, tz=tz)
+            parsed = parse_query(query, tz=tz, exact_quotes=_exact_quotes and _has_current_index(conn))
 
             # If there's a parse error, return empty results
             # The caller (web.py or cli) should display parsed.error to the user
@@ -1536,12 +1543,8 @@ class ArchiveDatabase:
     def has_outdated_index(self) -> bool:
         """Return whether mail was indexed before a change in the form of the index's text."""
         with self._connect() as conn:
-            return bool(
-                conn.execute(
-                    """SELECT EXISTS (SELECT 1 FROM emails)
-                       AND NOT EXISTS (SELECT 1 FROM sync_state WHERE key = 'search_index' AND value = ?)""",
-                    (INDEX_FORMAT,),
-                ).fetchone()[0]
+            return not _has_current_index(conn) and bool(
+                conn.execute("SELECT EXISTS (SELECT 1 FROM emails)").fetchone()[0]
             )
 
     def clear_index(self) -> None:

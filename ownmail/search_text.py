@@ -13,11 +13,13 @@ searches fully, so raise INDEX_FORMAT with every change.
 import re
 import unicodedata
 
-INDEX_FORMAT = "2"
+INDEX_FORMAT = "3"
 
-# Ends a copy of a word that the stemmer must leave alone. FTS5 reads private use
-# characters as letters, so _fold removes them: mail uses them for icons.
+# Ends the copy of a word as typed, which the stemmer then leaves alone. FTS5 reads
+# private use characters as letters, so _fold removes them: mail uses them for icons.
 _MARK = "\ue000"
+# Stands between the text and the copies, so that no phrase runs from one to the other
+_BREAK = "\ue001"
 _PRIVATE = re.compile("[\ue000-\uf8ff\U000f0000-\U0010ffff]")
 
 # Letters that Unicode does not split into a base letter and a mark
@@ -43,15 +45,9 @@ _VOWELS_AND_TONES = {
     if unicodedata.category(chr(code)).startswith("M")
 }
 
-# The stemmer changes only words of 3 to 64 bytes
-_WORD = re.compile(r"(?<![^\W_])[^\W_]{3,64}(?![^\W_])")
-
-# Endings that can leave a stem shorter than a prefix of the word. The stemmer
-# also checks word length, so a few of these words get a copy they do not need.
-_INFLECTED = re.compile(
-    r"(?:ing|(?:([a-z])\1|a[lnt]t?|ent|er|i[cvz]?|ion|[uy])ed|eer|al|ic|izer|ator|[ae]n(?:t|c[ey])|[st]ion|(?<!y)ou|ism"
-    r"|ity|itis|ies|ous|ful|ness(?:es)?|[ai]ble|ate|i[vz]e|(?:al|b|e|ent|ous)ly)s?\Z"
-)
+# A word as FTS5 splits text. FTS5 drops an accent that _fold left on a Cyrillic
+# letter, and the word continues after it.
+_WORD = re.compile("[^\\W_](?:[^\\W_]|[\u0300-\u036f])*")
 
 
 def _fold(text: str) -> str:
@@ -84,15 +80,22 @@ def has_words(value: str) -> bool:
     return any(char.isalnum() or _PRIVATE.match(char) for char in search_text(value))
 
 
-def index_text(text: str | None) -> str:
-    """Return text for one index column, followed by unstemmed copies of its inflected words.
+def exact_text(value: str) -> str:
+    """Return a search value in the form that finds only the words as typed, without other forms of them."""
+    return _mark_words(search_text(value))
 
-    The index holds stems, so 'meetin*' misses 'meeting', stored as 'meet'. It
-    finds the copy. Whole words never match a copy.
+
+def index_text(text: str | None) -> str:
+    """Return text for one index column, followed by a marked copy of all its words in order.
+
+    The index holds stems, so it cannot tell 'meeting' from 'meet'. The copies
+    keep each word as typed: a quoted phrase is a phrase of marked words, and
+    'meetin*' finds the copy of 'meeting'. Other searches never match a copy.
     """
     text = search_text(text or "")
-    copies = [
-        word + _MARK for word in dict.fromkeys(match[0] for match in _WORD.finditer(text)) if _INFLECTED.search(word)
-    ]
-    # A mark of its own keeps the first copy from continuing a phrase of the text.
-    return " ".join([text, _MARK, *copies]) if copies else text
+    copies = _mark_words(text)
+    return f"{text} {_BREAK} {copies}" if copies != text else text
+
+
+def _mark_words(text: str) -> str:
+    return _WORD.sub(rf"\g<0>{_MARK}", text)

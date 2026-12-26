@@ -6,7 +6,7 @@ so users never see raw SQLite FTS5 errors.
 
 Supported syntax:
     invoice                     Full-text search across all fields
-    "exact phrase"              Phrase match
+    "exact phrase"              These words as typed, without other word forms
     from:alice@example.com      Sender filter (email)
     from:alice                  Sender filter (name, uses FTS)
     to:bob@example.com          Recipient filter (email)
@@ -40,7 +40,7 @@ from datetime import datetime, timezone
 from enum import Enum, auto
 
 from ownmail import roles
-from ownmail.search_text import has_words, search_text
+from ownmail.search_text import exact_text, has_words, search_text
 
 
 class TokenType(Enum):
@@ -63,7 +63,7 @@ class Token:
     value: str
     field: str = ""  # For FILTER tokens: from, to, subject, etc.
     negated: bool = False  # For negated filters and groups: -from:alice, -(a OR b)
-    quoted: bool = False  # Read * literally, in quoted from: filters and negated phrases
+    quoted: bool = False  # For text filters and negated phrases typed in quotes
 
 
 @dataclass
@@ -124,6 +124,9 @@ KNOWN_FILTERS = frozenset(
         "filename",
     }
 )
+
+# Filters that search the index, where quotes ask for the words as typed
+TEXT_FILTERS = frozenset({"from", "to", "subject", "attachment"})
 
 # Gmail operators that ownmail lacks, with the ownmail filter that comes closest
 GMAIL_OPERATORS = {
@@ -290,7 +293,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                                 field_value,
                                 field=field_name,
                                 negated=True,
-                                quoted=quoted and field_name == "from",
+                                quoted=quoted and field_name in TEXT_FILTERS,
                             )
                         )
                         i = j
@@ -356,7 +359,7 @@ def _tokenize(query: str) -> tuple[list[Token], str | None]:
                 # Note: has:attachment stays as-is, attachment:pdf stays as-is
 
                 tokens.append(
-                    Token(TokenType.FILTER, field_value, field=field_name, quoted=quoted and field_name == "from")
+                    Token(TokenType.FILTER, field_value, field=field_name, quoted=quoted and field_name in TEXT_FILTERS)
                 )
                 i = j
                 continue
@@ -598,12 +601,14 @@ def _close_group(alternatives: list[_Alternative], parent: _Alternative, negated
         parent.terms.append('""')  # Only punctuation
 
 
-def parse_query(query: str, tz=None) -> ParsedQuery:
+def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
     """Parse a user search query into FTS5 query and SQL WHERE clauses.
 
     Args:
         query: User's search query string
         tz: Time zone of before:/after: dates (None = the computer's local zone)
+        exact_quotes: Match only the words as typed in quoted text. This needs an
+            index in the current format; an older one would find nothing.
 
     Returns:
         ParsedQuery with fts_query, where_clauses, params, and optional error
@@ -629,6 +634,7 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
     group_negated = []
     where_clauses = []
     params = []
+    quoted_text = exact_text if exact_quotes else search_text
 
     for index, token in enumerate(tokens):
         current = groups[-1][-1]
@@ -637,10 +643,10 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
             current.add_term(_escape_fts5_value(token.value), token.value, token.negated)
 
         elif token.type == TokenType.PHRASE:
-            current.add_term(_quote_fts5(search_text(token.value)), token.value, token.negated)
+            current.add_term(_quote_fts5(quoted_text(token.value)), token.value, token.negated)
 
         elif token.type == TokenType.NEGATION:
-            escaped = _quote_fts5(search_text(token.value)) if token.quoted else _escape_fts5_value(token.value)
+            escaped = _quote_fts5(quoted_text(token.value)) if token.quoted else _escape_fts5_value(token.value)
             current.add_term(escaped, token.value, True)
 
         elif token.type == TokenType.OR:
@@ -666,8 +672,14 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                 return ParsedQuery(error=message)
 
             # *@example.com means anyone at that domain
-            if field in ("from", "to") and not token.quoted:
+            if field == "to" or (field == "from" and not token.quoted):
                 value = re.sub(r"^\*(?=@)", "", value)
+
+            # A trailing * makes a prefix search, except in a quoted sender name
+            if token.quoted and (field == "from" or not value.endswith("*")):
+                escaped = _quote_fts5(quoted_text(value))
+            else:
+                escaped = _escape_fts5_value(value)
 
             if field == "from":
                 if FULL_ADDRESS.fullmatch(value):
@@ -678,8 +690,6 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                         where_clauses.append("e.sender_email = ?")
                     params.append(value.lower())
                 else:
-                    # Keep quoted display names literal, including punctuation and *.
-                    escaped = _quote_fts5(search_text(value)) if token.quoted else _escape_fts5_value(value)
                     current.add_term(f"sender:{escaped}", value, negated)
                     is_text = True
 
@@ -694,13 +704,11 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
                     params.append(value.lower())
                 else:
                     # Name or partial address - use FTS on recipients field
-                    escaped = _escape_fts5_value(value)
                     current.add_term(f"recipients:{escaped}", value, negated)
                     is_text = True
 
             elif field == "subject":
                 # Subject search via FTS
-                escaped = _escape_fts5_value(value)
                 current.add_term(f"subject:{escaped}", value, negated)
                 is_text = True
 
@@ -773,7 +781,6 @@ def parse_query(query: str, tz=None) -> ParsedQuery:
             elif field == "attachment":
                 # Filter by attachment filename/type (e.g., attachment:pdf)
                 # Use FTS column search since attachments only in emails_fts
-                escaped = _escape_fts5_value(value)
                 current.add_term(f"attachments:{escaped}", value, negated)
                 is_text = True
 

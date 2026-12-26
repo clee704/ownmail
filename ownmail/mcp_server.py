@@ -20,8 +20,8 @@ from ownmail.mcp_webauthn import PasskeyRoutes
 from ownmail.search_readonly import SearchUnavailable
 
 QUERY_HELP = (
-    "Query syntax: words match all fields; "
-    '"exact phrase"; from:, to:, subject:, label:, role:sent; has:attachment; '
+    "Query syntax: words match all fields, including other word forms; "
+    '"quotes" match only the words as typed, adjacent and in order; from:, to:, subject:, label:, role:sent; has:attachment; '
     "before:/after:YYYY-MM-DD (midnight in the time zone set for ownmail, or else its computer's); is:active; -word excludes; OR between terms (AND is implicit). "
     "Full syntax: https://github.com/clee704/ownmail#search"
 )

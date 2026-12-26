@@ -1,10 +1,10 @@
 ---
 id: TASK-212
 title: Keep loosely related word forms from burying exact matches
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-25 23:57'
-updated_date: '2026-12-26 07:30'
+updated_date: '2026-12-26 08:18'
 labels:
   - search
 dependencies: []
@@ -29,8 +29,8 @@ Check whether the unstemmed copies from TASK-167 are enough for option 1 or whet
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The maintainer has chosen an option, and the choice is recorded here
-- [ ] #2 A search for "reservation" in quotes does not return a message whose only related word is reserved, and an unquoted search finds what it found before
-- [ ] #3 The recall tests from TASK-161 still pass, or each changed expectation is approved
+- [x] #2 A search for "reservation" in quotes does not return a message whose only related word is reserved, and an unquoted search finds what it found before
+- [x] #3 The recall tests from TASK-161 still pass, or each changed expectation is approved
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -44,4 +44,14 @@ The copies from TASK-167 are not enough. The index holds one for reservation and
 Decided on 2026-12-26: the fourth option. A quoted word or phrase matches only the words as typed, + is not added, and unquoted searches stay as they are.
 
 It changes the search index, so it lands through a pull request. It starts after TASK-206, whose spelling suggestion reads the same index and also handles quoted words.
+
+Design (2026-12-26): each index column holds the text followed by a marked copy of all its words, in order. The stemmer leaves marked words alone, so a quoted word or phrase is an ordinary FTS5 phrase of marked words. The copies replace the partial ones from TASK-167 and also serve prefix searches. INDEX_FORMAT is 3; the schema is unchanged.
+
+Compared with one marked copy of each distinct word per message, plus a check of the message files for phrases. On 6,000 synthetic messages (15.8 MB of text, Zipf word frequencies): the index was 14.0 MB before, 21.6 MB with all words in order and 21.2 MB with distinct words. The second design saves 2% and needs about 4.5 ms per candidate message, so it was rejected. Indexing CPU time did not grow (2.7 s before, 2.4 s after). Exact searches took 0.05 to 3.2 ms and unquoted ones 0.6 to 2.3 ms. index_text takes 0.28 s for 4 million characters and stays linear.
+
+Unquoted searches returned the same messages in all 13 queries compared. The first 20 by relevance overlapped by 85 to 100% for words and by 65 to 70% for prefixes, whose copies now count every occurrence.
+
+An index in an older format keeps matching other word forms in quotes until 'ownmail rebuild', and the existing notice appears. The archive and the Active cache are each searched in their own format. The Active cache rebuilds its index when it is opened.
+
+Caveats: a value that ends in * inside a quoted to:, subject: or attachment: filter stays a prefix search that matches other word forms, as before. Spelling suggestions in quotes try words as typed first, then stems, and offer a stem's word only if the quoted search finds it.
 <!-- SECTION:NOTES:END -->

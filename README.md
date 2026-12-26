@@ -203,6 +203,16 @@ ownmail search 'label:"Receipts, 2026"'
 ownmail search "dinner (tonight OR movie) -cancelled"
 ```
 
+Words also match their other forms: `reservation` finds "reserved". Quotes match
+only the words as typed, next to each other and in that order, ignoring capital
+letters, accents and punctuation. If the search index is from an older version,
+quotes match other forms too until you run `ownmail rebuild`.
+
+```bash
+ownmail search '"hotel reservation"'
+ownmail search 'subject:"meeting"'
+```
+
 Put `--` before a query that is only an exclusion, as in `ownmail search -- -movie`.
 The web interface includes search help with supported operators and examples.
 Gmail operators that ownmail does not support, such as `in:sent`, are errors that
