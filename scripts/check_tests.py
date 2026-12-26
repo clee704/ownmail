@@ -10,12 +10,12 @@ FULL = ("full", ["pytest", "--cov=ownmail", "-q", "-n", "auto", "--dist", "loadf
 SMOKE = {"tests/test_parser.py", "tests/test_config.py"}
 # Leave shared infrastructure, storage, account access and security boundaries on the full gate.
 IMPACT = {
-    "ownmail/query.py": "query boolean_search search_recall search_timezone search_json active_search conversations",
-    "ownmail/search_text.py": "search_text search_recall active_search boolean_search spelling",
-    "ownmail/spelling.py": "spelling search_recall search_text",
-    "ownmail/active_search.py": "active_search active_web active_cache conversations search_recall spelling",
+    "ownmail/query.py": "query filter_groups exact_quotes joined_words boolean_search search_recall search_timezone search_json active_search conversations",
+    "ownmail/search_text.py": "search_text exact_quotes joined_words search_recall active_search boolean_search spelling",
+    "ownmail/spelling.py": "spelling exact_quotes joined_words search_recall search_text",
+    "ownmail/active_search.py": "active_search exact_quotes active_web active_cache conversations search_recall spelling",
     "ownmail/conversations.py": "conversations conversation_lists active_search search_recall",
-    "ownmail/parser.py": "body_charset legacy_charset raw_header_bytes unknown_charset fixtures integration message_render",
+    "ownmail/parser.py": "body_charset legacy_charset raw_header_bytes unknown_charset attachment_text fixtures integration message_render",
     "ownmail/legacy_charset.py": "legacy_charset body_charset windows1252 undeclared_korean_utf8 undeclared_western",
     "ownmail/charsets.py": "legacy_charset body_charset windows1252 unknown_charset encoding_audit",
     "ownmail/terminal.py": "terminal cli download_progress",
