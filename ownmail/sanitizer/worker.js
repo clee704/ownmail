@@ -863,15 +863,26 @@ const pendingBodyStyles = new WeakMap();
 const sanitizedBodies = new WeakSet();
 
 /**
- * Replace the options of a select, which is about to be unwrapped, with one
- * line of text each. Not every browser shows an option outside a list, and
- * WebKit never shows its label there.
+ * Put the options of a select after it as lines of text, with a check mark at
+ * the selected ones. DOMPurify then removes the empty select. Not every browser
+ * shows an option outside a list, and WebKit never shows its label there.
  */
 function showOptions(select) {
-  for (const option of select.querySelectorAll("option:not([hidden]), optgroup:not([hidden])")) {
+  const isHidden = (element) => element.hidden || element.style.display === "none";
+  const lines = select.ownerDocument.createElement("span");
+  // In a single-choice list, jsdom reads every option again after each change.
+  select.setAttribute("multiple", "");
+  while (select.firstChild) lines.append(select.firstChild);
+  if (isHidden(select)) return;
+  for (const option of lines.querySelectorAll("option, optgroup")) {
+    if (isHidden(option)) {
+      option.remove();
+      continue;
+    }
     // Unlike a div, a span does not end the paragraph around it.
     const line = option.ownerDocument.createElement("span");
     line.setAttribute("style", "display: block");
+    if (option.hasAttribute("selected")) line.append("\u2713 ");
     const label = option.getAttribute("label") || "";
     line.append(label);
     if (!label || option.tagName === "OPTGROUP") {
@@ -879,6 +890,7 @@ function showOptions(select) {
     }
     option.replaceWith(line);
   }
+  select.after(lines);
 }
 
 // Hook into DOMPurify to sanitize and scope CSS, and filter <link> tags

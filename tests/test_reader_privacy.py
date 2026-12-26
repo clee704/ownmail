@@ -102,6 +102,8 @@ PASS = b"mx.example.net; dmarc=pass header.from=example.com"
         results(b'mx.example.net; dmarc=pass reason="p=none; aligned" header.from=example.com'),
         # Some servers put semicolons in comments.
         results(b"mx.example.net; dmarc=pass (p=none; dis=none) header.from=example.com"),
+        results(b"mx.example.net; dmarc=pass header.from=sender@example.com"),
+        results(b"mx.example.net; dmarc=pass header.from=<sender@example.com> (p=none dis=none)"),
         # The sender can write any header below the receiving server's.
         results(PASS) + results(b"mx.example.net; dmarc=fail header.from=example.com"),
     ],
@@ -125,6 +127,11 @@ def test_trusted_sender_that_passed_dmarc_loads_images(reader, headers):
         results(b"mx.example.net; dmarc=pass header.from=ample.com"),
         results(b"mx.example.net; dmarc=pass header.from=mail.example.com"),
         results(b"mx.example.net; dmarc=pass header.from="),
+        results(b"mx.example.net; dmarc=pass header.from=sender@"),
+        results(b"mx.example.net; dmarc=pass header.from=<sender@example.com>@x.test"),
+        results(b"mx.example.net; dmarc=pass header.from=a@x.test@example.com"),
+        results(b"mx.example.net; dmarc=pass header.from=a@x.test,sender@example.com"),
+        results(b'mx.example.net; dmarc=pass header.from="example.com"'),
         results(b"mx.example.net; dmarc=pass"),
         results(b"mx.example.net; dmarc=pass header.from=x.test header.from=example.com"),
         results(PASS + b" header.from=x.test"),
@@ -220,14 +227,21 @@ def test_empty_urls_stay_empty(spacing_sanitizer, markup):
 
 def test_select_becomes_one_line_per_option(spacing_sanitizer):
     clean, _, _ = spacing_sanitizer.sanitize(
-        '<p id="text">Pick <select><option hidden>Choose</option><option>One</option><optgroup label="Group">'
-        '<option label="Two">2</option><option label="&lt;b&gt;">3</option></optgroup></select> end</p>'
+        '<p id="text">Pick <select><option hidden selected>Choose</option><option>One</option>'
+        '<option style="display:none">No</option><optgroup label="Group"><option label="Two" selected>2</option>'
+        '<option label="&lt;b&gt;">3</option></optgroup></select> end</p>'
     )
     # The browser parses the result again, so the lines must be allowed in a paragraph.
     paragraph = html.fromstring(clean).get_element_by_id("text")
-    assert [line.text for line in paragraph.xpath(".//span[@style='display: block']")] == ["One", "Group", "Two", "<b>"]
-    assert paragraph.xpath(".//option/@hidden") == [""]
-    assert paragraph.text_content() == "Pick ChooseOneGroupTwo<b> end"
+    lines = [line.text for line in paragraph.xpath(".//span[@style='display: block']")]
+    assert lines == ["One", "Group", "\u2713 Two", "<b>"]
+    assert paragraph.text_content() == "Pick OneGroup\u2713 Two<b> end"
+
+
+@pytest.mark.parametrize("attribute", ["hidden", 'style="display:none"'])
+def test_hidden_select_stays_hidden(spacing_sanitizer, attribute):
+    clean, _, _ = spacing_sanitizer.sanitize(f"<p>Pick <select {attribute}><option>One</option></select>end</p>")
+    assert "<p>Pick end</p>" in clean
 
 
 def test_image_beside_a_reader_url_keeps_its_density(spacing_sanitizer):

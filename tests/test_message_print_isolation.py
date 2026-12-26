@@ -11,10 +11,11 @@ shell_app = test_email_contrast.shell_app
 spacing_sanitizer = test_reader_spacing.spacing_sanitizer
 
 
-def run_print_probe(shell_app, browser_node, sanitizer, markup, assertions, inert=True):
+def run_print_probe(shell_app, browser_node, sanitizer, markup, assertions, inert=False):
     """Render markup through the sanitizer and the Print route, then run assertions on its trusted text.
 
-    Without inert, the message accepts clicks as in the standalone document, which has the same header.
+    The message is not inert unless asked, as in the standalone document, which has the same header. The hit
+    test for covered text skips inert elements, so it would miss a cover that the reader can see.
     """
     app, archive = shell_app
     app.config.update(sanitizer=sanitizer, block_images=True)
@@ -103,7 +104,6 @@ def test_message_top_layer_cannot_cover_trusted_text(shell_app, browser_node, sp
         assert.equal(await page.locator('#cover').evaluate(el => el.matches(':popover-open, :modal')), false);
         """
         + TRUSTED_TEXT_ON_TOP,
-        inert=False,
     )
 
 
@@ -124,7 +124,6 @@ def test_message_select_cannot_cover_trusted_text(shell_app, browser_node, spaci
         await page.locator('#choice > :first-child').click();
         """
         + TRUSTED_TEXT_ON_TOP,
-        inert=False,
     )
 
 
@@ -158,6 +157,7 @@ def test_controls_in_the_message_ignore_clicks_and_keys(shell_app, browser_node,
         assert.deepEqual(await page.evaluate(() => window.reached), []);
         """
         + TRUSTED_TEXT_ON_TOP,
+        inert=True,
     )
 
 

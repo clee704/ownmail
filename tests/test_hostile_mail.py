@@ -154,6 +154,14 @@ def test_nested_image_sets_are_read_in_linear_time(spacing_sanitizer):
 
 
 @pytest.mark.usefixtures("bounded_time")
+def test_long_select_is_replaced_in_linear_time(spacing_sanitizer):
+    # Hidden options leave no lines to lay out, so nearly all the time is spent on the list itself.
+    options = "<option hidden>One</option>" * 10_000 + "<option>Two</option>"
+    clean, _, _ = spacing_sanitizer.sanitize(f"<select>{options}</select>")
+    assert '<span style="display: block">Two</span>' in clean
+
+
+@pytest.mark.usefixtures("bounded_time")
 def test_huge_authentication_results_are_not_read():
     results = "mx.example.net; dmarc=pass header.from=example.com"
     msg = email.message_from_string(f"Authentication-Results: {results}{'; ' * 10_000_000}\n\n", policy=MESSAGE_POLICY)

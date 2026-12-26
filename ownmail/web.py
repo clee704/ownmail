@@ -72,6 +72,9 @@ FRAME_CSP = "frame-ancestors 'self'"
 # would hold up the page.
 MAX_AUTHENTICATION_RESULTS_LENGTH = 100_000
 
+# The From domain in a DMARC result. Some servers write the whole address.
+HEADER_FROM_RE = re.compile(r"header\.from=<?(?:[^<>@,]+@)?([^<>@,]+)>?")
+
 
 def _without_quotes_and_comments(header: str) -> str:
     """Empty the quoted strings and drop the comments of a structured header.
@@ -122,9 +125,11 @@ def _passed_dmarc(msg: email.message.Message, address: str) -> bool:
     results = [words for words in parts if words and words[0].startswith("dmarc=")]
     if len(results) != 1 or results[0][0] != "dmarc=pass":
         return False
+    domains = [HEADER_FROM_RE.fullmatch(word) for word in results[0] if word.startswith("header.from=")]
+    if len(domains) != 1 or not domains[0]:
+        return False
     # A server may name the organization's domain for an address below it.
-    domains = [word.removeprefix("header.from=") for word in results[0] if word.startswith("header.from=")]
-    return len(domains) == 1 and f".{address.rpartition('@')[2].lower()}".endswith(f".{domains[0]}")
+    return f".{address.rpartition('@')[2].lower()}".endswith(f".{domains[0][1]}")
 
 
 def _protect_response(response):
