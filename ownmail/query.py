@@ -527,9 +527,10 @@ def _date_to_utc_iso(date_str: str, tz=None) -> str:
     time. A date that does not exist, such as 2024-02-31, is returned unchanged.
     """
     try:
-        # astimezone reads a datetime without tzinfo as local time.
+        # timestamp reads a datetime without tzinfo as local time. So does astimezone,
+        # but Python 3.10 and 3.11 are then an hour off when a clock change skips midnight.
         midnight = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=tz)
-        return midnight.astimezone(timezone.utc).replace(tzinfo=None).isoformat()
+        return datetime.fromtimestamp(midnight.timestamp(), timezone.utc).replace(tzinfo=None).isoformat()
     except (ValueError, OverflowError, OSError):
         return date_str
 
