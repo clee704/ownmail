@@ -5,7 +5,7 @@ status: In Progress
 assignee:
   - '@codex'
 created_date: '2026-12-26 16:31'
-updated_date: '2026-12-26 16:35'
+updated_date: '2026-12-26 16:39'
 labels: []
 dependencies: []
 ordinal: 194000
@@ -19,9 +19,9 @@ Reduce repeated full test runs while preserving release checks, CI coverage and 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Documentation, test edits and mapped application changes select progressively broader checks.
-- [ ] #2 Unknown or broad changes and manual full checks retain the coverage gate.
-- [ ] #3 Tests verify push ranges, local changes and failure propagation. Contributors and agents can run each tier.
+- [x] #1 Documentation, test edits and mapped application changes select progressively broader checks.
+- [x] #2 Unknown or broad changes and manual full checks retain the coverage gate.
+- [x] #3 Tests verify push ranges, local changes and failure propagation. Contributors and agents can run each tier.
 <!-- AC:END -->
 
 ## Implementation Plan
@@ -34,4 +34,8 @@ Reduce repeated full test runs while preserving release checks, CI coverage and 
 
 <!-- SECTION:NOTES:BEGIN -->
 Added staged, unstaged and untracked change selection, including deleted paths and shared test helpers. The new helper test caught a nonportable word boundary in Git grep. After the fix all eight selector tests passed. The smoke tier passed 280 tests on Linux.
+
+The full hook ran in 183 seconds and propagated seven failures, all in PDF export on the Linux worker. Three renderer tests need a working Chromium sandbox and four interrupt tests timed out. The other tests and all non-pytest hooks passed. Repeat the full gate once the worker supports those cases.
+
+Replaying the previous 100 individual commit diffs against the current tree selected 23 documentation-only checks, 13 focused or impact checks and 64 full checks. This estimates selection for one commit at a time, not push frequency.
 <!-- SECTION:NOTES:END -->
