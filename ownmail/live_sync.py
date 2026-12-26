@@ -13,6 +13,7 @@ from email.parser import BytesHeaderParser
 
 from ownmail import sidecar
 from ownmail.active_search import OwnedLookup, capture_id, owned_match
+from ownmail.attachment_text import AttachmentReader
 from ownmail.database import ArchiveDatabase
 from ownmail.download_progress import FAILURE_REASONS
 from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot
@@ -62,7 +63,7 @@ def _entry(provider, message) -> dict:
     }
 
 
-def _capture(archive, provider, message, lookup) -> bool:
+def _capture(archive, provider, message, lookup, attachments) -> bool:
     """Save complete file metadata before creating a rebuildable index record."""
     entry = _entry(provider, message)
     if owned_match(archive, entry, lookup=lookup):
@@ -114,8 +115,9 @@ def _capture(archive, provider, message, lookup) -> bool:
         sidecar.write_metadata(path, metadata)
     _, _, captured_at = capture_provenance(archive, path, message.raw, metadata)
     with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        parsed = archive._parse_for_index(message.raw, path.name, conn, attachments)
         outcome = archive._register_and_index(
-            path, message.raw, provider_id, provider.account, conn, fallback_date=captured_at
+            path, message.raw, provider_id, provider.account, conn, fallback_date=captured_at, parsed=parsed
         )
     lookup.add(email_id)
     return outcome == "imported"
@@ -387,7 +389,7 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
         if message.raw is None or not isinstance(message.raw, bytes):
             raise ValueError("Message content is unavailable")
         if message.state == "eligible" and _within_dates(archive, message.raw, since, until):
-            captured = _capture(archive, provider, message, lookup)
+            captured = _capture(archive, provider, message, lookup, attachments)
             result["success_count"] += int(captured)
             # Ownership ends Active tracking even if the rest of the refresh fails.
             if prior:
@@ -421,6 +423,7 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
         else:
             report_progress(skipped=1)
 
+    attachments = AttachmentReader()
     try:
         print("Scanning live mail before capture...", flush=True)
         if progress:
@@ -486,6 +489,8 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
             progress.fail("interrupted")
     except Exception as error:
         failure("source", error)
+    finally:
+        attachments.finish()
     if capture_pending:
         reasons.append("Unfinished capture candidates outside Active tracking will be checked again")
     if since or until:

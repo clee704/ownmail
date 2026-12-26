@@ -155,7 +155,7 @@ web:
   page_size: 50
 
   # Block remote images, fonts, audio, and video in emails by default (for
-  # privacy/security). Remote content from trusted_senders loads.
+  # privacy/security). See trusted_senders for exceptions.
   # Default: true
   block_images: true
 
@@ -185,8 +185,8 @@ web:
   # Default: %a, %d %b %Y %H:%M:%S (e.g., "Tue, 27 Jan 2026 07:16:05")
   # detail_date_format: '%a, %d %b %Y %H:%M:%S'
 
-  # Email addresses whose remote content loads even when block_images is on,
-  # unless the receiving server recorded a DMARC failure. One per line.
+  # Email addresses whose remote content loads even when block_images is on, if
+  # the receiving server recorded a DMARC pass. One per line.
   # Default: []
   trusted_senders:
     - noreply@example.com

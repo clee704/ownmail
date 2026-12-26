@@ -1,6 +1,7 @@
 """Response headers, sender verification, message links and attachment names."""
 
 import json
+import mimetypes
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -43,6 +44,7 @@ def html_message(headers=b"", body=REMOTE_IMAGE):
         ("/", 302, None),
         ("/settings", 200, None),
         ("/raw/m", 200, None),
+        ("/download/m", 200, None),
         ("/missing", 404, None),
         ("/static/style.css", 200, None),
         ("/email/m?images=load", 200, MESSAGE_CSP),
@@ -56,6 +58,17 @@ def test_responses_refuse_foreign_frames_and_referrers(reader, path, status, pol
     expected = f"{policy}; {FRAME_CSP}" if policy else FRAME_CSP
     assert response.headers.getlist("Content-Security-Policy") == [expected]
     assert response.headers["Referrer-Policy"] == "same-origin"
+    assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_scripts_and_stylesheets_ignore_the_types_the_system_registers(reader, monkeypatch):
+    # The registry on Windows can call them text/plain, which a browser refuses with nosniff.
+    mimetypes.guess_type("load.js")  # The first lookup builds the table patched below.
+    for extension in (".js", ".css"):
+        monkeypatch.setitem(mimetypes.types_map, extension, "text/plain")
+    client = reader(html_message())
+    assert client.get("/static/message-print.js").mimetype == "text/javascript"
+    assert client.get("/static/style.css").mimetype == "text/css"
 
 
 def test_rejected_requests_refuse_foreign_frames(reader):
@@ -77,33 +90,258 @@ def results(value):
     return b"Authentication-Results: " + value + b"\r\n"
 
 
+PASS = b"mx.example.net; dmarc=pass header.from=example.com"
+
+
 @pytest.mark.parametrize(
-    ("headers", "blocked"),
+    "headers",
     [
-        (b"", False),
-        (results(b"mx.example.net; spf=fail smtp.mailfrom=x.test"), False),
-        (results(b"mx.example.net; dkim=pass; dmarc=pass header.from=example.com"), False),
-        (results(b"mx.example.net; spf=pass;\r\n dmarc=fail (p=NONE) header.from=example.com"), True),
-        (results(b"spf=pass smtp.mailfrom=x.test;DMARC=Fail action=none"), True),
+        results(PASS),
+        results(b"mx.example.net; spf=fail smtp.mailfrom=x.test;\r\n DMARC=Pass (p=NONE) header.from=Example.COM"),
+        results(b"mx.example.net; dmarc = pass header.from =\r\n example.com"),
+        results(b'mx.example.net; dmarc=pass reason="p=none; aligned" header.from=example.com'),
+        # Some servers put semicolons in comments.
+        results(b"mx.example.net; dmarc=pass (p=none; dis=none) header.from=example.com"),
+        results(b"mx.example.net; dmarc=pass header.from=sender@example.com"),
+        results(b"mx.example.net; dmarc=pass header.from=<sender@example.com> (p=none dis=none)"),
         # The sender can write any header below the receiving server's.
-        (results(b"mx.example.net; dmarc=fail") + results(b"mx.example.net; dmarc=pass"), True),
-        (results(b"mx.example.net; dmarc=pass") + results(b"mx.example.net; dmarc=fail"), False),
+        results(PASS) + results(b"mx.example.net; dmarc=fail header.from=example.com"),
     ],
 )
-def test_trusted_sender_that_failed_dmarc_does_not_load_images(reader, headers, blocked):
+def test_trusted_sender_that_passed_dmarc_loads_images(reader, headers):
     client = reader(html_message(headers), block_images=True, trusted_senders=["sender@example.com"])
     for path in ("/email/m", "/print/m"):
-        policy = client.get(path).headers["Content-Security-Policy"]
-        assert policy.startswith(IMAGE_BLOCKING_CSP if blocked else MESSAGE_CSP)
-    page = client.get("/email/m").get_data(as_text=True)
-    assert ("address may be forged" in page) == blocked
-    loaded = client.get("/email/m?images=load")
-    assert loaded.headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
+        assert client.get(path).headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
 
 
-def test_failed_dmarc_blocks_nothing_when_blocking_is_off(reader):
+@pytest.mark.parametrize(
+    "headers",
+    [
+        b"",
+        results(b"mx.example.net; spf=pass smtp.mailfrom=example.com; dkim=pass header.d=example.com"),
+        results(b"mx.example.net; dmarc=fail (p=NONE) header.from=example.com"),
+        results(b"mx.example.net; dmarc=none header.from=example.com"),
+        results(b"mx.example.net; dmarc=temperror header.from=example.com"),
+        results(b"mx.example.net; dmarc=none") + results(PASS),
+        # The pass belongs to another domain, or to none.
+        results(b"mx.example.net; dmarc=pass header.from=ample.com"),
+        results(b"mx.example.net; dmarc=pass header.from=mail.example.com"),
+        results(b"mx.example.net; dmarc=pass header.from="),
+        results(b"mx.example.net; dmarc=pass header.from=sender@"),
+        results(b"mx.example.net; dmarc=pass header.from=<sender@example.com>@x.test"),
+        results(b"mx.example.net; dmarc=pass header.from=a@x.test@example.com"),
+        results(b"mx.example.net; dmarc=pass header.from=a@x.test,sender@example.com"),
+        results(b'mx.example.net; dmarc=pass header.from="example.com"'),
+        results(b"mx.example.net; dmarc=pass"),
+        results(b"mx.example.net; dmarc=pass header.from=x.test header.from=example.com"),
+        results(PASS + b" header.from=x.test"),
+        results(b"mx.example.net; dmarc=fail header.from=example.com; " + PASS[16:]),
+        results(PASS + b"; dmarc=fail header.from=example.com"),
+        # The server copied text the sender chose, such as the envelope address.
+        results(b'mx.example.net; spf=none smtp.mailfrom="; ' + PASS[16:] + b' ;"@x.test'),
+        results(b"mx.example.net; spf=none (; " + PASS[16:] + b" ;) smtp.mailfrom=x.test"),
+        results(b'mx.example.net; spf=none ("); ' + PASS[16:] + b' ;"@x.test) smtp.mailfrom=x.test'),
+        results(b'mx.example.net; spf=none (\\"); ' + PASS[16:] + b'; (\\"@x.test) smtp.mailfrom=x.test'),
+        results(b"mx.example.net; spf=none (\\); " + PASS[16:] + b" ;) smtp.mailfrom=x.test"),
+        results(
+            b'mx.example.net; dkim=fail (a") header.d=x.test; dmarc=fail header.from=example.com; spf=none smtp.mailfrom="); '
+            + PASS[16:]
+            + b'; ("@x.test; arc=fail (b")'
+        ),
+        results(b'mx.example.net; spf=none (a "); ' + PASS[16:] + b'; ("@x.test) smtp.mailfrom=x.test'),
+        # Python decodes this address into a result of its own.
+        results(
+            b"mx.example.net; spf=pass smtp.mailfrom==?utf-8?q?x=3B_dmarc=3Dpass_header.from=3Dexample.com_=3B?=@x.test"
+        ),
+        results(
+            b'mx.example.net; dkim=fail (a") header.d=x.test; spf=none (b "); '
+            + PASS[16:]
+            + b'; x="@x.test) smtp.helo=x.test; dmarc=fail header.from=example.com; arc=fail (c")'
+        ),
+        results(b"mx.example.net; " + PASS[16:] + b'; spf=none smtp.mailfrom="x.test'),
+        results(b"mx.example.net; " + PASS[16:] + b"; spf=none (x.test"),
+    ],
+)
+def test_trusted_sender_without_a_dmarc_pass_waits_for_a_click(reader, headers):
+    client = reader(html_message(headers), block_images=True, trusted_senders=["sender@example.com"])
+    for path in ("/email/m", "/print/m"):
+        assert client.get(path).headers["Content-Security-Policy"].startswith(IMAGE_BLOCKING_CSP)
+        loaded = client.get(f"{path}?images=load")
+        assert loaded.headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
+    assert "address is not verified" in client.get("/email/m").get_data(as_text=True)
+
+
+def test_dmarc_pass_for_the_organization_covers_its_subdomains(reader):
+    raw = results(PASS) + b"From: a@Mail.Example.com\r\nContent-Type: text/html\r\n\r\n" + REMOTE_IMAGE
+    client = reader(raw, block_images=True, trusted_senders=["a@mail.example.com"])
+    assert client.get("/email/m").headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
+
+
+@pytest.mark.parametrize("headers", [b"", results(PASS)])
+def test_reader_that_blocks_images_sees_no_reason_about_the_sender(reader, headers):
+    client = reader(html_message(headers), block_images=False, trusted_senders=["sender@example.com"])
+    assert "Remote content is blocked." in client.get("/email/m?images=block").get_data(as_text=True)
+
+
+def test_unverified_sender_blocks_nothing_when_blocking_is_off(reader):
     client = reader(html_message(results(b"mx.example.net; dmarc=fail")), block_images=False)
     assert client.get("/email/m").headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
+
+
+# Forms in which a browser reads a URL from the reader instead of another host
+READER_URLS = ["/settings", "x.png", "?query", "#fragment", "https:/settings", "HTTP:settings"]
+OTHER_URLS = ["https://t.test/x.png", "HTTP://t.test/x.png", "//t.test/x.png", "data:image/png;base64,AA"]
+
+
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<img src="{}">',
+        '<img srcset="{} 1x">',
+        '<img srcset="https://t.test/a.png, {} 2x">',
+        '<img srcset="https://t.test/a.png (,data:,x),{} 2x">',
+        '<picture><source srcset="{}"><img alt=""></picture>',
+        '<video src="{}"></video>',
+        '<video poster="{}"></video>',
+        '<audio><source src="{}"></audio>',
+        '<video><track src="{}"></video>',
+        '<input type="image" src="{}">',
+        '<table background="{}"><tr><td>Cell</td></tr></table>',
+        '<p style="background:url({})">Text</p>',
+        "<p style=\"background:URL( '{}' )\">Text</p>",
+        "<p style=\"--a:url('{}');background:var(--a)\">Text</p>",
+        "<p style=\"background:image-set('{}' 1x)\">Text</p>",
+        "<style>p {{background:url({})}}</style><p>Text</p>",
+        "<style>@media print {{p {{background:-webkit-image-set(url('{}') 1x)}}}}</style><p>Text</p>",
+        "<style>@font-face {{font-family:X;src:url('{}')}}</style><p>Text</p>",
+    ],
+)
+def test_message_content_never_loads_from_the_reader(spacing_sanitizer, markup):
+    for url in READER_URLS:
+        clean, _, _ = spacing_sanitizer.sanitize(markup.format(url))
+        assert url not in clean.replace("https://t.test/a.png", ""), url
+        assert ("https://t.test/a.png" in clean) == ("https://t.test/a.png" in markup), url
+    for url in OTHER_URLS:
+        clean, _, _ = spacing_sanitizer.sanitize(markup.format(url))
+        assert url in clean, url
+
+
+def test_tab_in_a_scheme_does_not_hide_a_reader_url(spacing_sanitizer):
+    # Without the tab, "https:settings" is a relative URL.
+    assert "settings" not in spacing_sanitizer.sanitize('<img src="ht&#9;tps:settings">')[0]
+
+
+@pytest.mark.parametrize(
+    "url", ["ht&#9;tps://t.test/x.png", "&#1;https://t.test/x.png", r"\\t.test/x.png", r"http:\\t.test/x.png"]
+)
+def test_other_host_stays_in_forms_only_a_browser_accepts(spacing_sanitizer, url):
+    assert "t.test" in spacing_sanitizer.sanitize(f'<img src="{url}">')[0]
+
+
+@pytest.mark.parametrize("markup", ['<img src="">', '<video poster=""></video>', '<table background=""></table>'])
+def test_empty_urls_stay_empty(spacing_sanitizer, markup):
+    # A browser loads nothing for them, and would show data: as a broken image.
+    assert markup in spacing_sanitizer.sanitize(markup)[0]
+
+
+def test_select_becomes_one_line_per_option(spacing_sanitizer):
+    clean, _, _ = spacing_sanitizer.sanitize(
+        '<p id="text">Pick <select><option hidden selected>Choose</option><option>One</option>'
+        '<option style="display:none">No</option><optgroup label="Group"><option label="Two" selected>2</option>'
+        '<option label="&lt;b&gt;">3</option></optgroup></select> end</p>'
+    )
+    # The browser parses the result again, so the lines must be allowed in a paragraph.
+    paragraph = html.fromstring(clean).get_element_by_id("text")
+    lines = [line.text for line in paragraph.xpath(".//span[@style='display: block']")]
+    assert lines == ["One", "Group", "\u2713 Two", "<b>"]
+    assert paragraph.text_content() == "Pick OneGroup\u2713 Two<b> end"
+
+
+@pytest.mark.parametrize(
+    ("markup", "expected"),
+    [
+        ("<select><option disabled>One<option>Two<option>Three</select>", ["One", "\u2713 Two", "Three"]),
+        ("<select><option selected>One<option selected>Two</select>", ["One", "\u2713 Two"]),
+        ("<select multiple><option selected>One<option selected>Two</select>", ["\u2713 One", "\u2713 Two"]),
+        ("<select size=2><option>One<option>Two</select>", ["One", "Two"]),
+        ("<select><option selected disabled hidden>Choose<option>Two</select>", ["\u2713 Choose", "Two"]),
+    ],
+)
+def test_check_mark_is_at_the_option_a_browser_selects(spacing_sanitizer, markup, expected):
+    clean, _, _ = spacing_sanitizer.sanitize(markup)
+    lines = html.fromstring(clean).xpath("//span[@style='display: block']")
+    assert [line.text for line in lines] == expected
+
+
+@pytest.mark.parametrize("attribute", ["hidden", 'style="display:none"', 'style="visibility:hidden"'])
+def test_hidden_select_stays_hidden(spacing_sanitizer, attribute):
+    clean, _, _ = spacing_sanitizer.sanitize(f"<p>Pick <select {attribute}><option>One</option></select>end</p>")
+    assert "<p>Pick end</p>" in clean
+
+
+def test_image_beside_a_reader_url_keeps_its_density(spacing_sanitizer):
+    clean, _, _ = spacing_sanitizer.sanitize('<img srcset="x.png 2x, https://t.test/a.png 1x">')
+    candidates = html.fromstring(clean).xpath("//img/@srcset")[0].split(", ")
+    assert [candidate.split()[1] for candidate in candidates] == ["2x", "1x"]
+    # A URL that ends in a comma would end its candidate and make "2x" a URL.
+    assert not candidates[0].split()[0].endswith(",")
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        r"u\72l(/settings)",
+        r"url(\2fsettings)",
+        "image-set(var(--a) 1x)",
+        "image-set(url(https://t.test/x.png) 1x, var(--a) 2x)",
+        "image-set(linear-gradient(image-set(var(--a) 1x), red) 1x",
+        "image-set(var(--a) 1x",
+        "url(/settings",
+    ],
+)
+def test_css_that_hides_a_reader_url_loads_nothing(spacing_sanitizer, value):
+    for markup in (
+        f"<p style=\"--a:'/x';background:{value}\">Text</p>",
+        f"<style>p {{background:{value}}}</style><p>Text</p>",
+    ):
+        clean, _, _ = spacing_sanitizer.sanitize(markup)
+        assert "settings" not in clean
+        assert "var(--a)" not in clean
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "image-set(linear-gradient(red, var(--c)) 1x, url(https://t.test/x.png) calc(1x + 1x))",
+        "image-set(url(https://t.test/a) min(1x, 2x), url(https://t.test/b) max(2x, 3x))",
+        "image-set(url(https://t.test/x.png) clamp(1x, 2x, 3x))",
+        "-webkit-image-set(url(https://t.test/x.png) 1x) , conic-gradient(red, blue)",
+        'image-set("https://t.test/x.png" type("image/png"))'.replace('"', "'"),
+    ],
+)
+def test_image_sets_without_reader_urls_are_kept(spacing_sanitizer, value):
+    clean, _, _ = spacing_sanitizer.sanitize(
+        f'<style>p {{background:{value}}}</style><p style="background:{value}">T</p>'
+    )
+    assert clean.count(value) == 2
+
+
+@pytest.mark.parametrize("url", ["https:fonts.googleapis.com/a", "https:/fonts.googleapis.com/a"])
+@pytest.mark.parametrize(
+    "markup",
+    ['<link rel="stylesheet" href="{}">', "<style>@import '{}';</style>", "<style>@import url({});</style>"],
+)
+def test_path_that_looks_like_a_font_provider_is_dropped(spacing_sanitizer, markup, url):
+    provider = "https://fonts.googleapis.com/a"
+    assert provider in spacing_sanitizer.sanitize(markup.format(provider) + "Text")[0]
+    assert "googleapis" not in spacing_sanitizer.sanitize(markup.format(url) + "Text")[0]
+
+
+def test_paths_that_are_not_urls_are_kept(spacing_sanitizer):
+    css = '[title="/keep"]::before { content: "/keep"; }'
+    clean, _, _ = spacing_sanitizer.sanitize(f'<style>{css}</style><p title="/keep">/keep</p>')
+    assert css in clean
+    assert '<p title="/keep">/keep</p>' in clean
 
 
 @pytest.mark.parametrize(
@@ -149,9 +387,16 @@ def test_links_that_resolve_against_the_reader_are_dropped(spacing_sanitizer, hr
     [
         (b"filename*=utf-8''two%0Awords%09%00.txt", 'filename="two words  .txt"'),
         (b"filename*=utf-8''%0D%0A", "filename=attachment"),
+        # A right-to-left override would show this name as "invoiceexe.jpg".
+        (b"filename*=utf-8''invoice%E2%80%AEgpj.exe", 'filename="invoice gpj.exe"'),
+        (b"filename*=utf-8''invoice%E2%81%A7gpj.exe", 'filename="invoice gpj.exe"'),
+        # Direction marks around the dot would show this name as "report7.z".
+        (b"filename*=utf-8''report%E2%80%8F.%E2%80%8F7z", 'filename="report . 7z"'),
+        (b"filename*=utf-8''report%D8%9C.%D8%9C7z", 'filename="report . 7z"'),
+        (b"filename*=utf-8''report%E2%80%8E.7z", 'filename="report .7z"'),
     ],
 )
-def test_attachment_with_control_characters_in_its_name_downloads(reader, parameter, disposition):
+def test_control_characters_in_an_attachment_name_become_spaces(reader, parameter, disposition):
     raw = (
         b"From: a@example.com\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\n"
         b"Text\r\n--b\r\nContent-Type: application/zip\r\nContent-Disposition: attachment; "

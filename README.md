@@ -198,9 +198,31 @@ Use the search box in the web interface or the same query syntax in the terminal
 ownmail search "invoice"
 ownmail search "from:example.com"
 ownmail search "subject:receipt"
+ownmail search "subject:(hotel reservation)"
 ownmail search "attachment:pdf"
 ownmail search 'label:"Receipts, 2026"'
 ownmail search "dinner (tonight OR movie) -cancelled"
+```
+
+Words also match their other forms: `reservation` finds "reserved". Quotes match
+only the words as typed, next to each other and in that order, ignoring capital
+letters, accents and punctuation. If the search index is from before exact
+quotes, they match other forms too until you run `ownmail rebuild`. A `*` at the end
+of a quoted `to:`, `subject:` or `attachment:` value still makes the last word a
+prefix.
+
+A word with one hyphen and the same word without it find each other: `wi-fi`
+finds "wifi", and `wifi` finds "wi-fi". This applies to words made of letters
+only, so dates and numbers match as written, and not to addresses or file names
+such as `my-shop.com` and `e-ticket.pdf`. `"wifi"` in quotes finds only
+"wifi", and `"wi-fi"` finds "wi-fi" and "wi fi". A quoted
+prefix also finds the joined form: `subject:"etick*"` finds "E-Ticket". In
+messages indexed by an older version, `wifi` does not find "wi-fi" until you run
+`ownmail rebuild`.
+
+```bash
+ownmail search '"hotel reservation"'
+ownmail search 'subject:"meeting"'
 ```
 
 Put `--` before a query that is only an exclusion, as in `ownmail search -- -movie`.
@@ -212,6 +234,37 @@ literally.
 Dates in `before:` and `after:` start at midnight in the `web.timezone` setting of the
 configuration, or in the computer's local time zone without it. This is the same in the
 web interface, the command line and MCP.
+
+### Text inside attachments
+
+Search also covers the text of attached text, HTML, Word, Excel and PowerPoint
+files (`.docx`, `.xlsx`, `.pptx`), and of PDF files with an optional extra:
+
+```bash
+pip install 'ownmail[pdf-search]'
+```
+
+With pipx, run `pipx inject ownmail 'pypdf[crypto]>=7.4.2,<8'` instead. Older
+Office formats, HWP files, text in images and scanned pages, and numbers in
+spreadsheet cells are not searched. `attachment:` matches file names only. `ownmail
+read` leaves attachment contents out. So do snippets, except for attached plain text
+files, a message that is only a text file, and an attached HTML page that stands in for
+a missing body.
+
+`ownmail download`, `import`, `scan` and `rebuild` read attachments as they index
+a message. Mail that was indexed before, or before the extra was installed, needs
+`ownmail rebuild --force`. Messages in the Active cache are searchable by
+attachment contents only once they are archived.
+
+Each command ends with a list of the attachments that it could not read or read
+only in part, for example because they are damaged, encrypted or too large. The
+messages themselves are indexed. `ownmail rebuild --debug` lists every such
+attachment instead of the first 10. Per attachment, ownmail reads up to 32 MiB and
+indexes up to 500,000 characters. The attachments of one message get up to about
+15 seconds of processor time. These limits do not apply to plain text files, which
+are indexed in full. Reading other formats needs macOS or Linux.
+
+### JSON search
 
 For scripts, JSON mode searches the existing archive and cached Active view:
 

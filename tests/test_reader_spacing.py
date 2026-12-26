@@ -264,7 +264,7 @@ def test_print_page_embeds_the_message_and_paginates(shell_app, browser_node, sp
     message.set_content("Plain alternative")
     paragraphs = "".join(f"<p>Synthetic paragraph {index} with enough words to wrap.</p>" for index in range(150))
     message.add_alternative(
-        f'<style>p {{ color: rgb(1, 2, 3); }}</style><div id="copy">{paragraphs}</div>'
+        f'<style>p {{ color: rgb(1, 2, 3); }}</style><h2>Section</h2><div id="copy">{paragraphs}</div>'
         '<img src="https://fixture.test/image.svg" width="40" height="20" alt="Example">',
         subtype="html",
     )
@@ -291,9 +291,12 @@ def test_print_page_embeds_the_message_and_paginates(shell_app, browser_node, sp
         assert.equal(await page.locator('img').evaluate(img => img.src.startsWith('data:')), true,
             'Remote content stays blocked');
         if (process.env.OWNMAIL_BROWSER_ENGINE === undefined || process.env.OWNMAIL_BROWSER_ENGINE === 'chromium') {
-            const pdf = (await page.pdf({preferCSSPageSize: true})).toString('latin1');
+            const pdf = (await page.pdf({preferCSSPageSize: true, tagged: true})).toString('latin1');
             assert((pdf.match(/\/Type\s*\/Page\b/g) || []).length > 1, 'A tall message prints on several pages');
+            assert.match(pdf, /\/S\s*\/H2\b/, 'A saved PDF keeps the headings of the message');
         }
+        assert.equal(await page.locator('#ownmail-pdf-body').evaluate(body => body.inert), true,
+            'The message ignores clicks again after printing');
         """,
         theme="light",
         viewport=(600, 900),

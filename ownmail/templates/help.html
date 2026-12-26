@@ -12,6 +12,7 @@
             <tr><td><code>from:alice</code></td><td>Emails from sender named "alice"</td></tr>
             <tr><td><code>to:user@example.com</code></td><td>Emails to this address</td></tr>
             <tr><td><code>subject:meeting</code></td><td>Emails with "meeting" in subject</td></tr>
+            <tr><td><code>subject:(hotel receipt)</code></td><td>Both words in the subject, in any order. Also for <code>from:</code>, <code>to:</code> and <code>attachment:</code>; <code>OR</code> and <code>-</code> work inside</td></tr>
             <tr><td><code>attachment:pdf</code></td><td>Emails with PDF attachments; <code>filename:pdf</code> also works</td></tr>
             <tr><td><code>has:attachment</code></td><td>Emails with any attachments</td></tr>
             <tr><td><code>label:INBOX</code></td><td>Emails with this exact label or folder name</td></tr>
@@ -87,12 +88,26 @@
             <tr><td><code>-has:attachment</code></td><td>Emails without attachments</td></tr>
         </table>
 
+        <h3>Exact words</h3>
+        <p class="ownmail-help-note">Quotes find only the words as typed. They still ignore capital letters, accents and punctuation.</p>
+        <table class="ownmail-help-table">
+            <tr><td><code>"reservation"</code></td><td>Only this word as typed. Without quotes, other forms such as "reserved" match too</td></tr>
+            <tr><td><code>subject:"hotel reservation"</code></td><td>Quotes work the same way in <code>from:</code>, <code>to:</code>, <code>subject:</code> and <code>attachment:</code></td></tr>
+        </table>
+
         <h3>Phrases &amp; grouping</h3>
         <table class="ownmail-help-table">
-            <tr><td><code>"hello world"</code></td><td>Exact phrase</td></tr>
+            <tr><td><code>"hello world"</code></td><td>These words next to each other, in this order</td></tr>
             <tr><td><code>(apple OR orange)</code></td><td>Either word, grouped with parentheses</td></tr>
             <tr><td><code>urgent (report OR notice)</code></td><td>"urgent" with either other word</td></tr>
             <tr><td><code>report -(urgent OR invoice)</code></td><td>"report" with neither other word</td></tr>
+        </table>
+
+        <h3>Hyphens</h3>
+        <table class="ownmail-help-table">
+            <tr><td><code>wi-fi</code></td><td>"wi-fi" and "wifi". Searching for <code>wifi</code> finds both too</td></tr>
+            <tr><td><code>"wifi"</code></td><td>Only "wifi", without the hyphen</td></tr>
+            <tr><td><code>subject:"etick*"</code></td><td>A quoted prefix also finds "E-Ticket"</td></tr>
         </table>
 
         <h3>Prefix matching</h3>

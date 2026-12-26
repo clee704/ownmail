@@ -21,9 +21,9 @@ from ownmail.query import parse_query
 from tests.conftest import create_test_app
 
 
-def add(db, key, subject="", body=""):
+def add(db, key, subject="", body="", sender="", recipients="", attachments=""):
     db.mark_downloaded(key, key, f"{key}.eml", email_date="2024-01-01T00:00:00+00:00")
-    db.index_email(key, subject, "", "", "", body, "")
+    db.index_email(key, subject, sender, recipients, "", body, attachments)
 
 
 def found(db, query):

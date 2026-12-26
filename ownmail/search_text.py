@@ -13,15 +13,27 @@ searches fully, so raise INDEX_FORMAT with every change.
 import re
 import unicodedata
 
-INDEX_FORMAT = "2"
+INDEX_FORMAT = "4"
 
-# Ends a copy of a word that the stemmer must leave alone. FTS5 reads private use
-# characters as letters, so _fold removes them: mail uses them for icons.
+# Formats with a marked copy of every word, which exact quotes need. Format 3
+# lacks only the joined words.
+EXACT_FORMATS = frozenset({"3", INDEX_FORMAT})
+
+# Ends the copy of a word as typed, which the stemmer then leaves alone. FTS5 reads
+# private use characters as letters, so _fold removes them: mail uses them for icons.
 _MARK = "\ue000"
+# Stands before the copies and each joined word, so that no phrase runs from one part to another
+_BREAK = "\ue001"
 _PRIVATE = re.compile("[\ue000-\uf8ff\U000f0000-\U0010ffff]")
 
 # Letters that Unicode does not split into a base letter and a mark
 _LETTERS = str.maketrans({"æ": "ae", "ð": "d", "ø": "o", "þ": "th", "đ": "d", "ħ": "h", "ı": "i", "ł": "l", "œ": "oe"})
+
+# FTS5 continues a word after these marks and splits it at the others, such as an
+# underline or a strikethrough, so the others are dropped.
+_JOINING_MARKS = {*range(0x300, 0x305), *range(0x306, 0x30D), 0x30F, 0x311, 0x31B, *range(0x323, 0x329)}
+_JOINING_MARKS |= {0x32D, 0x32E, 0x330, 0x331}
+_LETTERS |= dict.fromkeys(set(range(0x300, 0x370)) - _JOINING_MARKS)
 
 # Accents, except on Cyrillic letters, where й and ї are letters of their own.
 # Russian ё is often written е. Marks of other scripts are outside this range.
@@ -43,14 +55,18 @@ _VOWELS_AND_TONES = {
     if unicodedata.category(chr(code)).startswith("M")
 }
 
-# The stemmer changes only words of 3 to 64 bytes
-_WORD = re.compile(r"(?<![^\W_])[^\W_]{3,64}(?![^\W_])")
+# A word as FTS5 splits text, or one of the vowel and tone marks above. FTS5 drops
+# an accent that _fold left on a Cyrillic letter, and the word continues after it.
+_WORD = re.compile("[^\\W_](?:[^\\W_]|[\u0300-\u036f])*|[\ue002-\uf8ff]")
 
-# Endings that can leave a stem shorter than a prefix of the word. The stemmer
-# also checks word length, so a few of these words get a copy they do not need.
-_INFLECTED = re.compile(
-    r"(?:ing|(?:([a-z])\1|a[lnt]t?|ent|er|i[cvz]?|ion|[uy])ed|eer|al|ic|izer|ator|[ae]n(?:t|c[ey])|[st]ion|(?<!y)ou|ism"
-    r"|ity|itis|ies|ous|ful|ness(?:es)?|[ai]ble|ate|i[vz]e|(?:al|b|e|ent|ous)ly)s?\Z"
+# Two parts with one hyphen, such as wi-fi, which are also written as one word.
+# Numbers, codes and longer chains, as in dates and links, are not. _fold turns a
+# non-breaking hyphen into U+2010. An en dash joins separate words. A word beside @
+# or a dot inside a name is part of an address: my-shop.com is not myshop.com.
+_HYPHENATED = re.compile(
+    "(?<![^\\W_])(?<![-\u2010@])(?<![^\\W_]\\.)(?<![^\\W_][-\u2010]\n)(?<![^\\W_][-\u2010]\r\n)"
+    "([^\\W\\d_]+)[-\u2010](?:\r?\n)?([^\\W\\d_]+)"
+    "(?![^\\W_]|[-\u2010@]|\\.[^\\W_])"
 )
 
 
@@ -59,11 +75,12 @@ def _fold(text: str) -> str:
     if text.isascii():
         return text.lower()
     # NFKC would join the letters of a sign such as ™, and the digits of ½ or ²,
-    # to the word or number before them. FTS5 reads signs as spaces.
+    # to the word or number before them. FTS5 reads signs as spaces, and also most
+    # invisible format characters, but keeps those that isolate a text direction.
     signs = {
-        ord(char): " " if category == "So" else f" {unicodedata.normalize('NFKC', char)} "
+        ord(char): " " if category in ("So", "Cf") else f" {unicodedata.normalize('NFKC', char)} "
         for char in set(text)
-        if (category := unicodedata.category(char)) in ("So", "No")
+        if (category := unicodedata.category(char)) in ("So", "Cf", "No")
     }
     text = unicodedata.normalize("NFKC", _PRIVATE.sub(" ", text).translate(signs)).casefold()
     text = _ACCENTS.sub("", unicodedata.normalize("NFD", text).translate(_LETTERS))
@@ -84,15 +101,44 @@ def has_words(value: str) -> bool:
     return any(char.isalnum() or _PRIVATE.match(char) for char in search_text(value))
 
 
-def index_text(text: str | None) -> str:
-    """Return text for one index column, followed by unstemmed copies of its inflected words.
+def exact_text(value: str) -> str:
+    """Return a search value in the form that finds only the words as typed, without other forms of them."""
+    return _mark_words(search_text(value))
 
-    The index holds stems, so 'meetin*' misses 'meeting', stored as 'meet'. It
-    finds the copy. Whole words never match a copy.
+
+def exact_prefix(value: str) -> str:
+    """Return the value of a prefix search that finds all words but the last only as typed."""
+    before, _, after = exact_text(value).rpartition(_MARK)
+    return before + after
+
+
+def joined_words(text: str) -> list[str]:
+    """Return the hyphenated words of a folded text without their hyphens, such as wifi for wi-fi."""
+    return [match[1] + match[2] for match in _HYPHENATED.finditer(text) if not _touches_mark(text, match)]
+
+
+def _touches_mark(text: str, match: re.Match) -> bool:
+    """Return whether a match is a fragment of a word that has a combining mark."""
+    beside = text[max(match.start() - 1, 0) : match.start()] + text[match.end() : match.end() + 1]
+    return any(unicodedata.category(char).startswith("M") for char in beside)
+
+
+def index_text(text: str | None) -> str:
+    """Return text for one index column, followed by a marked copy of all its words in order.
+
+    The index holds stems, so it cannot tell 'meeting' from 'meet'. The copies
+    keep each word as typed: a quoted phrase is a phrase of marked words, and
+    'meetin*' finds the copy of 'meeting'. Other searches never match a copy.
+
+    Joined words come last, so that 'wifi' finds 'wi-fi'. They have no mark,
+    because quotes match only the words as typed.
     """
     text = search_text(text or "")
-    copies = [
-        word + _MARK for word in dict.fromkeys(match[0] for match in _WORD.finditer(text)) if _INFLECTED.search(word)
-    ]
-    # A mark of its own keeps the first copy from continuing a phrase of the text.
-    return " ".join([text, _MARK, *copies]) if copies else text
+    copies = _mark_words(text)
+    if copies == text:
+        return text
+    return f" {_BREAK} ".join([text, copies, *joined_words(text)])
+
+
+def _mark_words(text: str) -> str:
+    return _WORD.sub(rf"\g<0>{_MARK}", text)

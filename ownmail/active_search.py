@@ -235,16 +235,24 @@ def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relev
 
 
 def search_matches(
-    archive, query: str, links: dict[str, str], *, sort: str, tz=None, only_ids=None, limit=-1
+    archive, query: str, links: dict[str, str], *, sort: str, tz=None, only_ids=None, limit=-1, exact_quotes=True
 ) -> list[tuple]:
     """Return every match of a query in both indexes, merged as search merges them, unordered.
 
     Each match is (email_id, email_date, rank, active). A cached copy of an
     archived message counts as the archived one. links comes from archive_links,
     and only_ids limits the search to those messages. limit stops each index
-    after that many matches, whichever come first.
+    after that many matches, whichever come first. Without exact_quotes, quoted
+    words also match their other forms.
     """
-    options = {"sort": sort, "tz": tz, "_matches_only": True, "_only_ids": only_ids, "limit": limit}
+    options = {
+        "sort": sort,
+        "tz": tz,
+        "limit": limit,
+        "_matches_only": True,
+        "_only_ids": only_ids,
+        "_exact_quotes": exact_quotes,
+    }
     linked_ids = set(links.values())
     rows = archive.db.search(query, _active_ids=linked_ids, **options)
     matches = {row[0]: (*row, row[0] in linked_ids) for row in rows}

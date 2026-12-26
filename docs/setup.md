@@ -392,16 +392,21 @@ To turn sign-in off, remove `web.sign_in_host` and restart `ownmail serve`.
 
 ## HTML and remote content
 
-Ownmail sanitizes email HTML through [DOMPurify](https://github.com/cure53/DOMPurify)
-in a Node.js sidecar before displaying it. Form controls in a message are
-displayed but cannot submit anything. Remote content blocking is enabled by
-default. It stops every request a message makes for remote images, fonts, audio,
-and video, including CSS and responsive images and fonts from services such as
-Google Fonts. Use **Load remote content** to reload one message with its remote
-content, or **Always trust this sender** to remember a sender. A trusted
-sender's remote content still waits for **Load remote content** when your mail
-server recorded that the message failed DMARC, because the address may be
-forged. Loading remote content can reveal your request to the remote server.
+Ownmail sanitizes email HTML through
+[DOMPurify](https://github.com/cure53/DOMPurify) in a Node.js sidecar before
+displaying it. Form controls in a message are displayed but cannot submit
+anything, and a drop-down list appears as plain text. Remote content blocking is
+enabled by default. It stops every request a message makes for remote images,
+fonts, audio, and video, including CSS and responsive images and fonts from
+services such as Google Fonts. Use **Load remote content** to reload one message
+with its remote content, or **Always trust this sender** to remember a sender. A
+trusted sender's remote content loads by itself only when your mail server
+recorded a DMARC pass for the sender's domain. Without one the address could be
+forged, so the message waits for **Load remote content**. Ownmail reads the
+result from the first `Authentication-Results` header only. If your mail server
+adds several and the DMARC result is not in the first, the message waits too. If
+it adds none, a sender can write one. Loading remote content can reveal your
+request to the remote server.
 
 For live template and Python changes during development, see
 [Running locally](../CONTRIBUTING.md#running-locally).
