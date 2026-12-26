@@ -47,6 +47,7 @@ SENDER = f"Gmail: from: finds mail from a person or an address. {GMAIL}"
 RECIPIENT = f"Vault: to: matches the to, cc and bcc fields. {VAULT}"
 DOMAIN = f"Vault: from:*@solarmora.com finds all mail to or from a domain. {VAULT}"
 ALL_FIELDS = f"Apple Mail on iPhone searches the address fields, subject, body, documents and links. {APPLE_IPHONE}"
+ALT_TEXT = "Undocumented: Gmail found the alt text of images when tried on 2026-12-25."
 SUBJECT = f"Gmail: subject: finds a word or phrase in the subject line. {GMAIL}"
 FILENAME = f"Gmail: filename: finds attachments by name or type, as in filename:homework.txt and filename:pdf. {GMAIL}"
 FILENAME_PARTIAL = f"Vault: filename: supports partial matches and wildcards. {VAULT}"
@@ -137,6 +138,7 @@ MESSAGES = {
         "<p>Boarding</p><p>Gate</p><table><tr><td>Seat</td><td>Zone</td></tr></table>"
         "<ul><li>Passport</li><li>Luggage</li></ul>Terminal<br>Lounge",
     ),
+    "html-image": html("html-image", '<div>Hello<img src="a.png" alt="Midsummer clearance">everyone</div>'),
     "html-link": html("html-link", '<p><a href="https://parcels.example/track/QX77">Follow your parcel</a></p>'),
     "html-alternative": message(
         "html-alternative",
@@ -268,6 +270,9 @@ RECALL = [
     case('"crème brûlée"', "html-entity", ALL_FIELDS),
     case("recipe", "html-entity", ALL_FIELDS),
     case("parcel", "html-link", ALL_FIELDS),
+    case("clearance", "html-image", ALT_TEXT),
+    case("hello", "html-image", ALT_TEXT),
+    case("everyone", "html-image", ALT_TEXT),
     case("boarding", "html-minified", ALL_FIELDS),
     case("zone", "html-minified", ALL_FIELDS),
     case("luggage", "html-minified", ALL_FIELDS),

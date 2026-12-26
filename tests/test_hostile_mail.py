@@ -119,6 +119,23 @@ def test_html_that_lxml_rejects_is_stripped_in_linear_time(markup):
 
 
 @pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+@pytest.mark.parametrize(
+    "markup",
+    [
+        '<img alt="' + "word " * 200_000 + '">',
+        'a<img alt="b">' * 50_000,
+        "<img " + "alt=" * 100_000 + ">",
+        "<img" + " alt=\"x' alt" * 50_000,
+        "<img" + " " * 200_000,
+    ],
+    ids=["long", "many", "repeated", "unclosed", "spaces"],
+)
+def test_image_alt_text_is_read_in_linear_time(prefix, markup):
+    EmailParser._extract_html_text(f"{prefix}<p>{markup}</p>")
+
+
+@pytest.mark.usefixtures("bounded_time")
 @pytest.mark.parametrize("filler", ['"', ",", "\\", ".", "a ", " =?x?q?"])
 def test_long_headers_are_read_in_linear_time(filler):
     value = (filler * 60_000)[:60_000]

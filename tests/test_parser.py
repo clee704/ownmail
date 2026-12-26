@@ -1224,6 +1224,50 @@ class TestParseFileBodyExtraction:
         result = self._multipart(("text/plain", "Partying"), ("text/html", "<p>art</p>"))
         assert result["body"].split() == ["Partying", "art"]
 
+    @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+    @pytest.mark.parametrize(
+        "source,expected",
+        [
+            ('<p>one<img alt="two">three</p>', "one two three"),
+            ("<p>one<img src=a.png ALT='Fish &amp;\n chips'/>two</p>", "one Fish & chips two"),
+            ('<p>pass<img alt="">port in<img alt=" &nbsp;">voice</p>', "passport invoice"),
+            ('<p>pass<img src="pixel.gif">port</p>', "passport"),
+            ('<p>one<img alt="\x01two">three</p>', "one \x01two three"),
+            ('<img alt="Sale">', "Sale"),
+            ('<p>Body</p><script><img alt="hidden"></script><style><img alt="hidden"></style>', "Body"),
+            ('<p>Body</p><div style="display:none">Preview <img alt="banner"></div>', "Body Preview banner"),
+        ],
+    )
+    def test_image_alt_text_is_indexed_in_place(self, prefix, source, expected):
+        raw = f"Content-Type: text/html; charset=utf-8\r\n\r\n{prefix}{source}\r\n".encode()
+        assert EmailParser.parse_file(content=raw)["body"] == expected
+
+    def test_image_alt_text_in_noscript_is_not_indexed(self):
+        raw = b'Content-Type: text/html\r\n\r\n<p>Body</p><noscript><img alt="hidden"></noscript>\r\n'
+        assert EmailParser.parse_file(content=raw)["body"] == "Body"
+
+    def test_image_alt_text_stays_out_of_previews_and_read_text(self):
+        raw = b'Content-Type: text/html\r\n\r\n<p><img alt="Company logo">Your order shipped</p>\r\n'
+        assert EmailParser.parse_file(content=raw)["snippet"] == "Your order shipped"
+        assert EmailParser.parse_file(content=raw, for_reading=True)["body"] == "Your order shipped"
+
+    def test_image_alt_text_is_indexed_beside_a_plain_part(self):
+        html = '<p>View <img alt="Midsummer sale"> online</p>'
+        result = self._multipart(("text/plain", "Read this"), ("text/html", html))
+        assert result["body"].split() == ["Read", "this", "View", "Midsummer", "sale", "online"]
+        assert result["snippet"].strip() == "Read this"
+
+    def test_html_that_adds_only_alt_text_does_not_repeat_the_plain_text(self):
+        html = '<p>One <img alt="logo"> two</p>'
+        result = self._multipart(("text/plain", "One two"), ("text/html", html))
+        assert result["body"].split() == ["One", "two", "logo"]
+
+    def test_attached_page_still_stands_in_for_a_body_of_images(self):
+        page = 'text/html\r\nContent-Disposition: attachment; filename="page.html"'
+        result = self._multipart(("text/html", '<img alt="Banner">'), (page, "<p>saved page</p>"))
+        assert result["body"].split() == ["Banner", "saved", "page"]
+        assert result["snippet"] == "saved page"
+
     def test_attached_page_is_not_indexed_beside_body_text(self):
         """Attachments are searched by name, so their contents must not match."""
         page = 'text/html\r\nContent-Disposition: attachment; filename="page.html"'

@@ -50,6 +50,9 @@ NUMERIC_DATE_RE = re.compile(r"(\d{1,2})\s+(\d{1,2})\s+(\d{2,4})\s+(\d{1,2}):(\d
 STYLE_TAG_RE = re.compile(r"<style[^<>]*>.*?(?:</style>|\Z)", re.DOTALL | re.IGNORECASE)
 SCRIPT_TAG_RE = re.compile(r"<script[^<>]*>.*?(?:</script>|\Z)", re.DOTALL | re.IGNORECASE)
 HTML_TAG_RE = re.compile(r"<[^<>]+>")
+# Start of an image tag, up to its alt text. Matching the rest of the tag would
+# take quadratic time on one that never closes.
+IMAGE_ALT_RE = re.compile(r"""<img(?=\s)[^<>]*?\salt\s*=\s*(?:"([^"<>]*)"|'([^'<>]*)')""", re.IGNORECASE)
 CONDITIONAL_COMMENT = "<!--[if"  # Outlook-only HTML
 BRACKETED_LINK_RE = re.compile(r"<(https?://[^<>\s]+|[^<>\s@]+@[^<>\s@]+)>")
 # Start of a tag that a browser shows as a break between words
@@ -713,6 +716,11 @@ class EmailParser:
         correctly handling style/script blocks and malformed HTML. Block
         elements separate words; inline elements leave a word whole.
         """
+        return EmailParser._extract_html_text(html_content)[0]
+
+    @staticmethod
+    def _extract_html_text(html_content: str) -> tuple[str, str, str]:
+        """Return the text of HTML, that text with image alt text in place, and the alt text alone."""
         # A space before each opening and closing tag covers both edges. Adding
         # it to the source avoids writing text into the tree, where lxml
         # rejects control characters.
@@ -728,17 +736,36 @@ class EmailParser:
                     element.drop_tree()
 
             # Extract text content
-            text = tree.text_content()
+            text = " ".join(tree.text_content().split())
 
-            # Normalize whitespace
-            return " ".join(text.split())
+            # One pass in document order. Joining separate queries with "|"
+            # takes quadratic time.
+            pieces, alts = [], []
+            for node in tree.xpath("descendant-or-self::node()[self::text() or self::img[@alt]]"):
+                if isinstance(node, str):
+                    pieces.append(node)
+                elif alt := node.get("alt").strip():
+                    pieces.append(f" {alt} ")
+                    alts.append(alt)
+            return text, " ".join("".join(pieces).split()), " ".join(" ".join(alts).split())
         except Exception:
             # Fallback to simple regex if lxml fails
             text = STYLE_TAG_RE.sub(" ", html_content)
             text = SCRIPT_TAG_RE.sub(" ", text)
-            text = HTML_TAG_RE.sub("", text)
-            text = html.unescape(text)
-            return " ".join(text.split())
+            alts = []
+
+            def show_alt(image):
+                alt = image[1] or image[2] or ""
+                if not html.unescape(alt).strip():
+                    return image[0]
+                alts.append(alt)
+                return f" {alt} <img "
+
+            with_alts = IMAGE_ALT_RE.sub(show_alt, text)
+            return tuple(
+                " ".join(html.unescape(HTML_TAG_RE.sub("", source)).split())
+                for source in (text, with_alts, " ".join(alts))
+            )
 
     @staticmethod
     def _strip_pasted_html(text: str) -> str:
@@ -765,8 +792,8 @@ class EmailParser:
         Returns:
             Decoded subject, sender, recipients, date_str and body. Indexing returns
             a joined attachments string, thread_inputs and a snippet, and its body
-            holds the text of both the plain and the HTML parts; reading returns
-            an attachment_names list.
+            holds the text of both the plain and the HTML parts, with the alt text
+            of images; reading returns an attachment_names list.
         """
         try:
             raw_content = None
@@ -869,7 +896,7 @@ class EmailParser:
 
         # Extract body text
         text_parts = []  # Plain text, or the whole body of a single-part message
-        html_parts = []
+        html_parts = []  # Results of _extract_html_text
         preview_parts = []
         attachments = []
 
@@ -899,28 +926,29 @@ class EmailParser:
                                 preview_parts.append(text)
                         elif content_type == "text/html":
                             # An attached page stands in only for a missing body
-                            if attached and (text_parts or html_parts):
+                            if attached and preview_parts:
                                 continue
-                            text = EmailParser._strip_html(EmailParser._safe_get_content(part))
-                            if text:
-                                html_parts.append(text)
-                                if not "".join(preview_parts).strip():
-                                    preview_parts = [text]
+                            extracted = EmailParser._extract_html_text(EmailParser._safe_get_content(part))
+                            html_parts.append(extracted)
+                            text = extracted[0]
+                            if text and not "".join(preview_parts).strip():
+                                preview_parts = [text]
                     except Exception:
                         continue
             else:
                 text = EmailParser._safe_get_content(msg)
                 if text:
+                    indexed_text = text
                     if msg.get_content_type() == "text/html":
-                        text = EmailParser._strip_html(text)
-                    text_parts.append(text)
+                        text, indexed_text, _ = EmailParser._extract_html_text(text)
+                    text_parts.append(indexed_text)
                     preview_parts.append(text)
         except Exception:
             pass
 
         # Repeating the plain text would grow the index without adding a match
         indexed_words = f" {' '.join(' '.join(text_parts).split())} "
-        new_html_parts = [text for text in html_parts if f" {text} " not in indexed_words]
+        new_html_parts = [alts if f" {text} " in indexed_words else with_alts for text, with_alts, alts in html_parts]
         preview = "\n".join(preview_parts)
 
         return {
@@ -928,7 +956,7 @@ class EmailParser:
             "sender": sender,
             "recipients": recipients_str,
             "date_str": date_str,
-            "body": "\n".join([*text_parts, *new_html_parts]),
+            "body": "\n".join([*text_parts, *filter(None, new_html_parts)]),
             "snippet": preview[:200] + "..." if len(preview) > 200 else preview,
             "attachments": ", ".join(attachments),
             "thread_inputs": derive_thread_inputs(msg),
