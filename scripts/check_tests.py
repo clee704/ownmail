@@ -10,12 +10,12 @@ FULL = ("full", ["pytest", "--cov=ownmail", "-q", "-n", "auto", "--dist", "loadf
 SMOKE = {"tests/test_parser.py", "tests/test_config.py"}
 # Leave shared infrastructure, storage, account access and security boundaries on the full gate.
 IMPACT = {
-    "ownmail/query.py": "query filter_groups exact_quotes joined_words boolean_search search_recall search_timezone search_json active_search conversations",
+    "ownmail/query.py": "query filter_groups exact_quotes joined_words boolean_search search_recall search_timezone search_json active_search conversations search_text",
     "ownmail/search_text.py": "search_text exact_quotes joined_words search_recall active_search boolean_search spelling",
     "ownmail/spelling.py": "spelling exact_quotes joined_words search_recall search_text",
-    "ownmail/active_search.py": "active_search exact_quotes active_web active_cache conversations search_recall spelling",
+    "ownmail/active_search.py": "active_search exact_quotes active_web active_cache conversations search_recall spelling owned_lookup",
     "ownmail/conversations.py": "conversations conversation_lists active_search search_recall",
-    "ownmail/parser.py": "body_charset legacy_charset raw_header_bytes unknown_charset attachment_text fixtures integration message_render",
+    "ownmail/parser.py": "body_charset legacy_charset raw_header_bytes unknown_charset attachment_text fixtures integration message_render hostile_mail",
     "ownmail/legacy_charset.py": "legacy_charset body_charset windows1252 undeclared_korean_utf8 undeclared_western",
     "ownmail/charsets.py": "legacy_charset body_charset windows1252 unknown_charset encoding_audit",
     "ownmail/terminal.py": "terminal cli download_progress",
@@ -23,10 +23,10 @@ IMPACT = {
     "ownmail/static/style.css": "ui_shell list_density list_selection reader_navigation reader_scroll reader_spacing download_ui label_editor",
     "ownmail/static/app-shell.js": "ui_shell home_screen_recovery loading_navigation sender_navigation",
     "ownmail/static/email-reader.js": "reader_navigation reader_scroll reader_privacy image_blocking message_actions",
-    "ownmail/static/result-state.js": "message_actions loading_navigation reader_navigation conversation_lists",
+    "ownmail/static/result-state.js": "message_actions loading_navigation reader_navigation conversation_lists home_screen_recovery",
     "ownmail/static/downloads.js": "download_ui web_downloads csrf_browser",
     "ownmail/static/conversations.js": "conversation_lists list_selection loading_navigation",
-    "ownmail/static/label-editor.js": "label_editor label_routes csrf_browser",
+    "ownmail/static/label-editor.js": "label_editor label_routes csrf_browser message_actions",
     "ownmail/static/message-actions.js": "message_actions reader_navigation csrf_browser",
     "ownmail/static/message-print.js": "message_print_isolation message_frame_isolation",
     "ownmail/static/email-contrast.js": "email_contrast reader_body_style reader_fonts",
@@ -37,8 +37,8 @@ IMPACT = {
     "ownmail/templates/_list_selection.html": "list_selection conversation_lists message_actions",
     "ownmail/templates/_search_field.html": "ui_shell loading_navigation sender_navigation web",
     "ownmail/templates/search.html": "web ui_shell loading_navigation conversation_lists list_selection spelling",
-    "ownmail/templates/help.html": "web ui_shell",
-    "ownmail/templates/pdf.html": "pdf_export pdf_export_cli",
+    "ownmail/templates/help.html": "web ui_shell database",
+    "ownmail/templates/pdf.html": "pdf_export pdf_export_cli message_print_isolation",
 }
 
 
