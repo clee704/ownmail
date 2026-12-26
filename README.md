@@ -205,10 +205,19 @@ ownmail search "dinner (tonight OR movie) -cancelled"
 
 Words also match their other forms: `reservation` finds "reserved". Quotes match
 only the words as typed, next to each other and in that order, ignoring capital
-letters, accents and punctuation. If the search index is from an older version,
-quotes match other forms too until you run `ownmail rebuild`. A `*` at the end
+letters, accents and punctuation. If the search index is from before exact
+quotes, they match other forms too until you run `ownmail rebuild`. A `*` at the end
 of a quoted `to:`, `subject:` or `attachment:` value still makes the last word a
 prefix.
+
+A word with one hyphen and the same word without it find each other: `wi-fi`
+finds "wifi", and `wifi` finds "wi-fi". This applies to words made of letters
+only, so dates and numbers match as written, and not to addresses or file names
+such as `my-shop.com` and `e-ticket.pdf`. `"wifi"` in quotes finds only
+"wifi", and `"wi-fi"` finds "wi-fi" and "wi fi". A quoted
+prefix also finds the joined form: `subject:"etick*"` finds "E-Ticket". In
+messages indexed by an older version, `wifi` does not find "wi-fi" until you run
+`ownmail rebuild`.
 
 ```bash
 ownmail search '"hotel reservation"'

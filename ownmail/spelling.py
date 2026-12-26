@@ -15,7 +15,7 @@ from string import ascii_lowercase
 
 from ownmail.active_search import search_matches
 from ownmail.parser import EmailParser
-from ownmail.search_text import exact_text, search_text
+from ownmail.search_text import exact_text, joined_words, search_text
 
 # The index column that each text filter searches
 _COLUMNS = {
@@ -101,7 +101,7 @@ def _count(databases: list, column: str, words: list[str], exact: bool) -> dict[
     """Add up the messages that a search for each word finds in the archive and the Active cache."""
     totals = {}
     for database in databases:
-        form = exact_text if exact and not database.has_outdated_index() else search_text
+        form = exact_text if exact and database.has_exact_words() else search_text
         terms = {column + form(word): word for word in words}
         for term, count in database.count_terms(list(terms)).items():
             totals[terms[term]] = totals.get(terms[term], 0) + count
@@ -139,7 +139,8 @@ def _as_written(archive, email_ids: list[str], typed: str, candidate: str) -> st
     for _, path in sorted(files)[:_MAX_READ]:
         parsed = EmailParser.parse_file(filepath=path)
         text = " ".join(parsed.get(key) or "" for key in ("subject", "sender", "recipients", "body", "attachments"))
-        words = {word for word in re.findall(r"[^\W_]+", search_text(text)) if _CORRECTABLE.fullmatch(word)}
+        text = search_text(text)
+        words = {word for word in re.findall(r"[^\W_]+", text) + joined_words(text) if _CORRECTABLE.fullmatch(word)}
         if candidate in words:
             return candidate
         forms.update(word for word in words if word[:3] == candidate[:3])
