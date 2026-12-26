@@ -215,8 +215,8 @@ finds "wifi", and `wifi` finds "wi-fi". This applies to words made of letters
 only, so dates and numbers match as written, and not to addresses or file names
 such as `my-shop.com` and `e-ticket.pdf`. `"wifi"` in quotes finds only
 "wifi", and `"wi-fi"` finds "wi-fi" and "wi fi". A quoted
-prefix also finds the joined form: `subject:"etick*"` finds "E-Ticket". With an
-index from an older version, `wifi` does not find "wi-fi" until you run
+prefix also finds the joined form: `subject:"etick*"` finds "E-Ticket". In
+messages indexed by an older version, `wifi` does not find "wi-fi" until you run
 `ownmail rebuild`.
 
 ```bash
