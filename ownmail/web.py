@@ -36,6 +36,7 @@ from ownmail.parser import (
     extract_attachment_filename,
 )
 from ownmail.query import parse_query
+from ownmail.spelling import suggest_query
 from ownmail.web_csrf import register_csrf_protection, resolve_allowed_origins
 from ownmail.web_downloads import (
     DOWNLOAD_INTERVALS,
@@ -1124,9 +1125,16 @@ def create_app(
                 for msg_id, _, subject, sender, date_str, snippet, has_attachments in raw_results
             ]
 
+        # A later page can be empty although the search has results
+        suggestion = None
+        if query and page == 1 and not results and not search_error:
+            links = {i["cache_id"]: i["archive_id"] for i in get_active_infos().values() if i["archive_id"]}
+            suggestion = suggest_query(archive, query, links, tz=app.config.get("timezone"))
+
         search_time = time.time() - search_start
         return render_template(
             "search.html",
+            suggestion=suggestion,
             stats=stats,
             query=query,
             results=results,

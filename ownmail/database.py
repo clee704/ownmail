@@ -1217,7 +1217,7 @@ class ArchiveDatabase:
             _active: Keep only the emails in _active_ids (True) or only the others (False)
             _with_order: Append each row's sort value and break ties by email_id
             _raise_fts_errors: Raise ValueError instead of returning no matches for invalid FTS
-            _matches_only: Return (email_id, email_date, rank) for every match, unordered;
+            _matches_only: Return (email_id, email_date, rank) for up to limit matches, unordered;
                 rank is None unless sorting a text search by relevance
             _only_ids: Consider only these emails
 
@@ -1387,8 +1387,9 @@ class ArchiveDatabase:
                     {fts_join}
                     {join_sql}
                     WHERE {fts_match}{where_sql}
+                    LIMIT ?
                     """,
-                    ([fts_query] if fts_match else []) + params,
+                    ([fts_query] if fts_match else []) + params + [limit],
                     _raise_fts_errors,
                 )
 
@@ -1444,6 +1445,28 @@ class ArchiveDatabase:
                 results = self._search_rows(conn, sql, query_params, _raise_fts_errors)
 
             return results
+
+    def count_terms(self, terms: list[str]) -> dict[str, int]:
+        """Count the messages that hold each FTS5 term, up to 10,000.
+
+        Leaves out terms that occur in no message, or only in trashed or deleted ones.
+        """
+        counts = {}
+        with self._connect() as conn:
+            for term in terms:
+                count = conn.execute(
+                    "SELECT count(*) FROM (SELECT 1 FROM emails_fts WHERE emails_fts MATCH ? LIMIT 10000)", (term,)
+                ).fetchone()[0]
+                if (
+                    count
+                    and conn.execute(
+                        """SELECT 1 FROM emails_fts f JOIN emails e ON e.rowid = f.rowid
+                           WHERE f.emails_fts MATCH ? AND e.trashed_at IS NULL LIMIT 1""",
+                        (term,),
+                    ).fetchone()
+                ):
+                    counts[term] = count
+        return counts
 
     # -------------------------------------------------------------------------
     # Statistics

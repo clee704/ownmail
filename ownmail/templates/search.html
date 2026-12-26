@@ -119,7 +119,7 @@
             </div>
             {% endif %}
     {% elif query %}
-        <div class="ownmail-no-results"><h3>No results found for "{{ query }}"</h3><p>Try fewer search terms or <a href="/help">check the search syntax</a>.</p><a class="ownmail-empty-action" href="/">Show all mail</a></div>
+        <div class="ownmail-no-results"><h3>No results found for "{{ query }}"</h3>{% if suggestion %}<p class="ownmail-suggestion">Did you mean: <a href="/search?q={{ suggestion | urlencode }}&amp;sort={{ sort }}" onclick="showLoading(event)">{{ suggestion }}</a></p>{% endif %}<p>Try fewer search terms or <a href="/help">check the search syntax</a>.</p><a class="ownmail-empty-action" href="/">Show all mail</a></div>
     {% else %}
         <div class="ownmail-no-results"><h3>No archived mail yet</h3><p>Messages will appear here after you sync or import mail.</p><a class="ownmail-empty-action" href="https://github.com/clee704/ownmail#quick-start">Set up your archive</a></div>
     {% endif %}

@@ -257,6 +257,7 @@ span.ownmail-email-sender { pointer-events: none; }
 .ownmail-no-results { padding: 64px var(--ownmail-space-5); text-align: center; color: var(--ownmail-secondary); }
 .ownmail-no-results h3 { color: var(--ownmail-text); font-size: var(--ownmail-text-md); font-weight: 500; margin: 0 0 var(--ownmail-space-2); }
 .ownmail-no-results p { margin: var(--ownmail-space-2) 0; }
+.ownmail-no-results .ownmail-suggestion { color: var(--ownmail-text); font-size: var(--ownmail-text-md); overflow-wrap: anywhere; }
 .ownmail-search-error, .ownmail-action-status { padding: var(--ownmail-space-3) var(--ownmail-space-4); color: var(--ownmail-danger); background: var(--ownmail-danger-soft); border-bottom: 1px solid var(--ownmail-border); }
 .ownmail-index-notice { margin: 0; padding: var(--ownmail-space-3) var(--ownmail-space-4); color: var(--ownmail-warning); background: var(--ownmail-warning-soft); border-bottom: 1px solid var(--ownmail-border); }
 .ownmail-search-error p { margin: var(--ownmail-space-2) 0 0; }
