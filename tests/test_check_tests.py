@@ -28,8 +28,8 @@ def repo(tmp_path, monkeypatch):
     git("init", "-q")
     Path("tests").mkdir()
     Path("tests/test_case.py").write_text("def test_case(): pass\n")
-    Path("README.md").write_text("Example\n")
-    git("add", "README.md", "tests/test_case.py")
+    Path("SECURITY.md").write_text("Example\n")
+    git("add", "SECURITY.md", "tests/test_case.py")
     git("commit", "-qm", "initial")
     return git
 
@@ -39,7 +39,7 @@ def preview(*args):
 
 
 def test_push_uses_committed_range_and_requires_coverage_without_base(repo, monkeypatch):
-    Path("README.md").write_text("Updated\n")
+    Path("SECURITY.md").write_text("Updated\n")
     repo("commit", "-qam", "docs")
     assert preview("--hook") == FULL
     monkeypatch.setenv("PRE_COMMIT_FROM_REF", "HEAD~")
@@ -98,6 +98,11 @@ def test_impact_includes_smoke_and_changed_tests(repo):
     ]
     Path("ownmail/database.py").touch()
     assert preview() == FULL
+
+
+def test_readme_change_selects_the_test_of_its_examples(repo):
+    Path("README.md").touch()
+    assert "tests/test_database.py" in preview().split()
 
 
 def test_broad_change_needs_coverage(repo):

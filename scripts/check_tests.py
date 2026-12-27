@@ -39,6 +39,8 @@ IMPACT = {
     "ownmail/templates/search.html": "web ui_shell loading_navigation conversation_lists list_selection spelling",
     "ownmail/templates/help.html": "web ui_shell database",
     "ownmail/templates/pdf.html": "pdf_export pdf_export_cli message_print_isolation",
+    # A test runs the search examples of the README.
+    "README.md": "database",
 }
 
 
@@ -79,10 +81,10 @@ def select_tests(paths: set[str]) -> tuple[str, list[str]]:
     tests = set()
     sources = set()
     for path in paths:
-        if path.startswith(("docs/", "backlog/")) or ("/" not in path and path.endswith(".md")):
-            continue
         if path in IMPACT:
             sources.add(path)
+        elif path.startswith(("docs/", "backlog/")) or ("/" not in path and path.endswith(".md")):
+            continue
         elif re.fullmatch(r"tests/test_\w+\.py", path) and path != "tests/test_scan_outgoing.py":
             tests.add(path)
         else:
