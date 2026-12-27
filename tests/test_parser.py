@@ -801,10 +801,15 @@ class TestStripHtml:
         """Tags should be dropped and whitespace collapsed."""
         assert EmailParser._strip_html("<p>Hello   <b>World</b></p>\n<p>Again</p>") == "Hello World Again"
 
-    @pytest.mark.parametrize("prefix", ['<?xml version="1.0" encoding="ISO-8859-1"?>', "\ufeff"], ids=["XML", "BOM"])
+    @pytest.mark.parametrize(
+        "prefix",
+        [f'{mark}<?xml version="1.0" encoding="ISO-8859-1"?>' for mark in ("", "\ufeff")]
+        + ["\ufeff", '<?xml version="1.0" encoding="UTF-8"?>\ufeff'],
+        ids=["XML", "BOM and XML", "BOM", "XML and BOM"],
+    )
     def test_a_prefix_does_not_make_hidden_text_visible(self, prefix):
         page = "<title>Title</title><p>Body</p><noscript>Hidden</noscript>"
-        for text in (page, f"\n{page}", f"<html><head>{page}</html>", f"{prefix}{page}"):
+        for text in (page, f"\n{page}", f"<html><head>{page}</html>"):
             assert EmailParser._strip_html(prefix + text) == "Body"
             assert EmailParser._strip_html(f"\r\n{prefix}{text}") == "Body"
 

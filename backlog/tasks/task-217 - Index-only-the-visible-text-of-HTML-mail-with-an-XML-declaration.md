@@ -4,7 +4,7 @@ title: Index only the visible text of HTML mail with an XML declaration
 status: Done
 assignee: []
 created_date: '2026-12-26 09:17'
-updated_date: '2026-12-27 00:20'
+updated_date: '2026-12-27 00:27'
 labels:
   - search
   - parser
@@ -34,4 +34,7 @@ lxml refuses a decoded HTML string that starts with an XML encoding declaration,
 - The reader and the PDF export give lxml only sanitized HTML, and DOMPurify drops the declaration, so they had no defect.
 - INDEX_FORMAT is 5, so one `ownmail rebuild` reads existing mail again. Formats 3 and 4 keep exact quotes until then.
 - The regex fallback stays for HTML in which lxml finds no document. Its tests now make the lxml call fail, because the declaration no longer reaches it.
+
+- `parse_html` drops the declaration too, because a byte order mark can follow it.
+- `ownmail rebuild` leaves the Active cache alone. Its index is renewed when the cache is next opened, which README.md and docs/archive.md now say.
 <!-- SECTION:NOTES:END -->

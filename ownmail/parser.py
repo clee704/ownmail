@@ -66,6 +66,7 @@ BLOCK_TAG_RE = re.compile(
 )
 CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 
+HTML_PREFIX_RE = re.compile(r"\A[\s\ufeff]*(?:<\?xml[^>]*>[\s\ufeff]*)?")
 NOT_UTF8_CONTINUATION_BYTES = bytes(b for b in range(256) if not 0x80 <= b <= 0xBF)
 ASCII_AND_HANGUL_RE = re.compile(r"[\x00-\x7f가-힣]*")
 
@@ -432,10 +433,10 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
 def parse_html(text: str):
     """Parse decoded HTML with lxml and return its html element.
 
-    lxml refuses a string that starts with an XML encoding declaration, so a
-    space goes first. After a byte order mark, the page title would count as body text.
+    lxml refuses a string that starts with an XML encoding declaration. After a
+    byte order mark, the page title would count as body text.
     """
-    return lxml_html.document_fromstring(" " + text.lstrip(" \t\r\n\f\v\ufeff"))
+    return lxml_html.document_fromstring(HTML_PREFIX_RE.sub(" ", text, count=1))
 
 
 class EmailParser:
