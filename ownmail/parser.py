@@ -430,8 +430,12 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
 
 
 def parse_html(text: str):
-    """Parse decoded HTML with lxml, which refuses a string that starts with an XML encoding declaration."""
-    return lxml_html.fromstring(" " + text)
+    """Parse decoded HTML with lxml and return its html element.
+
+    lxml refuses a string that starts with an XML encoding declaration, so a
+    space goes first. After a byte order mark, the page title would count as body text.
+    """
+    return lxml_html.document_fromstring(" " + text.lstrip(" \t\r\n\f\v\ufeff"))
 
 
 class EmailParser:
@@ -746,17 +750,15 @@ class EmailParser:
         # A space before each opening and closing tag covers both edges. Adding
         # it to the source avoids writing text into the tree, where lxml
         # rejects control characters.
-        # After a byte order mark, the page title would count as body text.
-        html_content = BLOCK_TAG_RE.sub(" <", html_content.lstrip("\ufeff"))
+        html_content = BLOCK_TAG_RE.sub(" <", html_content)
         try:
             # Parse HTML with lxml (handles malformed HTML well)
             tree = parse_html(html_content)
 
             # Remove elements that shouldn't contribute text
             for element in tree.xpath("//style | //script | //head | //noscript"):
-                if element.getparent() is not None:
-                    # Tail text follows the hidden subtree and remains visible.
-                    element.drop_tree()
+                # Tail text follows the hidden subtree and remains visible.
+                element.drop_tree()
 
             # Extract text content
             text = " ".join(tree.text_content().split())

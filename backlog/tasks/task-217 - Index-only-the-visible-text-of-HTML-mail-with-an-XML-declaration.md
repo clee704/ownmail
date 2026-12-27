@@ -4,7 +4,7 @@ title: Index only the visible text of HTML mail with an XML declaration
 status: Done
 assignee: []
 created_date: '2026-12-26 09:17'
-updated_date: '2026-12-27 00:04'
+updated_date: '2026-12-27 00:20'
 labels:
   - search
   - parser
@@ -29,7 +29,8 @@ lxml refuses a decoded HTML string that starts with an XML encoding declaration,
 
 <!-- SECTION:NOTES:BEGIN -->
 - lxml refuses a decoded string only if the XML declaration stands at its very start, so `parse_html` in parser.py puts a space before it. Message bodies, attached HTML files and the snippet cleanup of the web interface use it.
-- A UTF-8 byte order mark before the page made its title count as body text in the same way, and is now removed.
+- `parse_html` also removes a leading UTF-8 byte order mark and the white space around it. The mark made the page title count as body text.
+- `parse_html` returns the html element of the page. The shorter form that lxml offers can return a hidden element itself as the root, so a page with only a style, script or noscript element was indexed with its contents.
 - The reader and the PDF export give lxml only sanitized HTML, and DOMPurify drops the declaration, so they had no defect.
 - INDEX_FORMAT is 5, so one `ownmail rebuild` reads existing mail again. Formats 3 and 4 keep exact quotes until then.
 - The regex fallback stays for HTML in which lxml finds no document. Its tests now make the lxml call fail, because the declaration no longer reaches it.

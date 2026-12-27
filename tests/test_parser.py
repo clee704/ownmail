@@ -806,6 +806,22 @@ class TestStripHtml:
         page = "<title>Title</title><p>Body</p><noscript>Hidden</noscript>"
         for text in (page, f"\n{page}", f"<html><head>{page}</html>", f"{prefix}{page}"):
             assert EmailParser._strip_html(prefix + text) == "Body"
+            assert EmailParser._strip_html(f"\r\n{prefix}{text}") == "Body"
+
+    @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'])
+    @pytest.mark.parametrize(
+        "hidden",
+        [
+            "<style>.word{}</style>",
+            "<script>word</script>",
+            '<noscript>word<img alt="word"></noscript>',
+            "<!-- word -->",
+            "<?word word?>",
+        ],
+    )
+    def test_a_page_with_only_a_hidden_element_has_no_text(self, prefix, hidden):
+        for page in (f"<html><body>{hidden}</body></html>", hidden):
+            assert EmailParser._extract_html_text(prefix + page) == ("", "", "")
 
     def test_drops_style_and_script_content(self):
         """style/script/head contents must not appear in the text."""
@@ -864,7 +880,7 @@ class TestStripHtml:
         from unittest.mock import patch
 
         html = "<style>p{color:red}</style><script>x</script><p>Hello &amp; bye</p>"
-        with patch("ownmail.parser.lxml_html.fromstring", side_effect=ValueError("bad html")):
+        with patch("ownmail.parser.parse_html", side_effect=ValueError("bad html")):
             result = EmailParser._strip_html(html)
         assert result == "Hello & bye"
 
