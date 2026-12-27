@@ -1,10 +1,10 @@
 ---
 id: TASK-229
 title: Report an IMAP folder whose search fails
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-27 01:32'
-updated_date: '2026-12-27 14:13'
+updated_date: '2026-12-27 14:22'
 labels:
   - imap
 dependencies: []
@@ -40,5 +40,7 @@ A failed SEARCH (a NO or BAD answer) now adds the folder to uncertain_folders, t
 
 Choice: a folder that only provides labels (an excluded folder, or a Gmail label) is named in the output and keeps its position, but does not count as an error. An error there would stop every run from storing its state while no mail can be missed.
 
-Next action: run the smoke and push checks on the commit, then hand over for the merge.
+Checks: the new tests failed before the change. tests/test_imap_provider.py (302 tests), the smoke tests and the push checks from 2ff1782, with the full suite and coverage, passed.
+
+Next action: none after the merge.
 <!-- SECTION:NOTES:END -->
