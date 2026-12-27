@@ -801,6 +801,12 @@ class TestStripHtml:
         """Tags should be dropped and whitespace collapsed."""
         assert EmailParser._strip_html("<p>Hello   <b>World</b></p>\n<p>Again</p>") == "Hello World Again"
 
+    @pytest.mark.parametrize("prefix", ['<?xml version="1.0" encoding="ISO-8859-1"?>', "\ufeff"], ids=["XML", "BOM"])
+    def test_a_prefix_does_not_make_hidden_text_visible(self, prefix):
+        page = "<title>Title</title><p>Body</p><noscript>Hidden</noscript>"
+        for text in (page, f"\n{page}", f"<html><head>{page}</html>", f"{prefix}{page}"):
+            assert EmailParser._strip_html(prefix + text) == "Body"
+
     def test_drops_style_and_script_content(self):
         """style/script/head contents must not appear in the text."""
         html = "<html><head><title>T</title></head><body><style>p{color:red}</style>"
@@ -821,7 +827,7 @@ class TestStripHtml:
     def test_preserves_visible_tails_of_removed_elements(self, source, expected):
         assert EmailParser._strip_html(source) == expected
 
-    @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+    @pytest.mark.usefixtures("html_reader")
     @pytest.mark.parametrize(
         "source,expected",
         [
@@ -834,13 +840,13 @@ class TestStripHtml:
             ("<div>Hello<h1>Title</h1>World<hr>End</div>", "Hello Title World End"),
         ],
     )
-    def test_separates_words_in_adjacent_blocks(self, prefix, source, expected):
-        assert EmailParser._strip_html(prefix + source) == expected
+    def test_separates_words_in_adjacent_blocks(self, source, expected):
+        assert EmailParser._strip_html(source) == expected
 
-    @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
-    def test_keeps_a_word_split_by_inline_markup(self, prefix):
+    @pytest.mark.usefixtures("html_reader")
+    def test_keeps_a_word_split_by_inline_markup(self):
         source = '<p>in<b>voice</b> <span>pass<a href="#">port</a></span> 1<sup>st</sup> long<wbr>word</p>'
-        assert EmailParser._strip_html(prefix + source) == "invoice passport 1st longword"
+        assert EmailParser._strip_html(source) == "invoice passport 1st longword"
 
     def test_separates_blocks_around_control_characters(self):
         """lxml refuses to store these characters, so the text must not be written back to the tree."""
@@ -1224,7 +1230,7 @@ class TestParseFileBodyExtraction:
         result = self._multipart(("text/plain", "Partying"), ("text/html", "<p>art</p>"))
         assert result["body"].split() == ["Partying", "art"]
 
-    @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+    @pytest.mark.usefixtures("html_reader")
     @pytest.mark.parametrize(
         "source,expected",
         [
@@ -1238,9 +1244,17 @@ class TestParseFileBodyExtraction:
             ('<p>Body</p><div style="display:none">Preview <img alt="banner"></div>', "Body Preview banner"),
         ],
     )
-    def test_image_alt_text_is_indexed_in_place(self, prefix, source, expected):
-        raw = f"Content-Type: text/html; charset=utf-8\r\n\r\n{prefix}{source}\r\n".encode()
+    def test_image_alt_text_is_indexed_in_place(self, source, expected):
+        raw = f"Content-Type: text/html; charset=utf-8\r\n\r\n{source}\r\n".encode()
         assert EmailParser.parse_file(content=raw)["body"] == expected
+
+    @pytest.mark.parametrize("declared", ["utf-8", "windows-1252"])
+    def test_an_xml_declaration_does_not_change_the_indexed_text(self, declared):
+        page = "<html><head><title>Title</title></head><body>Café<noscript>Hidden</noscript></body></html>"
+        for prefix in ("", f'<?xml version="1.0" encoding="{declared}"?>\n'):
+            raw = "Content-Type: text/html; charset=utf-8\n\n" + prefix + page
+            parsed = EmailParser.parse_file(content=raw.encode())
+            assert parsed["body"] == parsed["snippet"] == "Café"
 
     def test_image_alt_text_in_noscript_is_not_indexed(self):
         raw = b'Content-Type: text/html\r\n\r\n<p>Body</p><noscript><img alt="hidden"></noscript>\r\n'

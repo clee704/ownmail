@@ -429,6 +429,11 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
     return payload.decode("utf-8", errors="replace")
 
 
+def parse_html(text: str):
+    """Parse decoded HTML with lxml, which refuses a string that starts with an XML encoding declaration."""
+    return lxml_html.fromstring(" " + text)
+
+
 class EmailParser:
     """Parse .eml files for indexing. Handles malformed emails gracefully."""
 
@@ -741,10 +746,11 @@ class EmailParser:
         # A space before each opening and closing tag covers both edges. Adding
         # it to the source avoids writing text into the tree, where lxml
         # rejects control characters.
-        html_content = BLOCK_TAG_RE.sub(" <", html_content)
+        # After a byte order mark, the page title would count as body text.
+        html_content = BLOCK_TAG_RE.sub(" <", html_content.lstrip("\ufeff"))
         try:
             # Parse HTML with lxml (handles malformed HTML well)
-            tree = lxml_html.fromstring(html_content)
+            tree = parse_html(html_content)
 
             # Remove elements that shouldn't contribute text
             for element in tree.xpath("//style | //script | //head | //noscript"):

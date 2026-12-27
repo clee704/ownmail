@@ -621,6 +621,12 @@ class TestWebCleanSnippetTextV3:
         assert "{" not in result
         assert "}" not in result
 
+    def test_clean_snippet_hides_the_title_after_an_xml_declaration(self):
+        from ownmail.web import _clean_snippet_text
+
+        page = "<html><head><title>Title</title></head><body>Body</body></html>"
+        assert _clean_snippet_text(f'<?xml version="1.0" encoding="UTF-8"?>{page}').strip() == "Body"
+
     def test_clean_snippet_empty(self):
         """Test with empty string."""
         from ownmail.web import _clean_snippet_text

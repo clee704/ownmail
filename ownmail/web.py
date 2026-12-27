@@ -36,6 +36,7 @@ from ownmail.parser import (
     MESSAGE_POLICY,
     EmailParser,
     extract_attachment_filename,
+    parse_html,
 )
 from ownmail.query import parse_query
 from ownmail.spelling import suggest_query
@@ -371,9 +372,7 @@ def _clean_snippet_text(text: str) -> str:
     # Strip HTML tags using lxml (handles malformed/truncated tags properly)
     if "<" in text:
         try:
-            from lxml import html as lxml_html
-
-            tree = lxml_html.fromstring(text)
+            tree = parse_html(text)
             # Remove elements that shouldn't contribute text,
             # preserving tail text (text after the closing tag)
             for element in tree.xpath("//style | //script | //head | //noscript"):

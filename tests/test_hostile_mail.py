@@ -178,8 +178,7 @@ def test_html_that_lxml_rejects_is_stripped_in_linear_time(markup):
     EmailParser._strip_html("<!--" + markup * (200_000 // len(markup)))
 
 
-@pytest.mark.usefixtures("bounded_time")
-@pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+@pytest.mark.usefixtures("bounded_time", "html_reader")
 @pytest.mark.parametrize(
     "markup",
     [
@@ -191,8 +190,8 @@ def test_html_that_lxml_rejects_is_stripped_in_linear_time(markup):
     ],
     ids=["long", "many", "repeated", "unclosed", "spaces"],
 )
-def test_image_alt_text_is_read_in_linear_time(prefix, markup):
-    EmailParser._extract_html_text(f"{prefix}<p>{markup}</p>")
+def test_image_alt_text_is_read_in_linear_time(markup):
+    EmailParser._extract_html_text(f"<p>{markup}</p>")
 
 
 @pytest.mark.usefixtures("bounded_time")
