@@ -198,3 +198,13 @@ def test_hyphens_are_read_in_linear_time(part):
     prepared = index_text(text)
     assert time.process_time() - started < 10
     assert len(prepared) < 4 * len(text)
+
+
+def test_an_index_of_the_previous_format_keeps_exact_quotes(tmp_path):
+    archive = EmailArchive(tmp_path / "archive", {})
+    for body in ("One hotel.", "Two hotels."):
+        add_mail(archive, tmp_path, body)
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE sync_state SET value = '4' WHERE key = 'search_index'")
+    assert archive.db.has_outdated_index()
+    assert len(found(archive.db, '"hotel"')) == 1

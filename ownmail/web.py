@@ -36,6 +36,8 @@ from ownmail.parser import (
     MESSAGE_POLICY,
     EmailParser,
     extract_attachment_filename,
+    parse_html,
+    read_lone_file,
 )
 from ownmail.query import parse_query
 from ownmail.spelling import suggest_query
@@ -379,23 +381,8 @@ def _clean_snippet_text(text: str) -> str:
     # Strip HTML tags using lxml (handles malformed/truncated tags properly)
     if "<" in text:
         try:
-            from lxml import html as lxml_html
-
-            tree = lxml_html.fromstring(text)
-            # Remove elements that shouldn't contribute text,
-            # preserving tail text (text after the closing tag)
-            for element in tree.xpath("//style | //script | //head | //noscript"):
-                tail = element.tail
-                parent = element.getparent()
-                if parent is not None:
-                    if tail:
-                        prev = element.getprevious()
-                        if prev is not None:
-                            prev.tail = (prev.tail or "") + tail
-                        else:
-                            parent.text = (parent.text or "") + tail
-                    parent.remove(element)
-            text = tree.text_content()
+            # Plain text can mention a <title> tag
+            text = parse_html(text, hide_titles=False).text_content()
         except Exception:
             # Fallback: simple regex if lxml fails
             text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.DOTALL | re.IGNORECASE)
@@ -1481,7 +1468,7 @@ def create_app(
         with open(filepath, "rb") as f:
             msg = email.message_from_binary_file(f, policy=MESSAGE_POLICY)
 
-        parts = _attachment_parts(msg)
+        parts = _attachment_parts(msg, read_lone_file(msg))
         if index >= len(parts):
             abort(404)
         part = parts[index]

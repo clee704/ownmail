@@ -6,8 +6,16 @@ import re
 from html.parser import HTMLParser
 from urllib.parse import quote
 
+from ownmail.attachment_text import HTML
 from ownmail.charsets import codec_name, decode_bytes
-from ownmail.parser import MESSAGE_POLICY, _decode_body, extract_attachment_filename, is_attachment, replace_surrogates
+from ownmail.parser import (
+    MESSAGE_POLICY,
+    _decode_body,
+    extract_attachment_filename,
+    is_attachment,
+    read_lone_file,
+    replace_surrogates,
+)
 
 # Shown in place of a blocked <img> so it keeps its authored size instead of
 # collapsing to its alt text
@@ -414,7 +422,8 @@ def _message_body(msg) -> dict:
     body_html = None
     body_parts = []  # Collect text parts from top-level only
     embedded_messages = []  # Collect embedded message/rfc822 for digests
-    attachments = [_attachment_entry(part) for part in _attachment_parts(msg)]
+    lone = read_lone_file(msg)
+    attachments = [_attachment_entry(part) for part in _attachment_parts(msg, lone)]
     cid_images = {}  # Content-ID -> data URI mapping
 
     if msg.is_multipart():
@@ -512,6 +521,11 @@ def _message_body(msg) -> dict:
                     header_lines.append(f"Reply-To: {emb['reply_to']}")
                 headers = "\n".join(header_lines)
                 body += separator + headers + "\n\n" + emb["body"]
+    elif lone:
+        if lone.kind == HTML:
+            body_html = lone.text
+        else:
+            body = lone.text or ""
     else:
         payload = msg.get_payload(decode=True)
         if payload:
@@ -567,8 +581,10 @@ def _inline_content_type(part) -> str | None:
     return content_type
 
 
-def _attachment_parts(msg) -> list:
-    """Return the attachment parts in the order detail links number them."""
+def _attachment_parts(msg, lone) -> list:
+    """Return the attachment parts in the order detail links number them. lone is from read_lone_file."""
+    if lone:
+        return [msg] if lone.filename else []
     return [part for part in _message_parts(msg) if is_attachment(part)]
 
 

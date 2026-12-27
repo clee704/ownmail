@@ -7,17 +7,19 @@ Indexed text and search values both pass through here, so they meet in one form.
 
 Only the index holds this form. Stored subjects, senders and snippets keep the
 spelling of the message. An index written before a change here no longer matches
-searches fully, so raise INDEX_FORMAT with every change.
+searches fully, so raise INDEX_FORMAT with every change. Raise it too when parsing
+gives other text for the same message, so that `ownmail rebuild` reads all mail again.
 """
 
 import re
 import unicodedata
 
-INDEX_FORMAT = "4"
+INDEX_FORMAT = "5"
 
 # Formats with a marked copy of every word, which exact quotes need. Format 3
-# lacks only the joined words.
-EXACT_FORMATS = frozenset({"3", INDEX_FORMAT})
+# lacks the joined words. Both 3 and 4 can hold hidden text of HTML mail and lack
+# the name of a file that is a whole message.
+EXACT_FORMATS = frozenset({"3", "4", INDEX_FORMAT})
 
 # Ends the copy of a word as typed, which the stemmer then leaves alone. FTS5 reads
 # private use characters as letters, so _fold removes them: mail uses them for icons.

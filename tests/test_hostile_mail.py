@@ -162,6 +162,19 @@ def test_long_select_is_replaced_in_linear_time(spacing_sanitizer):
 
 
 @pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("filler", ["\n", "1", "1 ", "\n1 ", "\n1\n"])
+def test_pdf_objects_are_searched_in_linear_time(filler):
+    contents = "%PDF-1.7\n1" + filler * (400_000 // len(filler))
+    EmailParser.parse_file(content=f"Content-Type: application/pdf\n\n{contents}".encode())
+
+
+@pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("tag", ["title", "style"])
+def test_hidden_elements_are_left_out_in_linear_time(tag):
+    assert EmailParser._strip_html("<div>" + f"<{tag}>x</{tag}>y" * 80_000) == "y" * 80_000
+
+
+@pytest.mark.usefixtures("bounded_time")
 def test_huge_authentication_results_are_not_read():
     results = "mx.example.net; dmarc=pass header.from=example.com"
     msg = email.message_from_string(f"Authentication-Results: {results}{'; ' * 10_000_000}\n\n", policy=MESSAGE_POLICY)
@@ -178,8 +191,7 @@ def test_html_that_lxml_rejects_is_stripped_in_linear_time(markup):
     EmailParser._strip_html("<!--" + markup * (200_000 // len(markup)))
 
 
-@pytest.mark.usefixtures("bounded_time")
-@pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'], ids=["lxml", "fallback"])
+@pytest.mark.usefixtures("bounded_time", "html_reader")
 @pytest.mark.parametrize(
     "markup",
     [
@@ -191,8 +203,8 @@ def test_html_that_lxml_rejects_is_stripped_in_linear_time(markup):
     ],
     ids=["long", "many", "repeated", "unclosed", "spaces"],
 )
-def test_image_alt_text_is_read_in_linear_time(prefix, markup):
-    EmailParser._extract_html_text(f"{prefix}<p>{markup}</p>")
+def test_image_alt_text_is_read_in_linear_time(markup):
+    EmailParser._extract_html_text(f"<p>{markup}</p>")
 
 
 @pytest.mark.usefixtures("bounded_time")
@@ -238,7 +250,7 @@ def test_attachments_nested_too_deeply_to_write_out_are_listed():
     raw = nested_messages(600, b"Content-Disposition: attachment\r\n")
     message = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
     attachments = _message_body(message)["attachments"]
-    assert len(attachments) == len(_attachment_parts(message)) == MAX_MIME_DEPTH + 1
+    assert len(attachments) == len(_attachment_parts(message, None)) == MAX_MIME_DEPTH + 1
     assert attachments[0]["size"] == "Unknown size"
 
 

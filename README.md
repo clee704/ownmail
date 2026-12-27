@@ -254,9 +254,16 @@ pip install 'ownmail[pdf-search]'
 With pipx, run `pipx inject ownmail 'pypdf[crypto]>=7.4.2,<8'` instead. Older
 Office formats, HWP files, text in images and scanned pages, and numbers in
 spreadsheet cells are not searched. `attachment:` matches file names only. `ownmail
-read` leaves attachment contents out. So do snippets, except for attached plain text
-files, a message that is only a text file, and an attached HTML page that stands in for
-a missing body.
+read` leaves attachment contents out, except for a message that is only a text or HTML
+file. So do snippets, which also show attached plain text files and an attached HTML
+page that stands in for a missing body.
+
+A message that is only one file, such as a PDF from a scanner, counts as having that
+attachment, so `has:attachment` finds it, and `attachment:` finds its name. Readable
+text without a file name is the message itself, even if the sender declared it as
+unknown data. A message declared as an image, sound or video, and a PDF, always counts
+as a file. For archived mail that an older version indexed, run `ownmail rebuild` once.
+The Active cache is indexed again when `ownmail search` or `ownmail serve` next opens it.
 
 `ownmail download`, `import`, `scan` and `rebuild` read attachments as they index
 a message. Mail that was indexed before, or before the extra was installed, needs
@@ -331,8 +338,9 @@ fetch is attempted. Each command takes a new snapshot.
 
 Body text prefers plain text and otherwise extracts text from HTML without
 loading images or other remote content. Attachment contents, including attached
-messages, are excluded; names remain separate list items even when they contain
-commas. Valid declared UTF-8 is decoded strictly, preserving all Unicode text;
+messages, are excluded, except that a message that is only a text or HTML file has
+the text of that file as its body. Names remain separate list items even when they
+contain commas. Valid declared UTF-8 is decoded strictly, preserving all Unicode text;
 other declarations and malformed encodings use the existing recovery helpers.
 The body defaults to at most 20000 Unicode characters; `--body-limit` accepts
 1–100000. `body_limit` repeats the requested cap and `truncated` explicitly says
@@ -342,7 +350,7 @@ attachment-name list. Full message bytes must be locally readable to parse MIME.
 `original` contains the selected message's local `file:` URI and media type
 `message/rfc822`, so it can be opened in a mail client. This explicit reference
 includes its local archive/cache path; cached files may disappear after refresh.
-No attachment content or HTML is returned. Existing compatible indexes are
+No HTML and no other attachment content is returned. Existing compatible indexes are
 required under the same live read-only contract as JSON search: normal SQLite
 WAL/SHM coordination writes are permitted, but substantive data is unchanged and
 no initialization, migration, cache rebuild or credential access occurs.

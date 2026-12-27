@@ -2,6 +2,8 @@
 
 from unittest.mock import MagicMock
 
+import pytest
+
 from ownmail.database import ArchiveDatabase
 from tests.conftest import mock_archive_db
 
@@ -620,6 +622,30 @@ class TestWebCleanSnippetTextV3:
         result = _clean_snippet_text(text)
         assert "{" not in result
         assert "}" not in result
+
+    @pytest.mark.parametrize("prefix", ['<?xml version="1.0" encoding="UTF-8"?>', "\ufeff", "\n\ufeff\n"])
+    def test_clean_snippet_hides_the_title_after_a_prefix(self, prefix):
+        from ownmail.web import _clean_snippet_text
+
+        page = "<html><head><title>Title</title></head><body>Body</body></html>"
+        assert _clean_snippet_text(prefix + page).strip() == "Body"
+
+    def test_clean_snippet_keeps_the_text_after_a_mentioned_title_tag(self):
+        from ownmail.web import _clean_snippet_text
+
+        assert _clean_snippet_text("Change the <title> tag to April.").split() == [
+            "Change",
+            "the",
+            "tag",
+            "to",
+            "April.",
+        ]
+
+    def test_clean_snippet_hides_an_element_before_a_control_character(self):
+        from ownmail.web import _clean_snippet_text
+
+        page = "<title>Hidden</title><p>Order</p><noscript>Secret</noscript>&#12;Invoice"
+        assert _clean_snippet_text(page).split() == ["Order", "Invoice"]
 
     def test_clean_snippet_empty(self):
         """Test with empty string."""

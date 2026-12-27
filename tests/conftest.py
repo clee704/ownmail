@@ -36,6 +36,13 @@ def pytest_cmdline_main(config):
     return subprocess.call([runner.stdout.strip(), *args], env=env)
 
 
+@pytest.fixture(params=["lxml", "fallback"])
+def html_reader(request, monkeypatch):
+    """Run a test with lxml, and again as if lxml rejected the HTML."""
+    if request.param == "fallback":
+        monkeypatch.setattr("ownmail.parser.parse_html", MagicMock(side_effect=ValueError))
+
+
 class CsrfTestClient(FlaskClient):
     """Send state-changing requests as the app's own pages do.
 
