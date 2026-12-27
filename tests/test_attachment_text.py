@@ -203,13 +203,18 @@ def test_a_message_that_is_only_a_text_file_is_read_as_message_text():
     read_attachment.assert_not_called()
 
 
-def lone_file(content_type, data, disposition=None):
-    """A message whose whole content is one file."""
+def lone_file(content_type, data, disposition=None, uuencoded=False):
+    """A message whose whole content is one file. Uuencoded data is given as its source."""
     headers = f"Subject: Scan\nDate: Mon, 05 Oct 2026 10:00:00 +0000\nContent-Type: {content_type}\n"
     if disposition:
         headers += f"Content-Disposition: {disposition}\n"
+    if uuencoded:
+        return f"{headers}Content-Transfer-Encoding: x-uuencode\n\n".encode() + data
     return f"{headers}Content-Transfer-Encoding: base64\n\n".encode() + base64.encodebytes(data)
 
+
+NOISE = random.Random(1).randbytes(2000)  # As in compressed data
+METADATA = b"Exif data " * 410
 
 LONE_BINARY_FILES = {
     "named PDF": (lone_file("application/pdf", pdf("quokka"), "attachment; filename=scan.pdf"), "scan.pdf"),
@@ -221,12 +226,28 @@ LONE_BINARY_FILES = {
         lone_file("text/plain", pdf("quokka")).replace(b"Content-Type: text/plain\n", b""),
         "attachment",
     ),
+    "PDF with other white space": (lone_file("text/plain; name=scan.pdf", b"%PDF-1.7\r 1\t0\n obj"), "scan.pdf"),
     "image": (lone_file("image/gif; name=scan.gif", b"GIF89a"), "scan.gif"),
-    "image declared as text": (lone_file("text/plain; name=scan.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF\0"), "scan.jpg"),
-    "encrypted data": (lone_file("application/octet-stream", random.Random(1).randbytes(300)), "attachment"),
+    "image declared as text": (
+        lone_file("text/plain; name=scan.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF\0" + NOISE),
+        "scan.jpg",
+    ),
+    "JPEG metadata": (lone_file("application/octet-stream", b"\xff\xd8\xff\xe1" + METADATA + NOISE), "attachment"),
+    "PNG metadata": (lone_file("application/octet-stream", b"\x89PNG\r\n\x1a\n" + METADATA + NOISE), "attachment"),
+    "encrypted data": (lone_file("application/octet-stream", NOISE[:300]), "attachment"),
+    "data after a UTF-16 mark": (lone_file("application/octet-stream", b"\xff\xfe" + NOISE[:400]), "attachment"),
+    "data declared as UTF-16": (lone_file("application/octet-stream; charset=utf-16", NOISE[:400]), "attachment"),
     "ZIP file": (lone_file("application/octet-stream", b"PK\x03\x04" + b"stored text " * 20), "attachment"),
     "broken base64": (lone_file("application/octet-stream; name=scan.jpg", b"") + b"/9j/4AAQSkZJR", "scan.jpg"),
     "broken base64 of a page": (lone_file("text/html; name=a.html", b"") + b"PHA+cXVva", "a.html"),
+    "uuencode with an empty line": (
+        lone_file("application/octet-stream; name=a.txt", b"begin 644 a.txt\n#0V%T\n\n#0V%T\nend\n", uuencoded=True),
+        "a.txt",
+    ),
+    "uuencode without a begin line": (
+        lone_file("application/octet-stream; name=a.txt", b"#0V%T\nend\n", uuencoded=True),
+        "a.txt",
+    ),
 }
 lone_binary_files = pytest.mark.parametrize("raw,name", LONE_BINARY_FILES.values(), ids=LONE_BINARY_FILES)
 
@@ -269,6 +290,11 @@ READABLE = {
     "one NUL": ("text/plain", b"quokka\0"),
     "page with a NUL": ("text/html", b"<p>quokka</p>\0"),
     "end of file": ("text/plain", b"quokka\x0c\x1a"),
+    "few control characters": ("text/plain", b"quokka \x01\x02\x03 note"),
+    "field separators": ("text/plain", b"Subject\x1fAmount\nquokka\x1f12\n"),
+    "all separators": ("text/plain", b"quokka\x1csep\x1drecord\x1e text\n" * 3),
+    "lost characters": ("text/plain", "quokka \ufffd\ufffd\ufffd\ufffd".encode()),
+    "PDF object in a sentence": ("text/plain", b"%PDF-1.7 is the header. Here is a quokka object: 1 0 obj."),
     "PDF header in text": ("text/plain", b"%PDF-1.7 is a header. quokka"),
     "PDF header in unknown data": ("application/octet-stream", b"Look for %PDF-1.7. quokka"),
     "UTF-16": ("text/plain; charset=utf-16", "quokka".encode("utf-16")),
@@ -276,6 +302,11 @@ READABLE = {
     "long UTF-16": ("text/plain; charset=utf-16le", ("quokka " + "\U0001f600" * 3000).encode("utf-16le")),
     "long UTF-8": ("application/octet-stream", ("quokka " + "한국어" * 3000).encode()),
     "shift codes": ("application/octet-stream; charset=iso-2022-kr", ("quokka " + "한 " * 3000).encode("iso-2022-kr")),
+    "ISO-2022-JP": ("application/octet-stream; charset=iso-2022-jp", "quokka 日本語".encode("iso-2022-jp")),
+    "EUC-KR": ("application/octet-stream; charset=euc-kr", "quokka 한국어".encode("euc-kr")),
+    "undeclared EUC-KR": ("application/octet-stream", "quokka 한국어 문장입니다".encode("euc-kr")),
+    "Shift_JIS": ("application/octet-stream; charset=shift_jis", "quokka 日本語".encode("shift_jis")),
+    "Latin-1": ("application/octet-stream", "quokka café".encode("latin-1")),
     "JSON": ("application/json", b'{"animal": "quokka"}'),
     "unknown type": ("x-unknown/x-data", b"quokka"),
 }
@@ -294,6 +325,17 @@ def test_a_lone_part_with_readable_contents_is_message_text(content_type, data, 
     assert "quokka" in body and files == bool(name)
     read = EmailParser.parse_file(content=raw, for_reading=True)
     assert "quokka" in read["body"] and read["attachment_names"] == ([name] if name else [])
+
+
+def test_an_empty_lone_part_without_a_name_is_not_an_attachment():
+    raw = lone_file("application/octet-stream", b"")
+    assert EmailParser.parse_file(content=raw)["attachments"] == ""
+
+
+def test_a_lone_page_is_judged_after_decoding_with_its_own_charset():
+    page = '<meta charset="iso-2022-kr"><p>한국어 문장입니다</p>'.encode("iso-2022-kr")
+    parsed = EmailParser.parse_file(content=lone_file("text/html; name=a.html", page))
+    assert (parsed["attachments"], parsed["body"]) == ("a.html", "한국어 문장입니다")
 
 
 def test_a_lone_file_with_a_malformed_name_is_an_attachment():

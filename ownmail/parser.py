@@ -6,7 +6,6 @@ import email
 import email.utils
 import html
 import re
-from email.errors import InvalidBase64LengthDefect
 from email.message import EmailMessage, Message
 from email.policy import default as email_policy
 from pathlib import Path
@@ -68,9 +67,9 @@ BLOCK_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
-# Control characters other than those of text files: form feed, end of file and escape
-BINARY_CHARACTER_RE = re.compile(r"[\x00-\x08\x0e-\x19\x1c-\x1f\x7f]")
-PDF_OBJECT_RE = re.compile(rb"\d \d+ obj\b")
+# Control characters other than those of text files: form feed, end of file, escape and the separators \x1c-\x1f
+BINARY_CHARACTER_RE = re.compile(r"[\x00-\x08\x0e-\x19\x7f]")
+PDF_OBJECT_RE = re.compile(rb"[\r\n][ \t\f\0]*\d+[\s\0]+\d+[\s\0]+obj\b")
 NOT_UTF8_CONTINUATION_BYTES = bytes(b for b in range(256) if not 0x80 <= b <= 0xBF)
 ASCII_AND_HANGUL_RE = re.compile(r"[\x00-\x7f가-힣]*")
 
@@ -1050,14 +1049,25 @@ def is_attachment(part) -> bool:
         return False
 
 
-def _is_readable(sample: bytes, charset: str | None) -> bool:
-    """Whether the start of a file is text, judged by its share of control characters."""
-    charset = next((marked for mark, marked in BYTE_ORDER_MARKS if sample.startswith(mark)), charset)
-    text = decode_bytes(sample, charset, "replace") if charset else None
-    if text is None:
-        text = sample.decode("latin-1")  # Control characters are the same in every charset based on ASCII
-    # Compressed or encrypted data has about one such character in ten.
-    return len(BINARY_CHARACTER_RE.findall(text)) <= max(1, 0.03 * len(text))
+def _is_readable(text: str) -> bool:
+    """Whether decoded contents are text, judged by the control characters at both ends.
+
+    Compressed or encrypted data has about one such character in ten. It can
+    follow long readable metadata, as in a photo.
+    """
+    return all(len(BINARY_CHARACTER_RE.findall(end)) <= max(3, 0.03 * len(end)) for end in (text[:4000], text[-4000:]))
+
+
+def _is_undecoded(msg, data: bytes) -> bool:
+    """Whether Python returned base64 or uuencoded contents as they are, because they are damaged."""
+    encoding = msg.get("Content-Transfer-Encoding", "")
+    encoding = getattr(encoding, "cte", str(encoding)).strip().lower()
+    if encoding not in ("base64", "x-uuencode", "uuencode", "uue", "x-uue"):
+        return False
+    # Python drops the line ends of damaged base64. A stray byte that is not ASCII proves nothing.
+    source = b"".join(msg.get_payload()[:1000].encode("ascii", "ignore").split())
+    start = b"".join(data[:4000].decode("ascii", "ignore").encode().split())
+    return bool(source) and start.startswith(source)
 
 
 class LoneFile(NamedTuple):
@@ -1091,13 +1101,11 @@ def read_lone_file(msg) -> LoneFile | None:
     kind = None if is_media else kind_of(data, content_type, filename)
     if kind == PDF and not PDF_OBJECT_RE.search(data):
         kind = kind_of(b" ", content_type, filename)  # A text that mentions a PDF header has its declared kind
-    # Python returns base64 of an impossible length as it is, without decoding it.
-    is_undecoded = any(isinstance(defect, InvalidBase64LengthDefect) for defect in msg.defects)
     text = None
-    if kind in (None, TEXT, HTML) and not (is_media or is_zip or is_undecoded):
-        charset = msg.get_content_charset()
-        if _is_readable(data[:4000], charset):
-            text = _decode_body(data, charset, is_html=kind == HTML)
+    if kind in (None, TEXT, HTML) and not (is_media or is_zip or _is_undecoded(msg, data)):
+        text = _decode_body(data, msg.get_content_charset(), is_html=kind == HTML)
+        if not _is_readable(text):
+            text = None
     return LoneFile(filename if is_named or text is None else "", data, kind, text)
 
 

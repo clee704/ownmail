@@ -162,6 +162,13 @@ def test_long_select_is_replaced_in_linear_time(spacing_sanitizer):
 
 
 @pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("filler", ["\n", "1", "1 ", "\n1 ", "\n1\n"])
+def test_pdf_objects_are_searched_in_linear_time(filler):
+    contents = "%PDF-1.7\n1" + filler * (4_000_000 // len(filler))
+    EmailParser.parse_file(content=f"Content-Type: application/pdf\n\n{contents}".encode())
+
+
+@pytest.mark.usefixtures("bounded_time")
 def test_huge_authentication_results_are_not_read():
     results = "mx.example.net; dmarc=pass header.from=example.com"
     msg = email.message_from_string(f"Authentication-Results: {results}{'; ' * 10_000_000}\n\n", policy=MESSAGE_POLICY)
