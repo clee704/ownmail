@@ -2526,6 +2526,8 @@ class _MailboxServer:
         self.folders = folders
         self.after_search = lambda: None
         self.refused = set()
+        self.unsearchable = {}  # Folder -> start of the search criteria that fail there
+        self.search_status = "NO"  # Of a search that fails
         self.selected = None
         self.uidvalidity = {}  # "7" for a folder that is not named here; a list has one value for each SELECT
         self.all_mail = None
@@ -2552,6 +2554,10 @@ class _MailboxServer:
     def uid(self, command, *args):
         mail = self.folders[self.selected]
         if command == "search":
+            if self.selected in self.unsearchable and args[1].startswith(self.unsearchable[self.selected]):
+                if self.search_status == "BAD":  # imaplib raises this one
+                    raise imaplib.IMAP4.error("UID command error: BAD [b'Search failed']")
+                return "NO", [b"Search failed"]
             if args[1].startswith("X-GM-RAW") or args[1] == "DRAFT":
                 return "OK", [" ".join(map(str, self.inbox_uids if "inbox" in args[1] else [])).encode()]
             start = (
@@ -2903,6 +2909,81 @@ class TestImapRebuiltFolder:
         assert archived.pop("Sent:1") == server.folders["Sent"][1]
         assert archived == {"Work:1": self.OLD_1, "Work:2": self.OLD_2, "Work:1@8": self.NEW}
         assert self._backup(archive, server) == []
+
+    @pytest.mark.parametrize("rebuilt", [False, True], ids=["same folder", "rebuilt folder"])
+    @pytest.mark.parametrize(
+        "scan, failing, status",
+        [
+            ("incremental", "", "NO"),
+            ("incremental", "", "BAD"),
+            ("full", "", "NO"),
+            ("date filter", "", "NO"),
+            ("date filter", "SINCE", "NO"),
+        ],
+    )
+    def test_a_folder_whose_search_fails_is_listed_by_the_next_run(
+        self, archive, server, capsys, scan, failing, status, rebuilt
+    ):
+        self._backup(archive, server)
+        if scan == "full":
+            archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        state = archive.db.get_sync_state(self.ACCOUNT, "sync_state")
+        # Only a run that knows of the rebuild downloads both of these
+        twins = [_mail(body=b"Twin 1"), _mail(body=b"Twin 2")]
+        if rebuilt:
+            self._rebuild(server, dict(enumerate(twins, 1)))
+        else:
+            server.folders["Work"][3] = self.NEW
+        server.folders["Sent"] = {1: _mail(subject=b"Sent")}
+        server.unsearchable = {"Work": failing}
+        server.search_status = status
+        since = "2024-01-01" if scan == "date filter" else None
+
+        for sent in ([1], []):  # The other folder is still downloaded, once
+            server.downloaded = []
+            capsys.readouterr()
+            result = archive.backup(_imap_provider(server, host="imap.example.com"), since=since)
+            assert server.downloaded == sent
+            assert result["error_count"] == 1
+            out = capsys.readouterr().out
+            assert out.count("Could not check Work: the server refused to search it") == 1
+            assert "up to date" not in out
+        assert archive.db.get_sync_state(self.ACCOUNT, "sync_state") == state
+
+        server.unsearchable = {}
+        assert self._backup(archive, server) == ([1, 2] if rebuilt else [3])
+        archived = self._archived(archive)
+        if rebuilt:
+            assert [archived["Work:1@8"], archived["Work:2@8"]] == twins
+        else:
+            assert archived["Work:3"] == self.NEW
+        assert self._backup(archive, server) == []
+
+    @pytest.mark.parametrize("rebuilt", [False, True], ids=["same folder", "rebuilt folder"])
+    def test_a_failed_search_of_an_excluded_folder_keeps_its_position(self, server, capsys, rebuilt):
+        server.folders["Zoo"] = {1: self.NEW}
+        provider = _imap_provider(server, host="imap.example.com", exclude_folders=["Zoo"])
+        provider.get_new_message_ids(None)
+        state = provider.get_current_sync_state()
+        server.folders["Work"][3] = self.NEW
+        if rebuilt:
+            self._rebuild(server, {1: self.OLD_1}, folder="Zoo")
+        server.unsearchable = {"Zoo": ""}
+
+        ids, new_state = provider.get_new_message_ids(state)
+        assert ids == ["Work:3"]
+        assert _watermarks(new_state) == {**_watermarks(state), "Work": {"max_uid": 3, "uidvalidity": "7"}}
+        assert "Could not check Zoo: the server refused to search it" in capsys.readouterr().out
+        assert provider.unchecked_folders == []  # No mail is downloaded from there
+
+    def test_sync_check_of_a_folder_whose_search_fails(self, archive, server, capsys):
+        self._backup(archive, server)
+        server.unsearchable = {"Work": ""}
+
+        out = self._sync_check(archive, server, capsys)
+        assert "? Could not check: Work\n" in out
+        assert "On local but not on server" not in out
+        assert "fully in sync" not in out
 
     def test_an_unchanged_folder_continues_after_a_run_without_a_uidvalidity(self, archive, server):
         self._backup(archive, server)
@@ -3399,8 +3480,11 @@ class TestImapRebuiltFolder:
         assert provider.get_all_message_ids() == ["Work:1", "Work:2"]
         assert provider.unchecked_folders == []
 
-    @pytest.mark.parametrize("scan", ["incremental", "full"])
-    def test_all_mail_without_a_uidvalidity(self, archive, capsys, scan):
+    @pytest.mark.parametrize("problem", ["uidvalidity", "search"])
+    @pytest.mark.parametrize(
+        "scan, criterion", [("incremental", "UID"), ("full", "ALL"), ("date filter", ("ALL", "SINCE"))]
+    )
+    def test_all_mail_that_cannot_be_checked(self, archive, capsys, scan, criterion, problem):
         name = "[Gmail]/All Mail"
         server = _MailboxServer({name: {1: self.OLD_1, 2: self.OLD_2}})
         server.all_mail = name
@@ -3410,11 +3494,16 @@ class TestImapRebuiltFolder:
             archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
         server.folders[name][3] = self.NEW
         server.inbox_uids = []
-        server.uidvalidity[name] = ""
-        assert self._backup(archive, server, host="imap.gmail.com") == []
+        if problem == "search":
+            server.unsearchable = {name: criterion}
+        else:
+            server.uidvalidity[name] = ""
+        since = "2024-01-01" if scan == "date filter" else None
+        assert self._backup(archive, server, host="imap.gmail.com", since=since) == []
         assert capsys.readouterr().out.count("Could not check") == 1
 
         server.uidvalidity[name] = "7"
+        server.unsearchable = {}
         assert sorted(self._backup(archive, server, host="imap.gmail.com")) == [2, 3]
 
     def test_verify_keeps_what_the_remaining_ids_refer_to(self, archive, server):

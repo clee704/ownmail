@@ -1,9 +1,10 @@
 ---
 id: TASK-229
 title: Report an IMAP folder whose search fails
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-27 01:32'
+updated_date: '2026-12-27 14:13'
 labels:
   - imap
 dependencies: []
@@ -19,7 +20,25 @@ When the server answers SELECT but refuses the SEARCH for the UIDs of a folder, 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A run in which the SEARCH of a folder fails reports an error and names the folder
-- [ ] #2 The stored position of that folder does not change, so the next run lists its mail
-- [ ] #3 Tests cover an incremental run, a full scan and a rebuilt folder with a fake server
+- [x] #1 A run in which the SEARCH of a folder fails reports an error and names the folder
+- [x] #2 The stored position of that folder does not change, so the next run lists its mail
+- [x] #3 Tests cover an incremental run, a full scan and a rebuilt folder with a fake server
 <!-- AC:END -->
+
+## Implementation Plan
+
+<!-- SECTION:PLAN:BEGIN -->
+1. Report a folder whose UID SEARCH fails through uncertain_folders, as TASK-221 does. 2. Keep its stored position in the incremental and the full scan. 3. Add fake-server tests for both scans and a rebuilt folder.
+<!-- SECTION:PLAN:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Review base: 2ff1782.
+
+A failed SEARCH (a NO or BAD answer) now adds the folder to uncertain_folders, the TASK-221 mechanism, and prints its name. The run counts an error for a folder that it downloads from, so it stores no sync state. This also covers the search of a date filter and sync-check, which listed the mail of such a folder as deleted from the server.
+
+Choice: a folder that only provides labels (an excluded folder, or a Gmail label) is named in the output and keeps its position, but does not count as an error. An error there would stop every run from storing its state while no mail can be missed.
+
+Next action: run the smoke and push checks on the commit, then hand over for the merge.
+<!-- SECTION:NOTES:END -->

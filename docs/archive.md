@@ -614,6 +614,10 @@ run. A copy of the same message in another folder can still be downloaded. `sync
 lists the folder under "Could not check". With `active_downloads`, a refresh of Active
 mail reads nothing from a folder without a UIDVALIDITY and is reported as incomplete.
 
+If the server refuses to search a folder, the download also reports an error for the
+folder and lists its mail on the next run. For a folder that only provides labels, such
+as an excluded one, it prints the message but does not count an error.
+
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.
 

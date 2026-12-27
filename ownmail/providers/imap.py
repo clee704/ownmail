@@ -236,7 +236,7 @@ class ImapProvider(EmailProvider):
         self._current_validity: dict[str, str | None] = {}
         self._label_folders: list[str] = []
         self._download_folders: list[str] = []
-        self.uncertain_folders: list[str] = []  # Whose UIDs the last scan could not match with archived ids
+        self.uncertain_folders: list[str] = []  # Whose UIDs the last scan could not list or match with archived ids
         self._cursor: dict[str, dict] = {}  # Folder -> its position after the last finished sync
         self._relisted_folders: set[str] = set()  # Rebuilt folders that the last scan listed in full
         self._seen: dict[tuple, list[dict]] = {}
@@ -408,13 +408,29 @@ class ImapProvider(EmailProvider):
         if uidvalidity != known_validity:
             self._relisted_folders.add(folder)
 
-        status, data = self._conn.uid("search", None, "ALL")
-        if status != "OK":
+        uids = self._search_uids(folder)
+        if uids is None:
             return []
 
-        uids = [int(uid) for uid in data[0].split()] if data[0] else []
         self._watermarks[folder] = {"max_uid": max(uids, default=0), "uidvalidity": uidvalidity or known_validity}
         return uids
+
+    def _search_uids(self, folder: str, criterion: str = "ALL") -> list[int] | None:
+        """The UIDs that a search of the selected folder finds.
+
+        Returns None after reporting a search that fails. The caller must not
+        store a new position for that folder, or its mail is never listed.
+        """
+        try:
+            status, data = self._conn.uid("search", None, criterion)
+        except imaplib.IMAP4.error:  # The server answered BAD, not NO
+            status = "BAD"
+        if status == "OK":
+            return [int(uid) for uid in data[0].split()] if data[0] else []
+        if folder not in self.uncertain_folders:
+            self.uncertain_folders.append(folder)
+        print(f"  Could not check {printable(folder)}: the server refused to search it. The next run checks it again.")
+        return None
 
     def _enumerate_excluded(self, all_mail: str) -> frozenset[str]:
         """Composite ids in All Mail that a transient excluded role holds now.
@@ -589,7 +605,7 @@ class ImapProvider(EmailProvider):
             ids.append(composite_id)
 
     def _certain(self, ids) -> list[str]:
-        """The ids outside the folders whose UIDVALIDITY the scan could not confirm."""
+        """The ids outside the folders that the scan could not check."""
         return [composite_id for composite_id in ids if self.id_folder(composite_id) not in self.uncertain_folders]
 
     def _drop_uncertain(self, ids: list[str]) -> list[str]:
@@ -710,7 +726,7 @@ class ImapProvider(EmailProvider):
         # Phase 1: Get all UIDs from All Mail (just SEARCH, no header fetch)
         print(f"  Scanning: {printable(all_mail)}...\033[K", end="\r", flush=True)
         all_mail_uids = self._get_folder_uids(all_mail)
-        if since or until:
+        if all_mail_uids and (since or until):
             all_mail_uids = self._filter_uids_by_date(all_mail, all_mail_uids, since, until)
 
         all_ids = [self._composite_id(all_mail, uid) for uid in all_mail_uids]
@@ -828,12 +844,7 @@ class ImapProvider(EmailProvider):
         if not criteria:
             return uids
 
-        search_str = " ".join(criteria)
-        status, data = self._conn.uid("search", None, search_str)
-        if status != "OK" or not data[0]:
-            return []
-
-        date_uids = {int(uid) for uid in data[0].split()}
+        date_uids = set(self._search_uids(folder, " ".join(criteria)) or ())
         return [uid for uid in uids if uid in date_uids]
 
     @staticmethod
@@ -952,17 +963,13 @@ class ImapProvider(EmailProvider):
                 all_mail_rebuilt = all_mail_rebuilt or folder == all_mail
 
             # Search for UIDs > old_max_uid
-            if old_max_uid > 0:
-                status, data = self._conn.uid("search", None, f"UID {old_max_uid + 1}:*")
-            else:
-                status, data = self._conn.uid("search", None, "ALL")
-
-            if status != "OK" or not data[0]:
-                all_uids = []
-            else:
-                all_uids = [int(uid) for uid in data[0].split()]
-                # Filter out the boundary UID (IMAP search is inclusive)
-                all_uids = [uid for uid in all_uids if uid > old_max_uid]
+            all_uids = self._search_uids(folder, f"UID {old_max_uid + 1}:*" if old_max_uid > 0 else "ALL")
+            if all_uids is None:
+                if folder_state:
+                    new_state[folder] = folder_state
+                continue
+            # Filter out the boundary UID (IMAP search is inclusive)
+            all_uids = [uid for uid in all_uids if uid > old_max_uid]
 
             if all_uids:
                 if all_mail and folder == all_mail:
