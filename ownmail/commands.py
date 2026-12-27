@@ -150,26 +150,20 @@ def _rebuild_index(
     with closing(sqlite3.connect(db_path)) as conn, conn:
         if like_pattern:
             if force:
-                # Force mode: select ALL matching emails regardless of indexed state
-                emails = conn.execute(
-                    """SELECT email_id, filename, content_hash, indexed_hash
-                       FROM emails
-                       WHERE filename LIKE ?""",
-                    (like_pattern,),
-                ).fetchall()
-                print(f" {len(emails)} matching '{pattern}' (force) ({time.time() - t0:.1f}s)")
-            else:
-                emails = conn.execute(
-                    """SELECT email_id, filename, content_hash, indexed_hash
-                       FROM emails
-                       WHERE filename LIKE ?
-                       AND (indexed_hash IS NULL OR content_hash IS NULL OR indexed_hash != content_hash)""",
-                    (like_pattern,),
-                ).fetchall()
-                total_matching = conn.execute(
-                    "SELECT COUNT(*) FROM emails WHERE filename LIKE ?", (like_pattern,)
-                ).fetchone()[0]
-                print(f" {len(emails)} of {total_matching} matching '{pattern}' ({time.time() - t0:.1f}s)")
+                # If this run stops early, the next plain rebuild finds the rest
+                conn.execute("UPDATE emails SET indexed_hash = NULL WHERE filename LIKE ?", (like_pattern,))
+            emails = conn.execute(
+                """SELECT email_id, filename, content_hash, indexed_hash
+                   FROM emails
+                   WHERE filename LIKE ?
+                   AND (indexed_hash IS NULL OR content_hash IS NULL OR indexed_hash != content_hash)""",
+                (like_pattern,),
+            ).fetchall()
+            total_matching = conn.execute(
+                "SELECT COUNT(*) FROM emails WHERE filename LIKE ?", (like_pattern,)
+            ).fetchone()[0]
+            forced = " (force)" if force else ""
+            print(f" {len(emails)} of {total_matching} matching '{pattern}'{forced} ({time.time() - t0:.1f}s)")
         else:
             emails = conn.execute(
                 """SELECT email_id, filename, content_hash, indexed_hash
@@ -187,7 +181,7 @@ def _rebuild_index(
         return
 
     print(f"\nIndexing {len(emails)} emails...")
-    print("(Press Ctrl-C to pause - progress is saved, run again to resume)\n")
+    print("(Press Ctrl-C to pause - progress is saved, 'ownmail rebuild' resumes)\n")
 
     success_count = 0
     error_count = 0
@@ -263,7 +257,7 @@ def _rebuild_index(
         print("Rebuild Paused!")
         print(f"  Indexed: {success_count} emails in {elapsed_total:.1f}s")
         print(f"  Remaining: {remaining} emails")
-        print("\n  Run 'ownmail rebuild' again to resume.")
+        print("\n  Run 'ownmail rebuild' to resume.")
     else:
         print("Rebuild Complete!")
         print(f"  Indexed: {success_count} emails in {elapsed_total:.1f}s")
@@ -396,7 +390,12 @@ def _populate_dates_only(
     print("\n" + "-" * 50)
     if interrupted:
         print("Populate Dates Paused!")
-        print("\n  Run 'ownmail rebuild --date-only' again to resume.")
+        if force:
+            # Nothing records which dates a forced run wrote
+            print("\n  A forced run starts over each time: run the same command again,")
+            print("  or add --pattern to repopulate the archive in parts.")
+        else:
+            print("\n  Run 'ownmail rebuild --date-only' again to resume.")
     else:
         print("Populate Dates Complete!")
     print(f"  Updated: {success_count} emails in {elapsed_total:.1f}s")
