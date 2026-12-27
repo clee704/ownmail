@@ -35,7 +35,8 @@ Search now includes messages without a readable date, so no notice is needed. Th
 - Equal dates now have a fixed order, so pages neither repeat nor skip undated messages.
 - before: and after: leave undated messages out, also negated: -after:2024-01-01 means before that date, which is not known of an undated message. OR and parentheses around a date filter remain an error; beside an OR of words, the filter applies to all of the search.
 - Sidebar counts include undated messages, because a count is the number of results of its link.
-- The web list shows no date for them. It used to show the first word of an unreadable Date header. The command line and JSON still show the header as written, and the command line shows (no date) when there is none.
+- The web lists show the first word of an unreadable Date header, as before, and "No date" when there is none. The command line and JSON show the header as written, and the command line shows (no date) when there is none.
+- Messages captured from the Active cache without a readable date have their capture time as date, so they are not undated in search. The README and the search help say so.
 - mbox and PDF export still leave them out, as the README says.
 - On a synthetic archive of 50,000 messages, 200 of them undated, search times did not change beyond noise and the date indexes are still used. No schema or index change.
 <!-- SECTION:NOTES:END -->

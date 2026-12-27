@@ -502,7 +502,9 @@ def _readme_queries():
     """Return the queries of the commands in the search section of README.md."""
     readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
     section = readme.partition("\n## Search\n")[2].partition("\n### ")[0]
-    return [shlex.split(line)[-1] for line in re.findall(r"^ownmail search .+", section, re.MULTILINE)]
+    queries = [shlex.split(line)[-1] for line in re.findall(r"^ownmail search .+", section, re.MULTILINE)]
+    assert queries, "README.md has no search examples under ## Search"
+    return queries
 
 
 @pytest.fixture(scope="module")

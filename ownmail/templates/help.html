@@ -31,7 +31,8 @@
         when you want one exact name. On Gmail, only Gmail's own system labels have a role, so a
         label you named <code>Junk</code> stays your label. Archive folders are listed with your
         labels, since everything in ownmail is archived. ownmail does not
-        download Spam or Trash, so those two roles find only mail saved by older versions.</p>
+        download Spam or Trash, so those two roles find only mail saved by older versions. By default
+        it also leaves out Inbox and Drafts; <code>is:active</code> finds the cached Active messages.</p>
         <table class="ownmail-help-table">
             <tr><td><code>role:inbox</code></td><td>Inbox</td></tr>
             <tr><td><code>role:sent</code></td><td>Sent mail</td></tr>
@@ -49,7 +50,8 @@
             <tr><td><code>after:2024/1/15</code> <code>after:1/15/2024</code></td><td>The same date with slashes. Without the year first, the month comes first</td></tr>
         </table>
         <p class="ownmail-help-note">A date starts at midnight in the time zone chosen in Settings.
-        Mail without a readable date comes last when sorted by date, and a date filter leaves it out.</p>
+        Mail without a readable date comes last when sorted by date, and a date filter leaves it out.
+        Mail saved from the Active cache without a date uses the time it was saved.</p>
 
         <h3>Gmail operators</h3>
         <p class="ownmail-help-note">ownmail does not support these Gmail operators and shows an error

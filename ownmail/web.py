@@ -317,6 +317,14 @@ def _format_date_short(dt: datetime, date_fmt: str | None = None) -> str:
     return dt.strftime(date_fmt or SEARCH_DATE_FORMAT)
 
 
+def _short_date(date_str: str | None, tz: ZoneInfo | None = None, date_fmt: str | None = None) -> str:
+    """Format a Date header for a list, or show its first word if it cannot be read."""
+    local_dt = _to_local_datetime(date_str, tz)
+    if local_dt:
+        return _format_date_short(local_dt, date_fmt)
+    return next(iter((date_str or "").split()), "No date")
+
+
 def _format_date_long(dt: datetime, date_fmt: str | None = None) -> str:
     """Format a datetime as a full date string for email detail view.
 
@@ -1014,19 +1022,13 @@ def create_app(
             # Fall back to email or full sender string
             sender_name = sender_email_parsed or sender or ""
 
-        # Format date as short date (converted to configured timezone)
-        date_short = ""
-        local_dt = _to_local_datetime(date_str, app.config.get("timezone"))
-        if local_dt:
-            date_short = _format_date_short(local_dt, app.config.get("date_format"))
-
         return {
             "email_id": email_id,
             "subject": subject,
             "sender": sender,
             "sender_name": sender_name,
             "sender_search_url": sender_search_url(sender_name, sender_email_parsed),
-            "date_short": date_short,
+            "date_short": _short_date(date_str, app.config.get("timezone"), app.config.get("date_format")),
             "snippet": snippet,
             "has_attachments": bool(has_attachments),
             "active": get_active_info(email_id),
@@ -1640,15 +1642,6 @@ def create_app(
             if not sender_name:
                 sender_name = sender_email_parsed or sender or ""
 
-            # Format date
-            local_dt = _to_local_datetime(date_str, tz)
-            if local_dt:
-                date_short = _format_date_short(local_dt, app.config.get("date_format"))
-            elif date_str:
-                date_short = date_str.split()[0]
-            else:
-                date_short = ""
-
             results.append(
                 {
                     "email_id": email_id,
@@ -1658,7 +1651,7 @@ def create_app(
                     "sender_search_url": sender_search_url(sender_name, sender_email_parsed),
                     "snippet": snippet,
                     "has_attachments": bool(has_attachments),
-                    "date_short": date_short,
+                    "date_short": _short_date(date_str, tz, app.config.get("date_format")),
                 }
             )
 

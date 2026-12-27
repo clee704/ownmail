@@ -3156,13 +3156,22 @@ class TestSearchRoute:
             response = client.get("/search?q=x")
         assert b"(No subject)" in response.data
 
-    @pytest.mark.parametrize("date", ["garbage in the header", "", None])
-    def test_message_without_a_readable_date_shows_none(self, archive, date):
+    @pytest.mark.parametrize(
+        ("date", "shown"),
+        [
+            ("2024-01-15", "2024-01-15"),
+            ("garbage in the header", "garbage"),
+            (" ", "No date"),
+            ("", "No date"),
+            (None, "No date"),
+        ],
+    )
+    def test_unreadable_date_shows_its_first_word(self, archive, date, shown):
         archive.search.return_value = [self._row(date=date)]
         app = create_test_app(archive)
         with app.test_client() as client:
             page = client.get("/search?q=x").text
-        assert page.partition('<span id="date-')[2].partition(">")[2].startswith("</span>")
+        assert page.partition('<span id="date-')[2].partition(">")[2].startswith(f"{shown}</span>")
 
     def test_verbose_logs_search_timing(self, archive, capsys):
         """Verbose mode should log the query and its duration."""

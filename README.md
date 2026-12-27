@@ -239,7 +239,8 @@ without it. This is the same in the web interface, the command line and MCP.
 Messages whose date ownmail could not read come after the dated ones when results are
 sorted by date, oldest or newest first. A search with `before:` or `after:` leaves them
 out, also in the negated form such as `-after:2024-01-01`. `ownmail list-unknown` lists
-them.
+them. Sources with [`active_downloads`](docs/archive.md) give a message without a
+readable date the time it was captured, so it is searched and sorted by that time.
 
 ### Text inside attachments
 
