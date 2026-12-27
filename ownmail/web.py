@@ -373,7 +373,8 @@ def _clean_snippet_text(text: str) -> str:
     # Strip HTML tags using lxml (handles malformed/truncated tags properly)
     if "<" in text:
         try:
-            text = parse_html(text).text_content()
+            # Plain text can mention a <title> tag
+            text = parse_html(text, hide_titles=False).text_content()
         except Exception:
             # Fallback: simple regex if lxml fails
             text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.DOTALL | re.IGNORECASE)

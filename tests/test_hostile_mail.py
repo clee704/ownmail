@@ -169,6 +169,12 @@ def test_pdf_objects_are_searched_in_linear_time(filler):
 
 
 @pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize("tag", ["title", "style"])
+def test_hidden_elements_are_left_out_in_linear_time(tag):
+    assert EmailParser._strip_html("<div>" + f"<{tag}>x</{tag}>y" * 80_000) == "y" * 80_000
+
+
+@pytest.mark.usefixtures("bounded_time")
 def test_huge_authentication_results_are_not_read():
     results = "mx.example.net; dmarc=pass header.from=example.com"
     msg = email.message_from_string(f"Authentication-Results: {results}{'; ' * 10_000_000}\n\n", policy=MESSAGE_POLICY)

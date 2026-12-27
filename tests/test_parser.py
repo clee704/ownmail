@@ -817,6 +817,9 @@ class TestStripHtml:
     def test_a_title_after_other_text_is_hidden(self):
         assert EmailParser._strip_html("<html>Before<title>Title</title><p>Body</p></html>") == "Before Body"
 
+    def test_a_byte_order_mark_separates_words(self):
+        assert EmailParser._strip_html("<b>Invoice</b>\ufeff<b>12345</b>") == "Invoice 12345"
+
     @pytest.mark.parametrize("mark", ["\x0c", "&#12;"])
     def test_a_control_character_does_not_make_hidden_text_visible(self, mark):
         page = f"<title>Hidden</title><p>Order</p><noscript>Secret</noscript>{mark}Invoice"

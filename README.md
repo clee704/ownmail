@@ -254,9 +254,9 @@ page that stands in for a missing body.
 A message that is only one file, such as a PDF from a scanner, counts as having that
 attachment, so `has:attachment` finds it, and `attachment:` finds its name. Readable
 text without a file name is the message itself, even if the sender declared it as
-unknown data. Images, sound, video and PDF files always count as files. For archived
-mail that an older version indexed, run `ownmail rebuild` once. The Active cache is
-indexed again when `ownmail search` or `ownmail serve` next opens it.
+unknown data. A message declared as an image, sound or video, and a PDF, always counts
+as a file. For archived mail that an older version indexed, run `ownmail rebuild` once.
+The Active cache is indexed again when `ownmail search` or `ownmail serve` next opens it.
 
 `ownmail download`, `import`, `scan` and `rebuild` read attachments as they index
 a message. Mail that was indexed before, or before the extra was installed, needs

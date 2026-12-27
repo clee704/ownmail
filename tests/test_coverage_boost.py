@@ -630,6 +630,17 @@ class TestWebCleanSnippetTextV3:
         page = "<html><head><title>Title</title></head><body>Body</body></html>"
         assert _clean_snippet_text(prefix + page).strip() == "Body"
 
+    def test_clean_snippet_keeps_the_text_after_a_mentioned_title_tag(self):
+        from ownmail.web import _clean_snippet_text
+
+        assert _clean_snippet_text("Change the <title> tag to April.").split() == [
+            "Change",
+            "the",
+            "tag",
+            "to",
+            "April.",
+        ]
+
     def test_clean_snippet_hides_an_element_before_a_control_character(self):
         from ownmail.web import _clean_snippet_text
 

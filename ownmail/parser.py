@@ -11,7 +11,6 @@ from email.policy import default as email_policy
 from pathlib import Path
 from typing import NamedTuple
 
-from lxml import etree
 from lxml import html as lxml_html
 
 from ownmail.attachment_text import HTML, PDF, TEXT, kind_of
@@ -69,6 +68,8 @@ BLOCK_TAG_RE = re.compile(
 CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Control characters other than those of text files: form feed, end of file, escape and the separators \x1c-\x1f
 BINARY_CHARACTER_RE = re.compile(r"[\x00-\x08\x0e-\x19\x7f]")
+WORDS_RE = re.compile(r"\S[ \t]+\S")
+UUENCODE_BEGIN_RE = re.compile(r"^begin [0-7]{3,4} ", re.MULTILINE)
 PDF_OBJECT_RE = re.compile(rb"[\r\n][ \t\f\0]*\d+[\s\0]+\d+[\s\0]+obj\b")
 NOT_UTF8_CONTINUATION_BYTES = bytes(b for b in range(256) if not 0x80 <= b <= 0xBF)
 ASCII_AND_HANGUL_RE = re.compile(r"[\x00-\x7f가-힣]*")
@@ -433,16 +434,18 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
     return payload.decode("utf-8", errors="replace")
 
 
-def parse_html(text: str):
-    """Parse decoded HTML with lxml and return its html element without the hidden elements.
+def parse_html(text: str, *, hide_titles: bool = True):
+    """Parse decoded HTML with lxml and return its html element without hidden text.
 
     lxml refuses a string that starts with an XML encoding declaration, so a
-    space comes first. A title is listed because text before it, such as a byte
-    order mark, puts it in the body.
+    space comes first. After a byte order mark, the page title would count as
+    body text. Other text before a title does the same, so titles are listed.
     """
-    tree = lxml_html.document_fromstring(" " + text.replace("\ufeff", ""))
-    # The text after a hidden element stays. Moving it with drop_tree() fails on control characters.
-    etree.strip_elements(tree, "head", "title", "style", "script", "noscript", with_tail=False)
+    tree = lxml_html.document_fromstring(" " + text.replace("\ufeff", " "))
+    # Emptying an element keeps the text after it in place. Removing many of
+    # them takes quadratic time, and drop_tree() fails on control characters.
+    for element in list(tree.iter("head", "style", "script", "noscript", *(["title"] if hide_titles else []))):
+        element.clear(keep_tail=True)
     return tree
 
 
@@ -1064,8 +1067,14 @@ def _is_undecoded(msg, data: bytes) -> bool:
     encoding = getattr(encoding, "cte", str(encoding)).strip().lower()
     if encoding not in ("base64", "x-uuencode", "uuencode", "uue", "x-uue"):
         return False
+    try:
+        source = msg.get_payload()[:1000]
+    except ValueError:  # Python reads a stray byte with the declared charset, and some charsets fail
+        return False
+    if WORDS_RE.search(source) and not UUENCODE_BEGIN_RE.search(source):
+        return False  # Plain text with a wrong header
     # Python drops the line ends of damaged base64. A stray byte that is not ASCII proves nothing.
-    source = b"".join(msg.get_payload()[:1000].encode("ascii", "ignore").split())
+    source = b"".join(source.encode("ascii", "ignore").split())
     start = b"".join(data[:4000].decode("ascii", "ignore").encode().split())
     return bool(source) and start.startswith(source)
 

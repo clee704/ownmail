@@ -327,6 +327,21 @@ def test_a_lone_part_with_readable_contents_is_message_text(content_type, data, 
     assert "quokka" in read["body"] and read["attachment_names"] == ([name] if name else [])
 
 
+@pytest.mark.parametrize("encoding", ["uuencode", "base64"])
+@pytest.mark.parametrize("content_type", ["text/plain; name=a.txt", "application/octet-stream"])
+def test_plain_text_with_a_wrong_transfer_encoding_is_readable(content_type, encoding):
+    # Python returns base64 as it is if its number of base64 characters is impossible
+    raw = f"Content-Type: {content_type}\nContent-Transfer-Encoding: {encoding}\n\nThe quokka is here so\n".encode()
+    assert "quokka is here" in EmailParser.parse_file(content=raw)["body"]
+
+
+@pytest.mark.parametrize("charset", ["idna", "undefined", "utf\0008"])
+def test_a_stray_byte_and_a_charset_that_fails_do_not_hide_a_lone_file(charset):
+    raw = f'Content-Type: text/plain; name=a.txt; charset="{charset}"\nContent-Transfer-Encoding: base64\n\n'.encode()
+    parsed = EmailParser.parse_file(content=raw + b"SGVs\xffbG8h", for_reading=True)
+    assert (parsed["body"], parsed["attachment_names"]) == ("Hello!", ["a.txt"])
+
+
 def test_an_empty_lone_part_without_a_name_is_not_an_attachment():
     raw = lone_file("application/octet-stream", b"")
     assert EmailParser.parse_file(content=raw)["attachments"] == ""
