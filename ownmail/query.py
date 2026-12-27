@@ -18,7 +18,7 @@ Supported syntax:
     label:"[Gmail]/All Mail"    Label with spaces/special chars
     role:sent                   Canonical system-label role, any provider spelling
     has:attachment              Emails with attachments
-    attachment:pdf              Attachment name or type (filename: is the same)
+    attachment:pdf              Word in an attachment's file name (filename: is the same)
     before:2024-06-01           Date filter (2024/6/1 and 6/1/2024 are the same)
     after:2024-01-01            Date filter, from midnight in the configured or local time zone
     -keyword                    Exclude emails containing keyword

@@ -1,6 +1,8 @@
 """Tests for ArchiveDatabase class."""
 
 import os
+import re
+import shlex
 import sqlite3
 import stat
 import sys
@@ -14,7 +16,9 @@ from lxml import html
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from ownmail import ArchiveDatabase
+from ownmail import ArchiveDatabase, roles
+from ownmail.providers.live_gmail import KNOWN_SYSTEM_LABELS
+from ownmail.query import parse_query
 
 
 def _eid(provider_id, account=""):
@@ -484,8 +488,67 @@ class TestPerAccountOperations:
         assert db.get_history_id(account="bob@gmail.com") == "bob_history"
 
 
+HELP_PAGE = Path(__file__).parents[1] / "ownmail" / "templates" / "help.html"
+
+
+def _help_examples():
+    """Return the section and query of every example on the help page, without bare names such as cc:."""
+    rows = html.fromstring(HELP_PAGE.read_text(encoding="utf-8")).xpath("//table//td[1]/code")
+    examples = [(code.xpath("string(preceding::h3[1])"), code.text_content()) for code in rows]
+    return [(section, query) for section, query in examples if not query.endswith(":")]
+
+
+def _readme_queries():
+    """Return the queries of the commands in the search section of README.md."""
+    readme = (Path(__file__).parents[1] / "README.md").read_text(encoding="utf-8")
+    section = readme.partition("\n## Search\n")[2].partition("\n### ")[0]
+    return [shlex.split(line)[-1] for line in re.findall(r"^ownmail search .+", section, re.MULTILINE)]
+
+
+@pytest.fixture(scope="module")
+def new_archive(tmp_path_factory):
+    """An archive with only the labels that a new download saves."""
+    db = ArchiveDatabase(tmp_path_factory.mktemp("new"))
+    system = {
+        label
+        for label in KNOWN_SYSTEM_LABELS - roles.GMAIL_STATUS_LABELS
+        if roles.role_for_gmail_label(label) not in roles.DEFAULT_EXCLUDE_ROLES
+    }
+    text = "apple orange invoice urgent report hello world wi-fi dinner movie"
+    rows = [
+        ("Alice <user@example.com>", "urgent meeting: hotel receipt", text, "report.pdf"),
+        ("Boss <boss@work.com>", "Hotel reservation, E-Ticket", text, "setup.exe"),
+        ("Amazon <spam@spam.com>", "Meeting", "invoice", ""),
+        ("user@example.com", "Notes", "apple report wifi", ""),
+    ]
+    for index, (sender, subject, body, attachment) in enumerate(rows):
+        date = "2024-01-20T12:00:00"
+        db.mark_downloaded(_eid(str(index)), str(index), f"{index}.eml", email_date=date)
+        labels = [*system, "[Gmail]/All Mail", "Work", "Travel", "Receipts", "Receipts, 2026"]
+        db.index_email(_eid(str(index)), subject, sender, "user@example.com", date, body, attachment, labels=labels)
+    return db
+
+
 class TestSearchHelpExamples:
     """Run the documented queries against messages that distinguish their meanings."""
+
+    # Mail that a download leaves on the server
+    NOT_DOWNLOADED = {f"role:{role}" for role in roles.DEFAULT_EXCLUDE_ROLES} | {"is:active"}
+
+    @pytest.mark.parametrize(
+        "query",
+        [query for section, query in _help_examples() if section != "Gmail operators"] + _readme_queries(),
+    )
+    def test_every_example_finds_new_mail(self, new_archive, query):
+        assert parse_query(query).error is None
+        if query not in self.NOT_DOWNLOADED:
+            # An exclusion is a useful example only if it has something to exclude.
+            found = query if " " in query else query.removeprefix("-")
+            assert new_archive.search(found, tz=ZoneInfo("UTC"))
+
+    @pytest.mark.parametrize("query", [query for section, query in _help_examples() if section == "Gmail operators"])
+    def test_gmail_operators_are_errors(self, query):
+        assert "ownmail does not support" in parse_query(query).error
 
     FRUIT = {"apple-only", "orange-only", "apple-orange", "apple-phrase", "apple-separated"}
 
@@ -505,10 +568,10 @@ class TestSearchHelpExamples:
                 "meeting",
                 "boss@work.com",
                 "document.pdf",
-                ["IMPORTANT"],
+                ["Work"],
                 "2024-01-01T00:00:00+00:00",
             ),
-            ("pdf-invoice", "invoice", "", "Amazon <orders@amazon.com>", "document.pdf", ["IMPORTANT"], None),
+            ("pdf-invoice", "invoice", "", "Amazon <orders@amazon.com>", "document.pdf", ["Work"], None),
             ("plain-invoice", "invoice", "", "", "", [], None),
             ("plain-report", "report", "", "Amazon <orders@amazon.com>", "", [], None),
             ("pdf-unrelated", "notice", "urgent", "boss@work.com", "document.pdf", [], None),
@@ -570,8 +633,7 @@ class TestSearchHelpExamples:
     )
     def test_documented_query_results(self, temp_dir, section, row_number, expected):
         db = self._db(temp_dir)
-        template = Path(__file__).parents[1] / "ownmail" / "templates" / "help.html"
-        document = html.fromstring(template.read_text())
+        document = html.fromstring(HELP_PAGE.read_text(encoding="utf-8"))
         rows = document.xpath("//h3[normalize-space()=$section]/following-sibling::table[1]//tr", section=section)
         query = rows[row_number - 1].xpath("string(td[1]/code)")
 
