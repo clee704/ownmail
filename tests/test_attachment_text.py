@@ -1,6 +1,7 @@
 """Words inside attachments are searchable, and a bad attachment costs only its own text."""
 
 import base64
+import email
 import importlib.util
 import io
 import json
@@ -16,6 +17,7 @@ from email.message import EmailMessage
 from unittest.mock import MagicMock
 
 import pytest
+from lxml import html
 
 from ownmail import attachment_text, attachment_worker, commands
 from ownmail.archive import EmailArchive
@@ -33,7 +35,11 @@ from ownmail.attachment_text import (
     AttachmentReader,
     kind_of,
 )
-from ownmail.parser import EmailParser, _decode_body
+from ownmail.message_content import _message_body
+from ownmail.parser import MESSAGE_POLICY, EmailParser, _decode_body
+from tests.conftest import create_test_app
+from tests.test_live_sync import MailServer, sync
+from tests.test_live_sync import message as live_message
 
 needs_pypdf = pytest.mark.skipif(importlib.util.find_spec("pypdf") is None, reason="needs ownmail[pdf-search]")
 OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
@@ -192,7 +198,84 @@ def test_a_message_that_is_only_a_text_file_is_read_as_message_text():
     read_attachment = MagicMock()
     parsed = EmailParser.parse_file(content=raw, read_attachment=read_attachment)
     assert parsed["body"] == parsed["snippet"] == "name,quokka"
+    assert parsed["attachments"] == "a.csv"
     read_attachment.assert_not_called()
+
+
+def lone_file(content_type, data, disposition=None):
+    """A message whose whole content is one file."""
+    headers = f"Subject: Scan\nDate: Mon, 05 Oct 2026 10:00:00 +0000\nContent-Type: {content_type}\n"
+    if disposition:
+        headers += f"Content-Disposition: {disposition}\n"
+    return f"{headers}Content-Transfer-Encoding: base64\n\n".encode() + base64.encodebytes(data)
+
+
+LONE_BINARY_FILES = {
+    "named PDF": (lone_file("application/pdf", pdf("quokka"), "attachment; filename=scan.pdf"), "scan.pdf"),
+    "name in the type": (lone_file('application/pdf; name="scan.pdf"', pdf("quokka")), "scan.pdf"),
+    "PDF without a name": (lone_file("application/pdf", pdf("quokka")), "attachment"),
+    "PDF declared as text": (lone_file("text/plain; name=scan.pdf", b"%PDF-1.4\n\x01\x8f"), "scan.pdf"),
+    "image": (lone_file("image/gif; name=scan.gif", b"GIF89a"), "scan.gif"),
+    "image declared as text": (lone_file("text/plain; name=scan.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF"), "scan.jpg"),
+    "unknown type": (lone_file("application/octet-stream", b"key\x01\x8f\x02"), "attachment"),
+}
+lone_binary_files = pytest.mark.parametrize("raw,name", LONE_BINARY_FILES.values(), ids=LONE_BINARY_FILES)
+
+
+@lone_binary_files
+def test_a_message_that_is_only_a_binary_file_has_an_attachment_and_no_message_text(raw, name):
+    parsed = EmailParser.parse_file(content=raw)
+    assert (parsed["attachments"], parsed["body"], parsed["snippet"]) == (name, "", "")
+    read = EmailParser.parse_file(content=raw, for_reading=True)
+    assert (read["attachment_names"], read["body"]) == ([name], "")
+
+
+@lone_binary_files
+def test_the_reader_opens_a_message_that_is_only_a_binary_file(archive, add, raw, name):
+    add(raw)
+    client = create_test_app(archive).test_client()
+    page = html.fromstring(client.get(f"/email/{archive.search('subject:scan')[0][0]}").text)
+    assert not page.xpath("string(//pre[@class='ownmail-email-body'])").strip()
+    (link,) = page.xpath("//a[@class='ownmail-attachment-name']")
+    assert link.text_content() == name
+    contents = email.message_from_bytes(raw).get_payload(decode=True)
+    assert client.get(link.get("href")).data == contents
+
+
+@pytest.mark.parametrize(
+    "content_type,data",
+    [
+        ("application/json", b'{"animal": "quokka"}'),
+        ("text/plain; name=old.txt", b"quokka\x0c\x1a"),
+        ("application/octet-stream; name=old.txt", b"quokka\x0c\x1a"),
+        ("text/plain; name=a.txt", b"%PDF-1.7 is a header. quokka"),
+        ("text/plain; name=a.txt; charset=utf-16", "quokka".encode("utf-16")),
+    ],
+)
+def test_readable_contents_of_a_lone_file_stay_message_text(content_type, data):
+    raw = lone_file(content_type, data)
+    parsed = EmailParser.parse_file(content=raw)
+    assert "quokka" in parsed["snippet"]
+    assert parsed["attachments"]
+    assert "quokka" in _message_body(email.message_from_bytes(raw, policy=MESSAGE_POLICY))["body"]
+
+
+@pytest.mark.parametrize(
+    "content_type,source",
+    [
+        ("text/plain", "quokka"),
+        ("text/html", "<p>quokka</p>"),
+        ("text/calendar", "quokka"),
+        ("invalid", "quokka"),
+        ("multipart/mixed", "quokka"),
+    ],
+)
+def test_a_message_without_a_file_has_no_attachment(content_type, source):
+    raw = f"Content-Type: {content_type}\n\n{source}".encode()
+    parsed = EmailParser.parse_file(content=raw)
+    assert (parsed["attachments"], parsed["body"], parsed["snippet"]) == ("", "quokka", "quokka")
+    content = _message_body(email.message_from_bytes(raw, policy=MESSAGE_POLICY))
+    assert (content["attachments"], content["body"] or content["body_html"]) == ([], source)
 
 
 def test_an_attached_text_file_is_read_once_as_message_text():
@@ -259,6 +342,27 @@ def test_every_way_of_indexing_reads_attachments_and_reports_a_bad_one(archive, 
     index(archive, message((b"quokka", "a.csv", "text/csv"), (b"PK\x03\x04", "bad.docx", BINARY)))
     assert found(archive, "quokka")
     assert "bad.docx (damaged)" in capsys.readouterr().out
+
+
+def _sync(state):
+    def index(archive, raw):
+        archive.config["sources"] = [{"name": "mail", "type": "gmail_api", "account": "reader@example.test"}]
+        archive.config["sources"][0]["active_downloads"] = True
+        sync(archive, MailServer([live_message(state=state, raw=raw)]))
+
+    return index
+
+
+@pytest.mark.parametrize(
+    "index",
+    [_download, _import, _scan, _rebuild, _rebuild_file, _sync("eligible"), _sync("active")],
+    ids=["download", "import", "scan", "rebuild", "rebuild one file", "live sync", "Active cache"],
+)
+def test_every_way_of_indexing_finds_a_message_that_is_only_a_file(archive, index):
+    index(archive, LONE_BINARY_FILES["named PDF"][0])
+    for query in ("has:attachment", "attachment:scan.pdf"):
+        assert [result[5] for result in archive.search(query)] == [""]
+    assert not found(archive, "-has:attachment")
 
 
 def test_debug_lists_every_unreadable_attachment_of_one_file(archive, capsys):

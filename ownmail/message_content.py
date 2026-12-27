@@ -7,7 +7,15 @@ from html.parser import HTMLParser
 from urllib.parse import quote
 
 from ownmail.charsets import codec_name, decode_bytes
-from ownmail.parser import MESSAGE_POLICY, _decode_body, extract_attachment_filename, is_attachment, replace_surrogates
+from ownmail.parser import (
+    MESSAGE_POLICY,
+    _decode_body,
+    extract_attachment_filename,
+    is_attachment,
+    is_lone_binary_file,
+    is_lone_file,
+    replace_surrogates,
+)
 
 # Shown in place of a blocked <img> so it keeps its authored size instead of
 # collapsing to its alt text
@@ -512,7 +520,7 @@ def _message_body(msg) -> dict:
                     header_lines.append(f"Reply-To: {emb['reply_to']}")
                 headers = "\n".join(header_lines)
                 body += separator + headers + "\n\n" + emb["body"]
-    else:
+    elif not is_lone_binary_file(msg):
         payload = msg.get_payload(decode=True)
         if payload:
             content_type = msg.get_content_type()
@@ -569,7 +577,7 @@ def _inline_content_type(part) -> str | None:
 
 def _attachment_parts(msg) -> list:
     """Return the attachment parts in the order detail links number them."""
-    return [part for part in _message_parts(msg) if is_attachment(part)]
+    return [part for part in _message_parts(msg) if is_attachment(part) or (part is msg and is_lone_file(msg))]
 
 
 def _attachment_bytes(part) -> bytes:

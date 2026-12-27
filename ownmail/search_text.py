@@ -17,7 +17,8 @@ import unicodedata
 INDEX_FORMAT = "5"
 
 # Formats with a marked copy of every word, which exact quotes need. Format 3
-# lacks the joined words. Both 3 and 4 can hold hidden text of HTML mail.
+# lacks the joined words. Both 3 and 4 can hold hidden text of HTML mail and lack
+# the name of a file that is a whole message.
 EXACT_FORMATS = frozenset({"3", "4", INDEX_FORMAT})
 
 # Ends the copy of a word as typed, which the stemmer then leaves alone. FTS5 reads

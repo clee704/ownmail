@@ -251,6 +251,10 @@ read` leaves attachment contents out. So do snippets, except for attached plain 
 files, a message that is only a text file, and an attached HTML page that stands in for
 a missing body.
 
+A message that is only one file, such as a PDF from a scanner, counts as having that
+attachment, so `has:attachment` and `attachment:` find it. For mail that an older
+version indexed, run `ownmail rebuild` once.
+
 `ownmail download`, `import`, `scan` and `rebuild` read attachments as they index
 a message. Mail that was indexed before, or before the extra was installed, needs
 `ownmail rebuild --force`. Messages in the Active cache are searchable by

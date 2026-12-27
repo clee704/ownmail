@@ -881,7 +881,7 @@ class EmailParser:
             plain, rich, names = [], [], []
 
             def visit(part):
-                if is_attachment(part):
+                if is_attachment(part) or (part is msg and is_lone_file(msg)):
                     filename = extract_attachment_filename(part)
                     if filename:
                         names.append(EmailParser._sanitize_header(filename))
@@ -985,9 +985,12 @@ class EmailParser:
                     except Exception:
                         continue
             else:
-                attached = is_attachment(msg)
+                attached = is_lone_file(msg)
                 filename = extract_attachment_filename(msg) if attached else ""
-                text = "" if read_contents(msg, filename, attached) else EmailParser._safe_get_content(msg)
+                if filename:
+                    attachments.append(EmailParser._sanitize_header(filename))
+                unreadable = read_contents(msg, filename, attached) or is_lone_binary_file(msg)
+                text = "" if unreadable else EmailParser._safe_get_content(msg)
                 if text:
                     indexed_text = text
                     if msg.get_content_type() == "text/html":
@@ -1022,6 +1025,30 @@ def is_attachment(part) -> bool:
         return bool(part.get_filename())
     except Exception:
         return False
+
+
+def is_lone_file(msg) -> bool:
+    """Recognize a message whose whole content is one file: an attachment, or a part that is not text."""
+    # A multipart message that is not divided into parts is damaged, and its source is shown.
+    is_text = msg.get_content_maintype() in ("text", "multipart", "message")
+    return not msg.is_multipart() and (is_attachment(msg) or not is_text)
+
+
+def is_lone_binary_file(msg) -> bool:
+    """Whether a message is one file whose contents cannot be shown as message text."""
+    if not is_lone_file(msg):
+        return False
+    main_type, content_type = msg.get_content_maintype(), msg.get_content_type()
+    if main_type in ("image", "audio", "video"):
+        return True
+    data = msg.get_payload(decode=True) or b""
+    kind = kind_of(data, content_type, extract_attachment_filename(msg))
+    if main_type != "text" and kind not in (None, TEXT, HTML):
+        return True
+    text = _decode_body(data, msg.get_content_charset(), is_html=content_type == "text/html")
+    if kind in (TEXT, HTML) or (kind is None and main_type == "text"):
+        return "\0" in text  # Text files can hold other control characters
+    return bool(CONTROL_CHARACTER_RE.search(text))
 
 
 # Control characters, and those that reorder the text around them. A name with
