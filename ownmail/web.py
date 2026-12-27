@@ -373,21 +373,7 @@ def _clean_snippet_text(text: str) -> str:
     # Strip HTML tags using lxml (handles malformed/truncated tags properly)
     if "<" in text:
         try:
-            tree = parse_html(text)
-            # Remove elements that shouldn't contribute text,
-            # preserving tail text (text after the closing tag)
-            for element in tree.xpath("//style | //script | //head | //noscript"):
-                tail = element.tail
-                parent = element.getparent()
-                if parent is not None:
-                    if tail:
-                        prev = element.getprevious()
-                        if prev is not None:
-                            prev.tail = (prev.tail or "") + tail
-                        else:
-                            parent.text = (parent.text or "") + tail
-                    parent.remove(element)
-            text = tree.text_content()
+            text = parse_html(text).text_content()
         except Exception:
             # Fallback: simple regex if lxml fails
             text = re.sub(r"<style[^>]*>.*?</style>", " ", text, flags=re.DOTALL | re.IGNORECASE)

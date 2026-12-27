@@ -804,14 +804,23 @@ class TestStripHtml:
     @pytest.mark.parametrize(
         "prefix",
         [f'{mark}<?xml version="1.0" encoding="ISO-8859-1"?>' for mark in ("", "\ufeff")]
-        + ["\ufeff", '<?xml version="1.0" encoding="UTF-8"?>\ufeff'],
-        ids=["XML", "BOM and XML", "BOM", "XML and BOM"],
+        + ["\ufeff", '<?xml version="1.0" encoding="UTF-8"?>\ufeff', '<?XML version="1.0"?>\ufeff']
+        + ["<!DOCTYPE html>\ufeff"],
+        ids=["XML", "BOM and XML", "BOM", "XML and BOM", "upper case", "doctype and BOM"],
     )
     def test_a_prefix_does_not_make_hidden_text_visible(self, prefix):
         page = "<title>Title</title><p>Body</p><noscript>Hidden</noscript>"
         for text in (page, f"\n{page}", f"<html><head>{page}</html>"):
             assert EmailParser._strip_html(prefix + text) == "Body"
             assert EmailParser._strip_html(f"\r\n{prefix}{text}") == "Body"
+
+    def test_a_title_after_other_text_is_hidden(self):
+        assert EmailParser._strip_html("<html>Before<title>Title</title><p>Body</p></html>") == "Before Body"
+
+    @pytest.mark.parametrize("mark", ["\x0c", "&#12;"])
+    def test_a_control_character_does_not_make_hidden_text_visible(self, mark):
+        page = f"<title>Hidden</title><p>Order</p><noscript>Secret</noscript>{mark}Invoice"
+        assert EmailParser._strip_html(page) == "Order Invoice"
 
     @pytest.mark.parametrize("prefix", ["", '<?xml version="1.0" encoding="UTF-8"?>'])
     @pytest.mark.parametrize(

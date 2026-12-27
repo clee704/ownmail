@@ -12,6 +12,7 @@ from email.policy import default as email_policy
 from pathlib import Path
 from typing import NamedTuple
 
+from lxml import etree
 from lxml import html as lxml_html
 
 from ownmail.attachment_text import HTML, PDF, TEXT, kind_of
@@ -70,8 +71,6 @@ CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Control characters other than those of text files: form feed, end of file and escape
 BINARY_CHARACTER_RE = re.compile(r"[\x00-\x08\x0e-\x19\x1c-\x1f\x7f]")
 PDF_OBJECT_RE = re.compile(rb"\d \d+ obj\b")
-
-HTML_PREFIX_RE = re.compile(r"\A[\s\ufeff]*(?:<\?xml[^>]*>[\s\ufeff]*)?")
 NOT_UTF8_CONTINUATION_BYTES = bytes(b for b in range(256) if not 0x80 <= b <= 0xBF)
 ASCII_AND_HANGUL_RE = re.compile(r"[\x00-\x7f가-힣]*")
 
@@ -436,12 +435,16 @@ def _decode_body(payload: bytes, header_charset: str | None, *, is_html: bool = 
 
 
 def parse_html(text: str):
-    """Parse decoded HTML with lxml and return its html element.
+    """Parse decoded HTML with lxml and return its html element without the hidden elements.
 
-    lxml refuses a string that starts with an XML encoding declaration. After a
-    byte order mark, the page title would count as body text.
+    lxml refuses a string that starts with an XML encoding declaration, so a
+    space comes first. A title is listed because text before it, such as a byte
+    order mark, puts it in the body.
     """
-    return lxml_html.document_fromstring(HTML_PREFIX_RE.sub(" ", text, count=1))
+    tree = lxml_html.document_fromstring(" " + text.replace("\ufeff", ""))
+    # The text after a hidden element stays. Moving it with drop_tree() fails on control characters.
+    etree.strip_elements(tree, "head", "title", "style", "script", "noscript", with_tail=False)
+    return tree
 
 
 class EmailParser:
@@ -760,11 +763,6 @@ class EmailParser:
         try:
             # Parse HTML with lxml (handles malformed HTML well)
             tree = parse_html(html_content)
-
-            # Remove elements that shouldn't contribute text
-            for element in tree.xpath("//style | //script | //head | //noscript"):
-                # Tail text follows the hidden subtree and remains visible.
-                element.drop_tree()
 
             # Extract text content
             text = " ".join(tree.text_content().split())
