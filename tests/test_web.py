@@ -3048,7 +3048,9 @@ class TestSearchRoute:
             client.get("/search")
         assert archive.search.call_args.kwargs["sort"] == "date_desc"
 
-    @pytest.mark.parametrize("query", ["label:Work", "after:2024-01-31", "after:2024/1/31 before:4/16/2024"])
+    @pytest.mark.parametrize(
+        "query", ["label:Work", "after:2024-01-31", "after:2024/1/31 before:4/16/2024", "-AFTER:2024-1-31"]
+    )
     def test_filter_only_query_switches_off_relevance(self, archive, query):
         """A query with only filters has no relevance signal, so sort by date."""
         app = create_test_app(archive)
