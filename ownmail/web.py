@@ -37,6 +37,7 @@ from ownmail.parser import (
     EmailParser,
     extract_attachment_filename,
     parse_html,
+    read_lone_file,
 )
 from ownmail.query import parse_query
 from ownmail.spelling import suggest_query
@@ -1481,7 +1482,7 @@ def create_app(
         with open(filepath, "rb") as f:
             msg = email.message_from_binary_file(f, policy=MESSAGE_POLICY)
 
-        parts = _attachment_parts(msg)
+        parts = _attachment_parts(msg, read_lone_file(msg))
         if index >= len(parts):
             abort(404)
         part = parts[index]

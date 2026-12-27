@@ -411,7 +411,7 @@ def test_reader_keeps_markup_that_is_the_message(plain, html):
     assert _alternative(plain, html) == plain
 
 
-def test_empty_plain_alternative_falls_back_to_html_and_root_attachment_has_no_body():
+def test_empty_plain_alternative_falls_back_to_html_and_root_text_file_is_the_body():
     msg = EmailMessage()
     msg.set_content("")
     msg.add_alternative("<p>Visible HTML</p>", subtype="html")
@@ -420,7 +420,7 @@ def test_empty_plain_alternative_falls_back_to_html_and_root_attachment_has_no_b
     attached.set_content("Attachment content")
     attached.add_header("Content-Disposition", "attachment", filename="single.txt")
     parsed = EmailParser.parse_file(content=attached.as_bytes(), for_reading=True)
-    assert parsed["body"] == "" and parsed["attachment_names"] == ["single.txt"]
+    assert parsed["body"] == "Attachment content\n" and parsed["attachment_names"] == ["single.txt"]
 
 
 def test_current_active_wal_is_read_without_rebuild_or_payload_changes(mixed_archive, tmp_path, monkeypatch, capsys):

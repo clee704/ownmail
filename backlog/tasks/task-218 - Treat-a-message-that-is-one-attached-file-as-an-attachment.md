@@ -4,7 +4,7 @@ title: Treat a message that is one attached file as an attachment
 status: Done
 assignee: []
 created_date: '2026-12-26 09:17'
-updated_date: '2026-12-27 00:07'
+updated_date: '2026-12-27 00:27'
 labels:
   - search
   - parser
@@ -30,10 +30,14 @@ A message whose only content is one file, such as a PDF sent without a text part
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-- `is_lone_file` recognizes a message that is one named part or one part that is not text. The index, the web reader, the PDF export and `ownmail read` use it. Without a name the file is called "attachment", as in multipart mail, so `attachment:pdf` finds only a file with such a name.
-- `is_lone_binary_file` keeps contents that are not readable out of the snippet, the indexed body and the web reader. It goes by the contents, because senders label text as application/octet-stream: readable text stays message text and searchable, also when the type is not text.
-- Before, the web reader showed the bytes of a lone PDF as text. A lone file without a name was not listed, so it could not be opened. Now the reader lists the file with its open and download links. `ownmail read` returns an empty body and the name in `attachment_names`.
-- Every way of indexing calls `EmailParser.parse_file`, so no other place needed a change. A test covers download, import, scan, both rebuilds, live sync and the Active cache.
-- Existing mail needs one `ownmail rebuild`, which index format 5 (TASK-217) asks for.
-- Known limit: a forwarded message whose only content is a file without a name is not listed.
+- `read_lone_file` in parser.py decides whether a message of one part is a body, a readable file or a binary file. The index, the web reader, the PDF export, `ownmail read` and MCP use it, so they agree. Ordinary text and HTML mail reads as before.
+- A part is a file if it has a name or an attachment disposition, or if its contents are not readable. Names that only `extract_attachment_filename` can recover count. Without a name the file is called "attachment", as in multipart mail, so `attachment:pdf` finds only a file with such a name.
+- Readable text is the message body, whatever type the sender declared. With a name it also counts as an attachment. `ownmail read` and MCP return the text in both cases, because search and the web reader show it. Before, they returned an empty body for a text file.
+- Contents are not readable if they are an image, sound, video, PDF, Office or ZIP file or base64 that cannot be decoded, or if over 3% of the first 4000 bytes are control characters other than form feed, end of file and escape. Compressed data has about 10%, so the 30% limit of the charset selection would not find it. One such character is always allowed.
+- A PDF sent as text is recognized by its header and an object, so text that only mentions the header stays text.
+- XHTML, and a file named .html with a general type, is read as HTML everywhere. The reader sanitizes it in the same way as text/html. Limit: the browser reads it as HTML, where `<title/>` does not close the element.
+- Before, the web reader showed the bytes of a lone PDF as text. Now it lists the file with its open and download links. `ownmail read` returns an empty body for it and its name in `attachment_names`.
+- Every way of indexing calls `EmailParser.parse_file`. A test covers download, import, scan, both rebuilds, live sync and the Active cache.
+- Existing archived mail needs one `ownmail rebuild`, which index format 5 (TASK-217) asks for.
+- Known limits: a forwarded message whose only content is a file without a name is not listed. A binary file of about 30 bytes or less can pass as text.
 <!-- SECTION:NOTES:END -->

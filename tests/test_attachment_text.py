@@ -6,6 +6,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import signal
 import sqlite3
 import subprocess
@@ -214,10 +215,18 @@ LONE_BINARY_FILES = {
     "named PDF": (lone_file("application/pdf", pdf("quokka"), "attachment; filename=scan.pdf"), "scan.pdf"),
     "name in the type": (lone_file('application/pdf; name="scan.pdf"', pdf("quokka")), "scan.pdf"),
     "PDF without a name": (lone_file("application/pdf", pdf("quokka")), "attachment"),
-    "PDF declared as text": (lone_file("text/plain; name=scan.pdf", b"%PDF-1.4\n\x01\x8f"), "scan.pdf"),
+    "PDF declared as text": (lone_file("text/plain; name=scan.pdf", pdf("quokka")), "scan.pdf"),
+    "PDF declared as HTML": (lone_file("text/html; name=scan.pdf", pdf("quokka")), "scan.pdf"),
+    "PDF without a type": (
+        lone_file("text/plain", pdf("quokka")).replace(b"Content-Type: text/plain\n", b""),
+        "attachment",
+    ),
     "image": (lone_file("image/gif; name=scan.gif", b"GIF89a"), "scan.gif"),
-    "image declared as text": (lone_file("text/plain; name=scan.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF"), "scan.jpg"),
-    "unknown type": (lone_file("application/octet-stream", b"key\x01\x8f\x02"), "attachment"),
+    "image declared as text": (lone_file("text/plain; name=scan.jpg", b"\xff\xd8\xff\xe0\0\x10JFIF\0"), "scan.jpg"),
+    "encrypted data": (lone_file("application/octet-stream", random.Random(1).randbytes(300)), "attachment"),
+    "ZIP file": (lone_file("application/octet-stream", b"PK\x03\x04" + b"stored text " * 20), "attachment"),
+    "broken base64": (lone_file("application/octet-stream; name=scan.jpg", b"") + b"/9j/4AAQSkZJR", "scan.jpg"),
+    "broken base64 of a page": (lone_file("text/html; name=a.html", b"") + b"PHA+cXVva", "a.html"),
 }
 lone_binary_files = pytest.mark.parametrize("raw,name", LONE_BINARY_FILES.values(), ids=LONE_BINARY_FILES)
 
@@ -242,22 +251,73 @@ def test_the_reader_opens_a_message_that_is_only_a_binary_file(archive, add, raw
     assert client.get(link.get("href")).data == contents
 
 
+def test_undecoded_base64_of_a_page_is_not_sent_to_the_worker():
+    read_attachment = MagicMock(return_value="PHA+cXVva")
+    raw = LONE_BINARY_FILES["broken base64 of a page"][0]
+    assert EmailParser.parse_file(content=raw, read_attachment=read_attachment)["body"] == ""
+
+
+def shown(raw):
+    """The body in the web reader, and the number of files it lists."""
+    content = _message_body(email.message_from_bytes(raw, policy=MESSAGE_POLICY))
+    return content["body_html"] or content["body"], len(content["attachments"])
+
+
+READABLE = {
+    "form feed": ("application/octet-stream", b"Invoice 123\x0cquokka"),
+    "escape": ("application/octet-stream", b"\x1b[1mquokka\x1b[0m"),
+    "one NUL": ("text/plain", b"quokka\0"),
+    "page with a NUL": ("text/html", b"<p>quokka</p>\0"),
+    "end of file": ("text/plain", b"quokka\x0c\x1a"),
+    "PDF header in text": ("text/plain", b"%PDF-1.7 is a header. quokka"),
+    "PDF header in unknown data": ("application/octet-stream", b"Look for %PDF-1.7. quokka"),
+    "UTF-16": ("text/plain; charset=utf-16", "quokka".encode("utf-16")),
+    "UTF-16 mark": ("application/octet-stream", "quokka".encode("utf-16")),
+    "long UTF-16": ("text/plain; charset=utf-16le", ("quokka " + "\U0001f600" * 3000).encode("utf-16le")),
+    "long UTF-8": ("application/octet-stream", ("quokka " + "한국어" * 3000).encode()),
+    "shift codes": ("application/octet-stream; charset=iso-2022-kr", ("quokka " + "한 " * 3000).encode("iso-2022-kr")),
+    "JSON": ("application/json", b'{"animal": "quokka"}'),
+    "unknown type": ("x-unknown/x-data", b"quokka"),
+}
+
+
+@pytest.mark.parametrize("content_type,data", READABLE.values(), ids=READABLE)
+@pytest.mark.parametrize("name", ["", "a.txt"])
+def test_a_lone_part_with_readable_contents_is_message_text(content_type, data, name):
+    raw = lone_file(content_type, data, f"attachment; filename={name}" if name else None)
+    read_attachment = MagicMock()
+    parsed = EmailParser.parse_file(content=raw, read_attachment=read_attachment)
+    read_attachment.assert_not_called()
+    assert parsed["attachments"] == name
+    assert "quokka" in parsed["body"] and "quokka" in parsed["snippet"]
+    body, files = shown(raw)
+    assert "quokka" in body and files == bool(name)
+    read = EmailParser.parse_file(content=raw, for_reading=True)
+    assert "quokka" in read["body"] and read["attachment_names"] == ([name] if name else [])
+
+
+def test_a_lone_file_with_a_malformed_name_is_an_attachment():
+    raw = lone_file("text/csv", b"quokka", "inline; filename==?utf-8?Q?my=20report=2Ecsv?=")
+    assert EmailParser.parse_file(content=raw)["attachments"] == "my report.csv"
+    assert EmailParser.parse_file(content=raw, for_reading=True)["attachment_names"] == ["my report.csv"]
+    assert shown(raw) == ("quokka", 1)
+
+
 @pytest.mark.parametrize(
-    "content_type,data",
-    [
-        ("application/json", b'{"animal": "quokka"}'),
-        ("text/plain; name=old.txt", b"quokka\x0c\x1a"),
-        ("application/octet-stream; name=old.txt", b"quokka\x0c\x1a"),
-        ("text/plain; name=a.txt", b"%PDF-1.7 is a header. quokka"),
-        ("text/plain; name=a.txt; charset=utf-16", "quokka".encode("utf-16")),
-    ],
+    "content_type,name",
+    [("application/xhtml+xml", ""), ("application/xhtml+xml", "a.xhtml"), ("application/octet-stream", "a.html")],
 )
-def test_readable_contents_of_a_lone_file_stay_message_text(content_type, data):
-    raw = lone_file(content_type, data)
+def test_a_lone_page_is_read_as_html_whatever_its_type(content_type, name):
+    page = (
+        '<?xml version="1.0" encoding="UTF-8"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>Title</title>'
+        "</head><body><noscript>Hidden</noscript><p>quokka</p></body></html>"
+    )
+    raw = lone_file(content_type, page.encode(), f"attachment; filename={name}" if name else None)
     parsed = EmailParser.parse_file(content=raw)
-    assert "quokka" in parsed["snippet"]
-    assert parsed["attachments"]
-    assert "quokka" in _message_body(email.message_from_bytes(raw, policy=MESSAGE_POLICY))["body"]
+    assert (parsed["attachments"], parsed["body"], parsed["snippet"]) == (name, "quokka", "quokka")
+    assert EmailParser.parse_file(content=raw, for_reading=True)["body"] == "quokka"
+    content = _message_body(email.message_from_bytes(raw, policy=MESSAGE_POLICY))
+    assert (content["body_html"], content["body"]) == (page, "")
 
 
 @pytest.mark.parametrize(
@@ -274,8 +334,8 @@ def test_a_message_without_a_file_has_no_attachment(content_type, source):
     raw = f"Content-Type: {content_type}\n\n{source}".encode()
     parsed = EmailParser.parse_file(content=raw)
     assert (parsed["attachments"], parsed["body"], parsed["snippet"]) == ("", "quokka", "quokka")
-    content = _message_body(email.message_from_bytes(raw, policy=MESSAGE_POLICY))
-    assert (content["attachments"], content["body"] or content["body_html"]) == ([], source)
+    assert shown(raw) == (source, 0)
+    assert EmailParser.parse_file(content=raw, for_reading=True)["body"] == "quokka"
 
 
 def test_an_attached_text_file_is_read_once_as_message_text():

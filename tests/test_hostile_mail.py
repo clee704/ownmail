@@ -237,7 +237,7 @@ def test_attachments_nested_too_deeply_to_write_out_are_listed():
     raw = nested_messages(600, b"Content-Disposition: attachment\r\n")
     message = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
     attachments = _message_body(message)["attachments"]
-    assert len(attachments) == len(_attachment_parts(message)) == MAX_MIME_DEPTH + 1
+    assert len(attachments) == len(_attachment_parts(message, None)) == MAX_MIME_DEPTH + 1
     assert attachments[0]["size"] == "Unknown size"
 
 

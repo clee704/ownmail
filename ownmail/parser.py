@@ -6,13 +6,15 @@ import email
 import email.utils
 import html
 import re
+from email.errors import InvalidBase64LengthDefect
 from email.message import EmailMessage, Message
 from email.policy import default as email_policy
 from pathlib import Path
+from typing import NamedTuple
 
 from lxml import html as lxml_html
 
-from ownmail.attachment_text import HTML, TEXT, kind_of
+from ownmail.attachment_text import HTML, PDF, TEXT, kind_of
 from ownmail.charsets import codec_name, decode_bytes
 from ownmail.legacy_charset import detect_undeclared_legacy, reads_as_korean_words, reads_as_western
 from ownmail.threads import derive_thread_inputs
@@ -65,6 +67,9 @@ BLOCK_TAG_RE = re.compile(
     re.IGNORECASE,
 )
 CONTROL_CHARACTER_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+# Control characters other than those of text files: form feed, end of file and escape
+BINARY_CHARACTER_RE = re.compile(r"[\x00-\x08\x0e-\x19\x1c-\x1f\x7f]")
+PDF_OBJECT_RE = re.compile(rb"\d \d+ obj\b")
 
 HTML_PREFIX_RE = re.compile(r"\A[\s\ufeff]*(?:<\?xml[^>]*>[\s\ufeff]*)?")
 NOT_UTF8_CONTINUATION_BYTES = bytes(b for b in range(256) if not 0x80 <= b <= 0xBF)
@@ -814,7 +819,8 @@ class EmailParser:
         Args:
             filepath: Path to .eml file (reads from disk)
             content: Raw email bytes (avoids disk read if already loaded)
-            for_reading: Exclude attachment contents, retain filename boundaries,
+            for_reading: Exclude attachment contents, except for the text of a message
+                that is only a readable file, retain filename boundaries,
                 and propagate parse failures instead of returning indexing fallbacks.
             read_attachment: For indexing, called with the format, contents, name and
                 charset of each supported attachment. The text it returns joins the
@@ -884,7 +890,7 @@ class EmailParser:
             plain, rich, names = [], [], []
 
             def visit(part):
-                if is_attachment(part) or (part is msg and is_lone_file(msg)):
+                if is_attachment(part):
                     filename = extract_attachment_filename(part)
                     if filename:
                         names.append(EmailParser._sanitize_header(filename))
@@ -911,7 +917,16 @@ class EmailParser:
                         else:
                             rich.append(EmailParser._strip_html(text))
 
-            visit(msg)
+            lone = read_lone_file(msg)
+            if lone is None and (msg.is_multipart() or msg.get_content_type() in ("text/plain", "text/html")):
+                visit(msg)
+            elif lone is None:
+                plain.append(EmailParser._safe_get_content(msg))
+            else:
+                if lone.filename:
+                    names.append(EmailParser._sanitize_header(lone.filename))
+                text = EmailParser._strip_embedded_mime_headers(lone.text or "")
+                plain.append(EmailParser._strip_html(text) if lone.kind == HTML else text)
             # Mail that quotes such markup as its content shows it in the HTML
             # part's text too, and keeps it.
             if rich and not any(CONDITIONAL_COMMENT in text for text in rich):
@@ -942,7 +957,7 @@ class EmailParser:
                 return False
             data = part.get_payload(decode=True)
             kind = kind_of(data, content_type, filename)
-            if kind is None or (as_text and kind in (TEXT, HTML)) or (part is msg and kind == TEXT):
+            if kind is None or (as_text and kind in (TEXT, HTML)):
                 return False
             text = read_attachment(kind, data, filename, part.get_content_charset())
             attachment_texts.append(text)
@@ -988,15 +1003,22 @@ class EmailParser:
                     except Exception:
                         continue
             else:
-                attached = is_lone_file(msg)
-                filename = extract_attachment_filename(msg) if attached else ""
-                if filename:
-                    attachments.append(EmailParser._sanitize_header(filename))
-                unreadable = read_contents(msg, filename, attached) or is_lone_binary_file(msg)
-                text = "" if unreadable else EmailParser._safe_get_content(msg)
+                lone = read_lone_file(msg)
+                if lone is None:
+                    text = EmailParser._safe_get_content(msg)
+                    is_html = msg.get_content_type() == "text/html"
+                else:
+                    text = EmailParser._strip_embedded_mime_headers(lone.text or "")
+                    is_html = lone.kind == HTML
+                    if lone.filename:
+                        attachments.append(EmailParser._sanitize_header(lone.filename))
+                    if lone.text is None and read_attachment and lone.kind not in (None, TEXT, HTML):
+                        attachment_texts.append(
+                            read_attachment(lone.kind, lone.data, lone.filename, msg.get_content_charset())
+                        )
                 if text:
                     indexed_text = text
-                    if msg.get_content_type() == "text/html":
+                    if is_html:
                         text, indexed_text, _ = EmailParser._extract_html_text(text)
                     text_parts.append(indexed_text)
                     preview_parts.append(text)
@@ -1030,28 +1052,55 @@ def is_attachment(part) -> bool:
         return False
 
 
-def is_lone_file(msg) -> bool:
-    """Recognize a message whose whole content is one file: an attachment, or a part that is not text."""
-    # A multipart message that is not divided into parts is damaged, and its source is shown.
-    is_text = msg.get_content_maintype() in ("text", "multipart", "message")
-    return not msg.is_multipart() and (is_attachment(msg) or not is_text)
+def _is_readable(sample: bytes, charset: str | None) -> bool:
+    """Whether the start of a file is text, judged by its share of control characters."""
+    charset = next((marked for mark, marked in BYTE_ORDER_MARKS if sample.startswith(mark)), charset)
+    text = decode_bytes(sample, charset, "replace") if charset else None
+    if text is None:
+        text = sample.decode("latin-1")  # Control characters are the same in every charset based on ASCII
+    # Compressed or encrypted data has about one such character in ten.
+    return len(BINARY_CHARACTER_RE.findall(text)) <= max(1, 0.03 * len(text))
 
 
-def is_lone_binary_file(msg) -> bool:
-    """Whether a message is one file whose contents cannot be shown as message text."""
-    if not is_lone_file(msg):
-        return False
+class LoneFile(NamedTuple):
+    """The contents of a message that is one part, other than ordinary text mail."""
+
+    filename: str  # Empty if the part is the message body
+    data: bytes
+    kind: str | None
+    text: str | None  # None if the contents are not readable
+
+
+def read_lone_file(msg) -> LoneFile | None:
+    """Read a message whose whole content is one file, or a body that is not declared as text.
+
+    Return None for ordinary text mail and for multipart mail.
+    """
+    if msg.is_multipart():
+        return None
     main_type, content_type = msg.get_content_maintype(), msg.get_content_type()
-    if main_type in ("image", "audio", "video"):
-        return True
+    # A multipart message that is not divided into parts is damaged, and its source is shown.
+    is_text = main_type in ("text", "multipart", "message")
+    filename = extract_attachment_filename(msg)
+    # is_attachment() misses malformed names that extract_attachment_filename() recovers
+    is_named = is_attachment(msg) or filename != "attachment"
     data = msg.get_payload(decode=True) or b""
-    kind = kind_of(data, content_type, extract_attachment_filename(msg))
-    if main_type != "text" and kind not in (None, TEXT, HTML):
-        return True
-    text = _decode_body(data, msg.get_content_charset(), is_html=content_type == "text/html")
-    if kind in (TEXT, HTML) or (kind is None and main_type == "text"):
-        return "\0" in text  # Text files can hold other control characters
-    return bool(CONTROL_CHARACTER_RE.search(text))
+    is_zip = data.startswith(b"PK\x03\x04")
+    if is_text and not is_named and not is_zip and not data.startswith(b"%PDF-"):
+        return None
+
+    is_media = main_type in ("image", "audio", "video")
+    kind = None if is_media else kind_of(data, content_type, filename)
+    if kind == PDF and not PDF_OBJECT_RE.search(data):
+        kind = kind_of(b" ", content_type, filename)  # A text that mentions a PDF header has its declared kind
+    # Python returns base64 of an impossible length as it is, without decoding it.
+    is_undecoded = any(isinstance(defect, InvalidBase64LengthDefect) for defect in msg.defects)
+    text = None
+    if kind in (None, TEXT, HTML) and not (is_media or is_zip or is_undecoded):
+        charset = msg.get_content_charset()
+        if _is_readable(data[:4000], charset):
+            text = _decode_body(data, charset, is_html=kind == HTML)
+    return LoneFile(filename if is_named or text is None else "", data, kind, text)
 
 
 # Control characters, and those that reorder the text around them. A name with
