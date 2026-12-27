@@ -326,6 +326,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzk | TASK-226 | medium | Found in the TASK-222 review: a message that is indexed again keeps its old words in search |
 | 23zzl | TASK-227 | low | Found in the TASK-216 review: a message with two labels that differ only in case appears twice |
 | 23zzm | TASK-228 | low | Found in the TASK-216 review: search now includes undated messages and export leaves them out |
+| 23zzn | TASK-229 | medium | Found in the TASK-221 review: a folder whose IMAP search fails counts as empty, without an error |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
