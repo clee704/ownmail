@@ -592,6 +592,24 @@ Ctrl-C pauses `ownmail rebuild`, and the next plain `ownmail rebuild` continues,
 also after `--force` or `--pattern`. With `--date-only` or `--threads-only`,
 `--force` starts over on each run.
 
+An IMAP server that rebuilds a folder gives its messages new IDs. The next download
+reads that folder again and skips each message whose file is already archived, byte for
+byte. A copy that differs, for example in its `Received` headers, can be archived as a
+second message.
+
+Before that download, `sync-check` compares the archived messages of the folder with the
+headers and sizes on the server. If archived messages remain that match nothing, it lists
+the unmatched messages of the folder under "In rebuilt folders", because some of them can
+be the same mail. This includes mail without a Message-ID. For Gmail over IMAP it lists
+all mail there, because it reads no headers in All Mail.
+
+If the server sends no UIDVALIDITY for a folder that had one, or a different one during
+the run, new mail there cannot be told from archived mail. The download then reports an
+error for the folder, archives nothing under its IDs, and checks it again on the next
+run. A copy of the same message in another folder can still be downloaded. `sync-check`
+lists the folder under "Could not check". With `active_downloads`, a refresh of Active
+mail reads nothing from a folder without a UIDVALIDITY and is reported as incomplete.
+
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.
 

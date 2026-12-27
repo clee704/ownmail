@@ -1434,6 +1434,15 @@ def cmd_sync_check(
         _sync_check_source(archive, source, verbose)
 
 
+def _print_some(items, verbose: bool) -> None:
+    """Print the first five items, or all with verbose."""
+    items = list(items)
+    for item in items if verbose else items[:5]:
+        print(f"      {printable(item)}")
+    if not verbose and len(items) > 5:
+        print(f"      ... and {len(items) - 5} more (use --verbose to show all)")
+
+
 def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> None:
     """Compare one source; unsupported sources do not stop the outer sweep."""
     source_type = source.get("type")
@@ -1467,27 +1476,75 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
         print(f"❌ sync-check is not supported for source type '{source_type}'")
         return
 
+    # Every local message ID for this account, with the hash of its contents and its file
+    with closing(sqlite3.connect(archive.db.db_path)) as conn:
+        local = {
+            provider_id: (content_hash, filename)
+            for provider_id, content_hash, filename in conn.execute(
+                "SELECT provider_id, content_hash, filename FROM emails WHERE account = ?", (account,)
+            )
+        }
+    # A download records the ID of each server copy that it finds archived under another one
+    archived_hashes = {content_hash for content_hash, _ in local.values() if content_hash}
+    copies = {
+        msg_id: content_hash
+        for msg_id, content_hash in archive.db.get_archived_copies(account).items()
+        if content_hash in archived_hashes
+    }
+
     provider.authenticate()
 
     # Get all message IDs from server
     print("Fetching message IDs from server...")
     try:
         server_ids = set(provider.get_all_message_ids())
+        # The scan returns one ID of each message, but any copy can be the archived one
+        message_copies = provider.message_copies if source_type == "imap" else {}
+        listed_ids = server_ids | message_copies.keys()
+        server_ids = {next(i for i in message_copies.get(msg_id, [msg_id]) if i in server_ids) for msg_id in server_ids}
+        copied_hashes = {copies[msg_id] for msg_id in listed_ids if msg_id in copies}
+        archived_ids = local.keys() | copies.keys()
+        on_local_not_server = {msg_id for msg_id in local.keys() - listed_ids if local[msg_id][0] not in copied_hashes}
+        if source_type == "imap":
+            for msg_id in sorted(on_local_not_server):
+                if not provider.is_outdated(msg_id) and provider.id_folder(msg_id) not in provider.uncertain_folders:
+                    continue
+                try:
+                    found = provider.find_message(archive.archive_dir / local[msg_id][1])
+                except OSError:
+                    continue
+                if found is not None:
+                    on_local_not_server.remove(msg_id)
+                    archived_ids.update(found)
     finally:
         # Release an IMAP listing even when Ctrl-C aborts the sweep.
         if hasattr(provider, "close"):
             provider.close()
 
-    # Get all local message IDs for this account
-    local_ids = archive.db.get_downloaded_ids(account)
-
     print(f"\nServer: {len(server_ids)} emails")
-    print(f"Local:  {len(local_ids)} emails\n")
+    print(f"Local:  {len(local)} emails\n")
 
     # Find differences
-    on_server_not_local = server_ids - local_ids
-    on_local_not_server = local_ids - server_ids
-    in_sync = server_ids & local_ids
+    on_server_not_local = {
+        msg_id for msg_id in server_ids if archived_ids.isdisjoint((msg_id, *message_copies.get(msg_id, ())))
+    }
+    in_sync = server_ids - on_server_not_local
+
+    # Without a Message-ID, only the next download can tell which old and new IDs of a rebuilt folder match
+    old_ids, new_ids, unchecked = set(), set(), []
+    if source_type == "imap":
+        folder_of = provider.id_folder
+        folders = {folder_of(msg_id) for msg_id in on_server_not_local}
+        old_ids = {
+            msg_id for msg_id in on_local_not_server if folder_of(msg_id) in folders and provider.is_outdated(msg_id)
+        }
+        folders = {folder_of(msg_id) for msg_id in old_ids}
+        new_ids = {msg_id for msg_id in on_server_not_local if folder_of(msg_id) in folders}
+        on_server_not_local -= new_ids
+        on_local_not_server -= old_ids
+        uncertain = {msg_id for msg_id in on_local_not_server if folder_of(msg_id) in provider.uncertain_folders}
+        on_local_not_server -= uncertain
+        unchecked = sorted({*provider.unchecked_folders, *map(folder_of, uncertain)})
 
     print("-" * 50)
     print("Sync Check Complete!")
@@ -1496,34 +1553,22 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
     # Display differences
     if on_server_not_local:
         print(f"  ↓ On server but not local: {len(on_server_not_local)}")
-        show_count = len(on_server_not_local) if verbose else min(len(on_server_not_local), 5)
-        for msg_id in list(on_server_not_local)[:show_count]:
-            print(f"      {printable(msg_id)}")
-        if not verbose and len(on_server_not_local) > 5:
-            print(f"      ... and {len(on_server_not_local) - 5} more (use --verbose to show all)")
+        _print_some(on_server_not_local, verbose)
         print("\n  Run 'backup' to download these emails.")
 
+    if new_ids:
+        print(f"  ? In rebuilt folders: {len(new_ids)} on server, {len(old_ids)} local")
+        _print_some(new_ids, verbose)
+        print("\n  The server gave this mail new IDs. Run 'download' to match it, then 'sync-check' again.")
+
+    if unchecked:
+        print(f"  ? Could not check: {', '.join(map(printable, unchecked))}")
+
     if on_local_not_server:
-        # Get filenames for these
-        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
-            local_only_files = []
-            for msg_id in on_local_not_server:
-                result = conn.execute(
-                    "SELECT filename FROM emails WHERE provider_id = ? AND account = ?", (msg_id, account)
-                ).fetchone()
-                if result:
-                    local_only_files.append(f"{result[0]} ({msg_id})")
-                else:
-                    local_only_files.append(msg_id)
-
         print(f"  ✗ On local but not on server (deleted from server?): {len(on_local_not_server)}")
-        show_count = len(local_only_files) if verbose else min(len(local_only_files), 5)
-        for f in local_only_files[:show_count]:
-            print(f"      {printable(f)}")
-        if not verbose and len(local_only_files) > 5:
-            print(f"      ... and {len(local_only_files) - 5} more (use --verbose to show all)")
+        _print_some([f"{local[msg_id][1]} ({msg_id})" for msg_id in on_local_not_server], verbose)
 
-    if not on_server_not_local and not on_local_not_server:
+    if not (on_server_not_local or on_local_not_server or new_ids or unchecked):
         print("\n  ✓ Local archive is fully in sync with server!")
     print("-" * 50 + "\n")
 

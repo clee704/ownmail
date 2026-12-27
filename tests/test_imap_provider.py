@@ -9,9 +9,11 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ownmail import capture, commands
+from ownmail import capture, commands, same_message
 from ownmail.archive import EmailArchive
 from ownmail.cli import cmd_reset_sync
+from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
+from ownmail.providers.imap import ImapProvider
 
 
 @pytest.fixture(autouse=True)
@@ -1572,6 +1574,7 @@ class TestImapFilterByDate:
             keychain=mock_keychain,
         )
         provider._conn = MagicMock()
+        provider._conn.select.return_value = ("OK", [b"3"])
 
         result = provider._filter_uids_by_date("INBOX", [1, 2, 3], None, None)
         assert result == [1, 2, 3]
@@ -2523,7 +2526,7 @@ class _MailboxServer:
         self.after_search = lambda: None
         self.refused = set()
         self.selected = None
-        self.uidvalidity = {}  # "7" for a folder that is not named here
+        self.uidvalidity = {}  # "7" for a folder that is not named here; a list has one value for each SELECT
         self.all_mail = None
         self.inbox_uids = []  # Of the messages in All Mail
         self.failing = set()  # UIDs whose download fails
@@ -2540,7 +2543,10 @@ class _MailboxServer:
         return ("NO", [b""]) if self.selected in self.refused else ("OK", [b"1"])
 
     def response(self, code):
-        return code, [self.uidvalidity.get(self.selected, "7").encode()]
+        value = self.uidvalidity.get(self.selected, "7")
+        if isinstance(value, list):
+            value = value.pop(0) if len(value) > 1 else value[0]
+        return code, [value.encode()]
 
     def uid(self, command, *args):
         mail = self.folders[self.selected]
@@ -2803,6 +2809,534 @@ class TestImapRebuiltFolder:
         commands.cmd_sync_check(rebuilt)
 
         assert "Work:1@8" in capsys.readouterr().out
+
+    def _sync_check(self, archive, server, capsys, host="imap.example.com", **kwargs):
+        archive.config = self.CONFIG
+        provider = _imap_provider(server, host=host, **kwargs)
+        capsys.readouterr()
+        with (
+            patch("ownmail.providers.imap.ImapProvider", return_value=provider),
+            patch.object(provider, "authenticate"),
+            patch.object(provider, "close"),
+        ):
+            commands.cmd_sync_check(archive)
+        return capsys.readouterr().out
+
+    def test_sync_check_after_the_rebuilt_folder_was_downloaded(self, archive, server, capsys):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.NEW, 5: self.OLD_1, 6: self.OLD_2})
+        self._backup(archive, server)
+        out = self._sync_check(archive, server, capsys)
+        assert "In sync: 3\n" in out
+        assert "fully in sync" in out
+
+        del server.folders["Work"][6]
+        out = self._sync_check(archive, server, capsys)
+        assert "On local but not on server (deleted from server?): 1\n" in out
+        assert "(Work:2)" in out
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+            conn.execute("DELETE FROM emails WHERE provider_id IN ('Work:1', 'Work:2')")
+        assert "On server but not local: 1\n      Work:5@8\n" in self._sync_check(archive, server, capsys)
+
+    def test_sync_check_in_a_folder_that_was_not_rebuilt(self, archive, server, capsys):
+        self._backup(archive, server)
+        server.folders["Work"] = {1: self.OLD_1, 3: self.NEW}
+
+        out = self._sync_check(archive, server, capsys)
+        assert "On server but not local: 1\n      Work:3\n" in out
+        assert "On local but not on server (deleted from server?): 1\n" in out
+
+    def test_sync_check_before_the_rebuilt_folder_was_downloaded(self, archive, server, capsys):
+        server.folders["Sent"] = {1: _mail(subject=b"Sent 1"), 2: _mail(subject=b"Sent 2")}
+        # Nothing but a download can match mail without a Message-ID
+        old = [b"Subject: Old %d\r\n\r\nBody" % n for n in (1, 2)]
+        server.folders["Work"] = dict(enumerate(old, 1))
+        self._backup(archive, server)
+        self._rebuild(server, dict(enumerate(old, 5)))
+        deleted = server.folders["Sent"].pop(2)
+
+        out = self._sync_check(archive, server, capsys)
+        assert "In rebuilt folders: 2 on server, 2 local\n" in out
+        assert "Run 'download' to match it" in out
+        assert "On server but not local" not in out
+        assert "On local but not on server (deleted from server?): 1\n" in out
+        assert "(Sent:2)" in out
+        server.folders["Sent"][2] = deleted
+        assert "fully in sync" not in self._sync_check(archive, server, capsys)
+
+    def test_sync_check_without_a_uidvalidity(self, archive, server, capsys):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.NEW}, uidvalidity="")
+
+        out = self._sync_check(archive, server, capsys)
+        assert "? Could not check: Work\n" in out
+        assert "On local but not on server" not in out
+        assert "fully in sync" not in out
+
+    @pytest.mark.parametrize("scan", ["incremental", "full", "date filter"])
+    def test_a_rebuilt_folder_without_a_uidvalidity_waits_for_one(self, archive, server, capsys, tmp_path, scan):
+        self._backup(archive, server)
+        if scan == "full":
+            archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        state = archive.db.get_sync_state(self.ACCOUNT, "sync_state")
+        self._rebuild(server, {1: self.NEW, 2: self.OLD_1}, uidvalidity="")
+        server.folders["Sent"] = {1: _mail(subject=b"Sent")}
+        since = "2024-01-01" if scan == "date filter" else None
+
+        for sent in ([1], []):  # The other folder is still downloaded, once
+            server.downloaded = []
+            progress = DownloadProgress(tmp_path / "progress.json")
+            capsys.readouterr()
+            result = archive.backup(_imap_provider(server, host="imap.example.com"), since=since, progress=progress)
+            assert server.downloaded == sent
+            assert result["error_count"] == progress.errors == 1
+            assert progress.failure_reason == FAILURE_REASONS["checking"]
+            out = capsys.readouterr().out
+            assert out.count("Could not check Work: the server did not confirm its UIDVALIDITY") == 1
+            assert "up to date" not in out
+        assert archive.db.get_sync_state(self.ACCOUNT, "sync_state") == state
+
+        server.uidvalidity["Work"] = "8"
+        assert self._backup(archive, server) == [1, 2]
+        archived = self._archived(archive)
+        assert archived.pop("Sent:1") == server.folders["Sent"][1]
+        assert archived == {"Work:1": self.OLD_1, "Work:2": self.OLD_2, "Work:1@8": self.NEW}
+        assert self._backup(archive, server) == []
+
+    def test_an_unchanged_folder_continues_after_a_run_without_a_uidvalidity(self, archive, server):
+        self._backup(archive, server)
+        server.folders["Work"][3] = self.NEW
+        server.uidvalidity["Work"] = ""
+        assert self._backup(archive, server) == []
+
+        server.uidvalidity["Work"] = "7"
+        assert self._backup(archive, server) == [3]
+        assert self._archived(archive)["Work:3"] == self.NEW
+
+    def test_a_server_that_never_sends_a_uidvalidity(self, archive, server, capsys):
+        server.uidvalidity["Work"] = ""
+        assert self._backup(archive, server) == [1, 2]
+        server.folders["Work"][3] = self.NEW
+        assert self._backup(archive, server) == [3]
+        server.uidvalidity["Work"] = "7"
+        assert self._backup(archive, server) == []
+        assert "Could not check" not in capsys.readouterr().out
+
+    def test_a_position_that_an_earlier_version_stored_without_a_uidvalidity(self, archive, server):
+        self._backup(archive, server)
+        state = archive.db.get_sync_state(self.ACCOUNT, "sync_state").replace('\\"7\\"', "null")
+        assert _watermarks(state) == {"Work": {"max_uid": 2, "uidvalidity": None}}
+        archive.db.set_sync_state(self.ACCOUNT, "sync_state", state)
+        self._rebuild(server, {1: self.NEW})
+
+        assert self._backup(archive, server) == [1]
+
+    def test_a_copy_outside_an_unchecked_folder_is_downloaded(self, archive, server):
+        self._backup(archive, server)
+        server.folders["Work"][3] = self.NEW
+        server.folders["Zoo"] = {1: self._delivered(self.NEW)}
+        server.uidvalidity["Work"] = ""
+        assert self._backup(archive, server) == [1]
+
+        server.uidvalidity["Work"] = "7"
+        assert self._backup(archive, server) == [3]
+        assert self._backup(archive, server) == []
+
+    def _delivered(self, raw):
+        return b"Received: by mx.example.com\r\n" + raw
+
+    def _contents(self, archive):
+        """The archived messages, with every other copy left out."""
+        return {same_message.fingerprint(raw) for raw in self._archived(archive).values()}
+
+    @pytest.mark.parametrize("cursor", ["with UIDVALIDITY", "without"])
+    @pytest.mark.parametrize("returns_as", ["7", "8"])
+    @pytest.mark.parametrize("mail", ["archived", "new"])
+    @pytest.mark.parametrize("other", ["Alpha", "Zoo"])
+    def test_no_mail_is_lost_beside_an_unchecked_folder(self, archive, server, other, mail, returns_as, cursor):
+        self._backup(archive, server)
+        if cursor == "without":
+            state = archive.db.get_sync_state(self.ACCOUNT, "sync_state").replace('\\"7\\"', "null")
+            archive.db.set_sync_state(self.ACCOUNT, "sync_state", state)
+        if mail == "new":
+            server.folders["Work"][3] = self.NEW
+        copy = self._delivered(self.NEW if mail == "new" else self.OLD_1)
+        server.folders = dict(sorted({**server.folders, other: {1: copy}}.items()))
+        server.uidvalidity["Work"] = ""
+        expected = {
+            same_message.fingerprint(raw) for raw in [self.OLD_1, self.OLD_2, self.NEW][: 3 if mail == "new" else 2]
+        }
+
+        self._backup(archive, server)
+        assert self._contents(archive) == expected
+        server.uidvalidity["Work"] = returns_as
+        self._backup(archive, server)
+        assert self._contents(archive) == expected
+        assert self._backup(archive, server) == []
+
+    @pytest.mark.parametrize("header", [b"Reply-To: b@example.com\r\n", b"In-Reply-To: <b@example.com>\r\n"])
+    def test_a_message_with_another_header_in_a_rebuilt_folder_is_archived(self, archive, server, header):
+        self._backup(archive, server)
+        self._rebuild(server, {1: self.OLD_1, 2: header + self.OLD_1})
+
+        self._backup(archive, server)
+        assert header + self.OLD_1 in self._archived(archive).values()
+
+    @pytest.mark.parametrize("other", ["Alpha", "Zoo"])
+    def test_archived_mail_in_a_rebuilt_folder_does_not_stand_in_for_new_mail(self, archive, server, other):
+        first, new, newer = (self._delivered(_mail(body=b"Pay %d" % n)) for n in (10, 50, 99))
+        server.folders["Work"] = {1: first}
+        self._backup(archive, server)
+        self._rebuild(server, {1: first, 2: newer})
+        server.folders = dict(sorted({**server.folders, other: {1: new}}.items()))
+
+        self._backup(archive, server)
+        assert sorted(self._archived(archive).values()) == [first, new, newer]
+
+    @pytest.mark.parametrize("values", [["7", "", "7"], ["7", ""]], ids=str)
+    @pytest.mark.parametrize("scan", ["incremental", "full"])
+    def test_a_folder_that_becomes_uncertain_after_it_was_listed(self, archive, server, scan, values):
+        server.folders["Zoo"] = {}
+        self._backup(archive, server)
+        if scan == "full":
+            archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        server.folders["Work"][3] = self.NEW
+        server.folders["Zoo"][1] = self._delivered(self.NEW)
+        server.uidvalidity["Work"] = list(values)
+
+        assert self._backup(archive, server) == [1]
+        assert self._archived(archive).keys() == {"Work:1", "Work:2", "Zoo:1"}
+        server.uidvalidity["Work"] = list(values)
+        provider = _imap_provider(server, host="imap.example.com")
+        provider.uid_validity = {"Work": "7"}
+        assert provider.scan_folder_membership().keys() == {"Zoo:1"}
+
+    def test_another_copy_is_elected_when_a_folder_becomes_uncertain(self, server):
+        other = _mail(subject=b"Other")
+        server.folders = {name: {1: self.NEW} for name in ("Alpha", "Work", "Yam", "Zoo")}
+        server.folders["Work"][2], server.folders["Zoo"][2] = other, self._delivered(other)
+        server.uidvalidity["Work"] = ["7", "8"]  # The sizes of the other message are compared later
+        provider = _imap_provider(server, host="imap.example.com", exclude_folders=["Alpha"])
+
+        assert sorted(provider.get_all_message_ids()) == ["Yam:1", "Zoo:2"]
+
+    def test_a_full_scan_after_a_rebuild_was_synced_elects_one_copy(self, archive, server):
+        server.folders = {"Work": {1: self.OLD_1}, "Zoo": {1: self._delivered(self.OLD_1)}}
+        self._backup(archive, server)
+        self._rebuild(server, {5: self.OLD_1})
+        self._backup(archive, server)
+
+        assert self._backup(archive, server, since="2024-01-01") == []
+
+    def test_an_excluded_folder_keeps_its_known_uidvalidity(self, archive, server):
+        server.folders["Private"] = {1: _mail(subject=b"Private 1"), 2: _mail(subject=b"Private 2")}
+
+        def run():
+            archive.backup(_imap_provider(server, host="imap.example.com", exclude_folders=["Private"]))
+            return _watermarks(archive.db.get_sync_state(self.ACCOUNT, "sync_state"))["Private"]["uidvalidity"]
+
+        assert run() == "7"
+        server.uidvalidity["Private"] = ""
+        assert run() == "7"
+        archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        assert run() == "7"
+
+    def test_the_body_size_of_a_rebuilt_folder_is_not_used(self, server):
+        first = self._delivered(_mail(body=b"Pay 10"))
+        server.folders = {"Alpha": {1: first}, "Work": {1: _mail(body=b"Pay 10 or more")}}
+
+        def rebuild():
+            if server.selected == "Work":  # With 8 bytes less of headers
+                self._rebuild(server, {1: first.replace(b".example", b"", 1)}, folder="Alpha")
+
+        server.after_search = rebuild
+        provider = _imap_provider(server, host="imap.example.com", exclude_folders=["Alpha"])
+        provider.get_all_message_ids()
+        assert provider._get_labels_for_downloaded("Work:1", b"", "Work") == ["Work"]
+
+    @pytest.mark.parametrize("skipped_run", [False, True])
+    def test_a_message_that_only_looks_like_a_copy_is_archived(self, archive, server, skipped_run):
+        first = b"Received: by mx1.example.com\r\n" + _mail(body=b"Pay 10")
+        other = b"Received: by mx2.example.com\r\n" + _mail(body=b"Pay 99")
+        server.folders["Work"] = {1: first}
+        self._backup(archive, server)
+        if skipped_run:
+            server.uidvalidity["Work"] = ""
+            self._backup(archive, server)
+        self._rebuild(server, {1: first, 2: other})
+        server.folders["Zoo"] = {1: first}
+
+        self._backup(archive, server)
+        assert sorted(self._archived(archive).values()) == [first, other]
+
+    @pytest.mark.parametrize("batch_size", [1, 50])
+    @pytest.mark.parametrize("later", ["", "8"])
+    def test_a_folder_rebuilt_between_the_scan_and_the_download(self, archive, server, later, batch_size):
+        self._backup(archive, server)
+        state = archive.db.get_sync_state(self.ACCOUNT, "sync_state")
+        server.folders["Work"].update({3: self.NEW, 4: _mail(subject=b"Newer")})
+        server.after_search = lambda: server.uidvalidity.update(Work=later)
+        provider = _imap_provider(server, host="imap.example.com")
+
+        with patch.object(ImapProvider, "download_batch_size", batch_size):
+            assert archive.backup(provider)["error_count"] == 2
+        assert self._archived(archive).keys() == {"Work:1", "Work:2"}
+        assert archive.db.get_sync_state(self.ACCOUNT, "sync_state") == state
+        server.after_search = lambda: None
+        server.uidvalidity["Work"] = "8"
+        self._backup(archive, server)
+        assert self._archived(archive).keys() == {"Work:1", "Work:2", "Work:3@8", "Work:4@8"}
+
+    def test_a_folder_rebuilt_during_a_batch_leaves_the_others(self, archive, server):
+        self._backup(archive, server)
+        server.folders["Work"][3] = self.NEW
+        server.folders["Zoo"] = {1: _mail(subject=b"Other")}
+        server.after_search = lambda: server.uidvalidity.update(Work="8")
+
+        assert self._backup(archive, server) == [1]
+        assert self._archived(archive).keys() == {"Work:1", "Work:2", "Zoo:1"}
+
+    def test_a_folder_rebuilt_before_the_date_search(self, archive, server):
+        server.uidvalidity["Work"] = ["7", "8"]
+
+        result = archive.backup(_imap_provider(server, host="imap.example.com"), since="2024-01-01")
+        assert result["error_count"] == 1  # Of the folder, before any message
+        assert self._archived(archive) == {}
+
+    def test_a_folder_rebuilt_before_its_copy_is_compared(self, archive, server):
+        first = self._delivered(_mail(body=b"Body"))
+        server.folders = {"Work": {1: first}, "Zoo": {}}
+        self._backup(archive, server)
+        archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        server.folders["Zoo"][1] = other = _mail(body=b"Another body")
+
+        def rebuild():
+            if server.selected == "Zoo":
+                # With 8 bytes less of headers, the listed size seems to include 8 bytes more of body
+                self._rebuild(server, {1: first.replace(b".example", b"", 1)})
+
+        server.after_search = rebuild
+        self._backup(archive, server)
+        server.after_search = lambda: None
+        server.folders["Work"] = {}
+        self._backup(archive, server)
+        assert {same_message.fingerprint(raw) for raw in self._archived(archive).values()} == {
+            same_message.fingerprint(raw) for raw in (first, other)
+        }
+
+    @pytest.mark.parametrize("cursor", ["with UIDVALIDITY", "without"])
+    @pytest.mark.parametrize("values", [[""], ["", "8"], ["7", "8"]], ids=str)
+    def test_all_mail_whose_uidvalidity_is_not_confirmed(self, archive, values, cursor):
+        name = "[Gmail]/All Mail"
+        server = _MailboxServer({name: {1: self.OLD_1, 2: self.OLD_2}})
+        server.all_mail = name
+        server.inbox_uids = [2]
+        self._backup(archive, server, host="imap.gmail.com")
+        state = archive.db.get_sync_state(self.ACCOUNT, "sync_state")
+        if cursor == "without":
+            state = state.replace('\\"7\\"', "null")
+            archive.db.set_sync_state(self.ACCOUNT, "sync_state", state)
+        server.uidvalidity[name] = values
+
+        for inbox in ([2], []):  # In the Inbox, then filed
+            server.inbox_uids = inbox
+            server.uidvalidity[name] = list(values)
+            self._backup(archive, server, host="imap.gmail.com")
+            assert self._archived(archive).keys() == {f"{name}:1"}
+            assert archive.db.get_sync_state(self.ACCOUNT, "sync_state") == state
+
+    def test_all_mail_rebuilt_while_filed_mail_is_looked_up(self, archive, capsys):
+        name = "[Gmail]/All Mail"
+        server = _MailboxServer({name: {1: self.OLD_1, 2: self.OLD_2}})
+        server.all_mail = name
+        server.inbox_uids = [2]
+        self._backup(archive, server, host="imap.gmail.com")
+        server.inbox_uids = []
+        server.uidvalidity[name] = ["7", "7", "8"]
+
+        assert self._backup(archive, server, host="imap.gmail.com") == []
+        assert "became eligible" not in capsys.readouterr().out
+        server.uidvalidity[name] = "7"
+        assert self._backup(archive, server, host="imap.gmail.com") == [2]
+
+    def test_a_rebuilt_all_mail_whose_first_select_has_no_uidvalidity(self, archive):
+        name = "[Gmail]/All Mail"
+        server = _MailboxServer({name: {1: self.OLD_1, 2: self.OLD_2}})
+        server.all_mail = name
+        server.inbox_uids = [2]
+        self._backup(archive, server, host="imap.gmail.com")
+        server.uidvalidity[name] = "8"
+        self._backup(archive, server, host="imap.gmail.com")
+        server.uidvalidity[name] = ["", "8"]
+
+        self._backup(archive, server, host="imap.gmail.com")
+        assert self._archived(archive).keys() == {f"{name}:1"}
+
+    def test_an_excluded_folder_with_uncertain_uids_identifies_no_message(self, server):
+        server.folders["Zoo"] = {1: self.NEW}
+        server.uidvalidity["Zoo"] = ""
+        provider = _imap_provider(server, host="imap.example.com", exclude_folders=["Zoo"])
+        provider.uid_validity = {"Zoo": "7"}
+
+        assert provider.scan_folder_membership() == {"Work:1": ["Work"], "Work:2": ["Work"]}
+
+    @pytest.mark.parametrize("provider_id", ["local:<a@example.com>", "live:0a1b"])
+    def test_sync_check_with_an_id_that_only_looks_like_one_in_a_folder(self, archive, server, capsys, provider_id):
+        self._backup(archive, server)
+        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+            conn.execute("UPDATE emails SET provider_id = ? WHERE provider_id = 'Work:1'", (provider_id,))
+        del server.folders["Work"][1]
+        folder = provider_id.partition(":")[0]
+        server.folders[folder] = {1: self.NEW}
+
+        out = self._sync_check(archive, server, capsys)
+        assert f"On server but not local: 1\n      {folder}:1\n" in out
+        assert "On local but not on server (deleted from server?): 1\n" in out
+        assert f"({provider_id})" in out
+
+    def test_sync_check_after_mail_without_a_message_id_was_matched(self, archive, capsys):
+        raw = b"Subject: Old\r\n\r\nBody"
+        server = _MailboxServer({"Work": {1: raw}})
+        self._backup(archive, server)
+        self._rebuild(server, {5: raw})
+        self._backup(archive, server)
+
+        assert "fully in sync" in self._sync_check(archive, server, capsys)
+
+    @pytest.mark.parametrize("file", ["present", "lost"])
+    def test_sync_check_does_not_take_a_different_message_for_a_deleted_one(self, archive, server, capsys, file):
+        server.folders["Work"] = {1: _mail(body=b"Body"), 2: _mail(body=b"Another body")}
+        self._backup(archive, server)
+        if file == "lost":
+            self._lose_file(archive, "Work:1")
+        self._rebuild(server, {2: _mail(body=b"Another body")})
+
+        out = self._sync_check(archive, server, capsys)
+        assert "On local but not on server (deleted from server?): 1\n" in out
+        assert "(Work:1)" in out
+
+    @pytest.mark.parametrize("excluded", ["Inbox", "folder"])
+    def test_sync_check_finds_archived_mail_in_an_excluded_place(self, archive, capsys, excluded):
+        raw = b"Subject: No ID\r\n\r\nBody"
+        if excluded == "Inbox":
+            server, name, kwargs = _MailboxServer({}), "[Gmail]/All Mail", {"host": "imap.gmail.com"}
+            server.all_mail = name
+        else:
+            server, name, kwargs = _MailboxServer({}), "Work", {"exclude_folders": ["Work"]}
+        server.folders[name] = {1: raw}
+        self._backup(archive, server, host=kwargs.get("host", "imap.example.com"))
+        assert self._archived(archive).keys() == {f"{name}:1"}
+        server.inbox_uids = [1]
+
+        assert "fully in sync" in self._sync_check(archive, server, capsys, **kwargs)
+
+    def _assert_in_sync(self, out):
+        assert "On server but not local" not in out
+        assert "On local but not on server" not in out
+
+    @pytest.mark.parametrize("order", [1, -1])
+    @pytest.mark.parametrize("uidvalidity", ["", "7", "8"])
+    @pytest.mark.parametrize("copy", ["identical", "delivered"])
+    def test_sync_check_finds_a_message_through_any_copy(self, archive, server, capsys, copy, uidvalidity, order):
+        server.folders["Zoo"] = {1: self.NEW}
+        self._backup(archive, server)
+        server.folders["Work"][3] = self._delivered(self.NEW) if copy == "delivered" else self.NEW
+        server.uidvalidity["Work"] = uidvalidity
+        server.folders = dict(sorted(server.folders.items())[::order])
+
+        out = self._sync_check(archive, server, capsys)
+        self._assert_in_sync(out)
+        assert ("fully in sync" in out) == (uidvalidity != "")
+
+    @pytest.mark.parametrize("order", [1, -1])
+    def test_sync_check_in_any_folder_order_after_a_rebuilt_folder_was_downloaded(self, archive, server, capsys, order):
+        server.folders["Zoo"] = {1: self.OLD_1}
+        self._backup(archive, server)
+        self._rebuild(server, {5: self.OLD_1, 6: self.OLD_2})
+        self._backup(archive, server)
+        server.folders = dict(sorted(server.folders.items())[::order])
+
+        out = self._sync_check(archive, server, capsys)
+        assert "Server: 2 emails" in out
+        assert "In sync: 2\n" in out
+        assert "fully in sync" in out
+        server.folders["Work"][7] = server.folders["Zoo"][2] = self.NEW
+        assert "On server but not local: 1\n" in self._sync_check(archive, server, capsys)
+
+    def test_sync_check_reads_no_file_without_a_reason(self, archive, server, capsys):
+        self._backup(archive, server)
+        server.folders["Work"] = {3: self.NEW}
+
+        with patch.object(ImapProvider, "find_message", side_effect=AssertionError):
+            assert "(deleted from server?): 2\n" in self._sync_check(archive, server, capsys)
+
+    def test_sync_check_of_a_rebuilt_all_mail(self, archive, capsys):
+        name = "[Gmail]/All Mail"
+        server = _MailboxServer({name: {1: self.OLD_1}})
+        server.all_mail = name
+        self._backup(archive, server, host="imap.gmail.com")
+        self._rebuild(server, {5: self.OLD_1}, folder=name)
+
+        with patch("pathlib.Path.read_bytes", side_effect=AssertionError):
+            out = self._sync_check(archive, server, capsys, host="imap.gmail.com")
+        assert "In rebuilt folders: 1 on server, 1 local\n" in out
+        self._assert_in_sync(out)
+
+    def test_sync_check_reads_the_database_before_it_connects(self, archive, server):
+        archive.config = self.CONFIG
+        with (
+            patch.object(archive.db, "get_archived_copies", side_effect=KeyboardInterrupt),
+            patch.object(ImapProvider, "authenticate") as authenticate,
+            pytest.raises(KeyboardInterrupt),
+        ):
+            commands.cmd_sync_check(archive)
+        authenticate.assert_not_called()
+
+    def test_a_copy_outside_the_unchecked_folder_is_found_when_the_other_is_gone(self, archive, server):
+        self._backup(archive, server)
+        server.folders["Work"][3] = server.folders.setdefault("Zoo", {})[1] = self.NEW
+        server.uidvalidity["Work"] = ""
+        self._backup(archive, server)
+        del server.folders["Work"][3]
+        server.uidvalidity["Work"] = "7"
+
+        self._backup(archive, server)
+        assert self._archived(archive)["Zoo:1"] == self.NEW
+
+    def test_membership_leaves_out_ids_that_are_not_certain(self, server):
+        server.folders["Zoo"] = {1: self.OLD_1}
+        server.uidvalidity["Work"] = ""
+        provider = _imap_provider(server, host="imap.example.com")
+        provider.uid_validity = {"Work": "7"}
+
+        assert provider.scan_folder_membership() == {"Zoo:1": ["Work", "Zoo"]}
+
+    def test_an_excluded_folder_needs_no_uidvalidity(self, server):
+        server.folders["Zoo"] = {1: self.NEW}
+        server.uidvalidity["Zoo"] = ""
+        provider = _imap_provider(server, host="imap.example.com", exclude_folders=["Zoo"])
+        provider.uid_validity = {"Zoo": "7"}
+
+        assert provider.get_all_message_ids() == ["Work:1", "Work:2"]
+        assert provider.unchecked_folders == []
+
+    @pytest.mark.parametrize("scan", ["incremental", "full"])
+    def test_all_mail_without_a_uidvalidity(self, archive, capsys, scan):
+        name = "[Gmail]/All Mail"
+        server = _MailboxServer({name: {1: self.OLD_1, 2: self.OLD_2}})
+        server.all_mail = name
+        server.inbox_uids = [2]
+        self._backup(archive, server, host="imap.gmail.com")
+        if scan == "full":
+            archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        server.folders[name][3] = self.NEW
+        server.inbox_uids = []
+        server.uidvalidity[name] = ""
+        assert self._backup(archive, server, host="imap.gmail.com") == []
+        assert capsys.readouterr().out.count("Could not check") == 1
+
+        server.uidvalidity[name] = "7"
+        assert sorted(self._backup(archive, server, host="imap.gmail.com")) == [2, 3]
 
     def test_verify_keeps_what_the_remaining_ids_refer_to(self, archive, server):
         self._backup(archive, server)

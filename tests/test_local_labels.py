@@ -23,6 +23,7 @@ def owned_message(tmp_path, sample_eml_simple):
     )
     provider = Mock()
     provider.name = "imap"
+    provider.unchecked_folders = []
     provider.account = account
     provider.source_name = "mail"
     provider.get_new_message_ids.return_value = ([provider_id], "cursor")

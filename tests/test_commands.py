@@ -31,6 +31,7 @@ from ownmail.commands import (
     cmd_verify,
 )
 from ownmail.database import ArchiveDatabase
+from ownmail.providers.imap import ImapProvider
 
 
 def _eid(provider_id, account=""):
@@ -1084,6 +1085,12 @@ class TestCmdSyncCheck:
     def _provider(self, server_ids):
         provider = MagicMock()
         provider.get_all_message_ids.return_value = server_ids
+        provider.unchecked_folders = []
+        provider.uncertain_folders = []
+        provider.message_copies = {}
+        provider.find_message.return_value = None
+        provider.id_folder = ImapProvider.id_folder
+        provider.is_outdated.return_value = False
         return provider
 
     def test_unknown_source_name(self, temp_dir, capsys):
@@ -1913,7 +1920,7 @@ class TestCmdSyncCheckDifferences:
         )
 
         with patch("ownmail.providers.imap.ImapProvider") as mock_cls:
-            mock_provider = MagicMock()
+            mock_provider = MagicMock(message_copies={}, uncertain_folders=[], unchecked_folders=[])
             mock_provider.get_all_message_ids.return_value = ["INBOX:1", "INBOX:2", "INBOX:3"]
             mock_cls.return_value = mock_provider
 
@@ -1953,6 +1960,12 @@ class TestCmdSyncCheckDifferences:
         with patch("ownmail.providers.imap.ImapProvider") as mock_cls:
             mock_provider = MagicMock()
             mock_provider.get_all_message_ids.return_value = ["INBOX:1"]
+            mock_provider.unchecked_folders = []
+            mock_provider.uncertain_folders = []
+            mock_provider.message_copies = {}
+            mock_provider.find_message.return_value = None
+            mock_provider.id_folder = ImapProvider.id_folder
+            mock_provider.is_outdated.return_value = False
             mock_cls.return_value = mock_provider
 
             cmd_sync_check(archive)

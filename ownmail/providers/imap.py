@@ -15,6 +15,7 @@ import ssl
 import time
 from dataclasses import dataclass
 from email.parser import BytesHeaderParser
+from pathlib import Path
 
 from ownmail import capture, roles
 from ownmail.providers import live_imap
@@ -234,6 +235,12 @@ class ImapProvider(EmailProvider):
         self.uid_validity: dict[str, str] = {}  # What EmailArchive.uid_validity returns; scans add folders
         self._current_validity: dict[str, str | None] = {}
         self._label_folders: list[str] = []
+        self._download_folders: list[str] = []
+        self.uncertain_folders: list[str] = []  # Whose UIDs the last scan could not match with archived ids
+        self._cursor: dict[str, dict] = {}  # Folder -> its position after the last finished sync
+        self._relisted_folders: set[str] = set()  # Rebuilt folders that the last scan listed in full
+        self._seen: dict[tuple, list[dict]] = {}
+        self.message_copies: dict[str, list[str]] = {}  # Composite id -> ids of all copies, in the last scan
         self._scan_used_all_mail = False
         self._excluded_ids: frozenset[str] = frozenset()
 
@@ -397,13 +404,16 @@ class ImapProvider(EmailProvider):
         if status != "OK":
             return []
         uidvalidity = self._read_uidvalidity(folder, select_data)
+        known_validity = self._known_validity(folder)
+        if uidvalidity != known_validity:
+            self._relisted_folders.add(folder)
 
         status, data = self._conn.uid("search", None, "ALL")
         if status != "OK":
             return []
 
         uids = [int(uid) for uid in data[0].split()] if data[0] else []
-        self._watermarks[folder] = {"max_uid": max(uids, default=0), "uidvalidity": uidvalidity}
+        self._watermarks[folder] = {"max_uid": max(uids, default=0), "uidvalidity": uidvalidity or known_validity}
         return uids
 
     def _enumerate_excluded(self, all_mail: str) -> frozenset[str]:
@@ -517,8 +527,11 @@ class ImapProvider(EmailProvider):
     def _body_size(self, copy: _ServerCopy) -> int | None:
         """The size of a message without its headers, or None if unknown."""
         if copy.body_size is None and copy.size is not None:
-            status, _ = self._conn.select(f'"{copy.folder}"', readonly=True)
+            status, select_data = self._conn.select(f'"{copy.folder}"', readonly=True)
             if status != "OK":
+                return None
+            self._read_uidvalidity(copy.folder, select_data)
+            if copy.folder in self.uncertain_folders:
                 return None
             status, data = self._conn.uid("fetch", str(copy.uid), "(BODY.PEEK[HEADER])")
             if status != "OK":
@@ -550,6 +563,10 @@ class ImapProvider(EmailProvider):
         A copy in a folder we don't download from contributes its label and
         nothing else. A message without a Message-ID has nothing to dedup on,
         so it stands alone. This can select another folder.
+
+        A message in a rebuilt folder and its copies are all listed: equal
+        headers and sizes do not prove equal contents, and archived mail must
+        not stand in for new mail. The download compares their hashes.
         """
         composite_id = self._composite_id(folder, uid)
         entry = None
@@ -557,16 +574,38 @@ class ImapProvider(EmailProvider):
             entries = seen.setdefault((copy.message_id, copy.headers), [])
             entry = next((e for e in entries if self._is_same_message(copy, e["copy"])), None)
             if entry is None:
-                entry = {"copy": copy, "primary": None, "folders": [], "ids": []}
+                entry = {"copy": copy, "elected": None, "folders": [], "ids": []}
                 entries.append(entry)
             entry["folders"].append(folder)
             entry["ids"].append(composite_id)
-            if entry["primary"] is not None:
-                return
+        else:
+            self.message_copies[composite_id] = [composite_id]
         if downloadable:
             if entry:
-                entry["primary"] = composite_id
+                elected = entry["elected"]
+                if elected and self._relisted_folders.isdisjoint((folder, elected)):
+                    return
+                entry["elected"] = elected or folder
             ids.append(composite_id)
+
+    def _certain(self, ids) -> list[str]:
+        """The ids outside the folders whose UIDVALIDITY the scan could not confirm."""
+        return [composite_id for composite_id in ids if self.id_folder(composite_id) not in self.uncertain_folders]
+
+    def _drop_uncertain(self, ids: list[str]) -> list[str]:
+        """Drop the ids that a scan could not confirm, and elect other copies of their messages.
+
+        This waits for the end of the scan, because any SELECT can show that a folder is uncertain.
+        """
+        if not self.uncertain_folders:
+            return ids
+        ids = self._certain(ids)
+        listed = set(ids)
+        for entry in (entry for entries in self._seen.values() for entry in entries):
+            entry["ids"] = self._certain(entry["ids"])
+            if listed.isdisjoint(entry["ids"]):
+                ids += [i for i in entry["ids"] if self.id_folder(i) in self._download_folders][:1]
+        return ids
 
     def _store_folder_lookup(self, seen: dict[tuple, list[dict]]) -> int:
         """Keep the folders of each message for its labels, and count duplicates."""
@@ -580,6 +619,7 @@ class ImapProvider(EmailProvider):
             duplicates += len(entry["folders"]) - 1
             for composite_id in entry["ids"]:
                 self._folder_lookup[composite_id] = entry["folders"]
+                self.message_copies[composite_id] = entry["ids"]
         return duplicates
 
     def _extract_message_id(self, header_bytes: bytes) -> str | None:
@@ -622,6 +662,7 @@ class ImapProvider(EmailProvider):
         all_mail = self._get_all_mail_folder(folders) if self._is_gmail() else None
         self._scan_used_all_mail = bool(all_mail)
         self._watermarks = {}
+        self._start_scan([all_mail] if all_mail else folders)
         if all_mail:
             return self._scan_gmail(folders, all_mail, since, until)
         else:
@@ -668,12 +709,13 @@ class ImapProvider(EmailProvider):
         # Phase 1: Get all UIDs from All Mail (just SEARCH, no header fetch)
         print(f"  Scanning: {printable(all_mail)}...\033[K", end="\r", flush=True)
         all_mail_uids = self._get_folder_uids(all_mail)
-
         if since or until:
             all_mail_uids = self._filter_uids_by_date(all_mail, all_mail_uids, since, until)
 
         all_ids = [self._composite_id(all_mail, uid) for uid in all_mail_uids]
+        self.message_copies = {composite_id: [composite_id] for composite_id in (*all_ids, *self._excluded_ids)}
         all_ids = [composite_id for composite_id in all_ids if composite_id not in self._excluded_ids]
+        all_ids = self._drop_uncertain(all_ids)
 
         # Phase 2: Scan other folders for label mapping
         # Build message_id -> [folders] from smaller folders. Drawn from the
@@ -720,7 +762,7 @@ class ImapProvider(EmailProvider):
         # download only from a folder it may be downloaded from — a copy
         # sitting solely in an excluded folder contributes its label and
         # nothing else.
-        seen: dict[tuple, list[dict]] = {}
+        seen = self._seen
         all_ids = []
         downloadable = set(folders)
         # Nothing to diff on this path: a message leaving an excluded folder
@@ -748,6 +790,7 @@ class ImapProvider(EmailProvider):
             time.sleep(FOLDER_BATCH_DELAY)
 
         self._message_id_to_folders = {}
+        all_ids = self._drop_uncertain(all_ids)
         total_dupes = self._store_folder_lookup(seen)
         print(f"  Found {len(all_ids)} unique messages ({total_dupes} duplicates across folders)")
         return all_ids
@@ -771,7 +814,8 @@ class ImapProvider(EmailProvider):
             Filtered list of UIDs
         """
         # Re-select folder (may have changed)
-        self._conn.select(f'"{folder}"', readonly=True)
+        _, select_data = self._conn.select(f'"{folder}"', readonly=True)
+        self._read_uidvalidity(folder, select_data)
 
         criteria = []
         if since:
@@ -829,13 +873,20 @@ class ImapProvider(EmailProvider):
             until: Date filter (YYYY-MM-DD)
 
         Returns:
-            Tuple of (candidate_ids, new_state)
+            Tuple of (candidate_ids, new_state). Do not store the state if
+            unchecked_folders names any folder: it steps over their mail.
         """
+        prior = capture.load(since_state)
+        try:
+            state = json.loads(prior.cursor or "{}")
+        except (json.JSONDecodeError, TypeError):
+            state = None
+        self._cursor = state or {}
+
         # Date filtering always does a full scan
         if since or until:
             return self.get_all_message_ids(since=since, until=until), None
 
-        prior = capture.load(since_state)
         fingerprint = self._filter_fingerprint()
 
         # A full scan returns no state: the watermarks it implies are only
@@ -850,9 +901,7 @@ class ImapProvider(EmailProvider):
             print("  Download filter changed since last sync, rescanning...")
             return self.get_all_message_ids(), None
 
-        try:
-            state = json.loads(prior.cursor)
-        except (json.JSONDecodeError, TypeError):
+        if state is None:
             print("  Invalid sync state, performing full sync...")
             return self.get_all_message_ids(), None
 
@@ -863,6 +912,7 @@ class ImapProvider(EmailProvider):
 
         # Gmail optimization: only check [Gmail]/All Mail for new messages
         all_mail = self._get_all_mail_folder(folders) if self._is_gmail() else None
+        self._start_scan([all_mail] if all_mail else folders)
 
         # Read membership before listing arrivals, and store this same
         # snapshot: a message filed mid-run is then seen as departed on the
@@ -875,7 +925,7 @@ class ImapProvider(EmailProvider):
         all_mail_rebuilt = False
 
         # For dedup across folders (standard path only)
-        seen: dict[tuple, list[dict]] = {}
+        seen = self._seen
         # For Gmail label mapping
         message_id_to_folders: dict[str, list[str]] = {}
 
@@ -889,13 +939,15 @@ class ImapProvider(EmailProvider):
             # Check UIDVALIDITY
             uidvalidity = self._read_uidvalidity(folder, select_data)
             folder_state = state.get(folder, {})
-            old_validity = folder_state.get("uidvalidity")
+            old_validity = self._known_validity(folder)
             old_max_uid = folder_state.get("max_uid", 0)
 
             if old_validity and uidvalidity != old_validity:
                 # UIDVALIDITY changed — folder was rebuilt, full rescan needed
-                print(f"  UIDVALIDITY changed for {printable(folder)}, rescanning...")
+                if uidvalidity:
+                    print(f"  UIDVALIDITY changed for {printable(folder)}, rescanning...")
                 old_max_uid = 0
+                self._relisted_folders.add(folder)
                 all_mail_rebuilt = all_mail_rebuilt or folder == all_mail
 
             # Search for UIDs > old_max_uid
@@ -930,11 +982,12 @@ class ImapProvider(EmailProvider):
             # From the UIDs listed above, for the reason in _get_folder_uids
             new_state[folder] = {
                 "max_uid": max(all_uids, default=old_max_uid),
-                "uidvalidity": uidvalidity,
+                "uidvalidity": uidvalidity or old_validity,
             }
 
             time.sleep(FOLDER_BATCH_DELAY)
 
+        new_ids = self._drop_uncertain(new_ids)
         # Store dedup/label info
         if all_mail:
             # Messages that merely lost their INBOX label since the last run.
@@ -942,7 +995,7 @@ class ImapProvider(EmailProvider):
             # is the only evidence there is.
             if not all_mail_rebuilt:
                 departed = prior.departed(self._excluded_ids) - set(new_ids)
-                recovered = sorted(self._still_listed(all_mail, departed)) if departed else []
+                recovered = self._certain(sorted(self._still_listed(all_mail, departed))) if departed else []
                 if recovered:
                     print(f"  {len(recovered)} message(s) became eligible since last sync")
                     new_ids.extend(recovered)
@@ -994,12 +1047,65 @@ class ImapProvider(EmailProvider):
             pass
         return None
 
+    def _start_scan(self, download_folders: list[str]) -> None:
+        """Forget what the last scan learned about IDs."""
+        self._download_folders = download_folders
+        self._current_validity = {}
+        self.uncertain_folders = []
+        self._relisted_folders = set()
+        self._seen = {}
+        self.message_copies = {}
+
     def _read_uidvalidity(self, folder: str, select_data) -> str | None:
-        """Note the UIDVALIDITY of the selected folder, for its composite ids."""
-        current = self._current_validity[folder] = self._get_uidvalidity(select_data)
+        """Note the UIDVALIDITY of the selected folder, for its composite ids.
+
+        A folder that had one before and has none now can have been rebuilt, and
+        one that changes during a scan was. Its UIDs then do not tell which
+        messages are archived.
+        """
+        current = self._get_uidvalidity(select_data)
+        changed = self._current_validity.setdefault(folder, current) != current
+        if (changed or (not current and folder in self.uid_validity)) and folder not in self.uncertain_folders:
+            self.uncertain_folders.append(folder)
+            if folder in self._download_folders:
+                print(
+                    f"  Could not check {printable(folder)}: the server did not confirm its UIDVALIDITY, "
+                    "so new mail there cannot be told from archived mail. The next run checks it again."
+                )
         if current:
             self.uid_validity.setdefault(folder, current)
         return current
+
+    @property
+    def unchecked_folders(self) -> list[str]:
+        """The folders whose new mail the last scan could not list."""
+        return [folder for folder in self.uncertain_folders if folder in self._download_folders]
+
+    def _known_validity(self, folder: str) -> str | None:
+        """The UIDVALIDITY at the last finished sync, or the first known one if that stored none."""
+        return self._cursor.get(folder, {}).get("uidvalidity") or self.uid_validity.get(folder)
+
+    def _select_scanned(self, folder: str) -> bool:
+        """Select a folder, and check that it still has the UIDs that the scan listed."""
+        status, select_data = self._conn.select(f'"{folder}"', readonly=True)
+        if status != "OK":
+            return False
+        current = self._get_uidvalidity(select_data)
+        return self._current_validity.get(folder, current) == current
+
+    def find_message(self, path: Path) -> list[str] | None:
+        """The certain ids of an archived message's copies in the last full scan, or None if it saw no copy."""
+        if not self._seen:  # An empty server, or Gmail, whose scan reads no headers
+            return None
+        raw = path.read_bytes()
+        end = re.search(rb"\n\r?\n", raw)
+        head = raw[: end.end()] if end else raw
+        headers = sender_headers(BytesHeaderParser().parsebytes(head))
+        archived = _ServerCopy("", 0, self._extract_message_id(head) or "", headers, len(raw), len(raw) - len(head))
+        for entry in self._seen.get((archived.message_id, headers), ()):
+            if self._is_same_message(entry["copy"], archived):
+                return entry["ids"]
+        return None
 
     def _composite_id(self, folder: str, uid: int) -> str:
         """The id of a message: "folder:uid", or "folder:uid@uidvalidity" in a rebuilt folder.
@@ -1014,9 +1120,16 @@ class ImapProvider(EmailProvider):
 
     def is_outdated(self, composite_id: str) -> bool:
         """Whether the last scan found that the folder of this id was rebuilt since."""
-        folder, _, uid = composite_id.rpartition(":")
-        current = self._current_validity.get(folder)
-        return bool(current) and composite_id != self._composite_id(folder, int(uid.partition("@")[0]))
+        folder = self.id_folder(composite_id)
+        if not self._current_validity.get(folder):
+            return False
+        return composite_id != self._composite_id(*self._parse_composite_id(composite_id))
+
+    @staticmethod
+    def id_folder(provider_id: str) -> str | None:
+        """The folder of a composite id, or None for another kind of id."""
+        match = re.fullmatch(r"(.+):\d+(@\d+)?", provider_id, re.DOTALL)
+        return match[1] if match else None
 
     @staticmethod
     def _parse_composite_id(composite_id: str) -> tuple[str, int]:
@@ -1069,9 +1182,8 @@ class ImapProvider(EmailProvider):
         # plain RFC822/BODY[] fetch sets \Seen as a side effect, which would
         # mark the user's entire mailbox read while archiving it. Don't drop
         # either one.
-        status, _ = self._conn.select(f'"{folder}"', readonly=True)
-        if status != "OK":
-            raise RuntimeError(f"Cannot select folder: {folder}")
+        if not self._select_scanned(folder):
+            raise RuntimeError(f"Cannot select folder: {folder}, or its UIDs changed since the scan")
 
         # Fetch the full message. BODY.PEEK[] rather than RFC822 because iCloud
         # answers an RFC822 fetch with a bare '* 1 FETCH (UID 194)' — OK status,
@@ -1137,10 +1249,9 @@ class ImapProvider(EmailProvider):
         for folder, items in folder_groups.items():
             # Select folder once for all messages in it. readonly=True is the
             # second half of the \Seen protection — see download_message.
-            status, _ = self._conn.select(f'"{folder}"', readonly=True)
-            if status != "OK":
+            if not self._select_scanned(folder):
                 for msg_id, _ in items:
-                    results[msg_id] = (None, [], f"Cannot select folder: {folder}")
+                    results[msg_id] = (None, [], f"Cannot select folder: {folder}, or its UIDs changed since the scan")
                 continue
 
             # Fetch full messages in batches

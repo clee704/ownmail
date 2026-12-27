@@ -540,8 +540,17 @@ class EmailArchive:
             # Each rebuild of a folder records its copies again
             self.db.delete_archived_copies(account, [mid for mid in copies if provider.is_outdated(mid)])
 
+        # Like any other error, this keeps the stored sync state for the next run
+        unchecked = len(provider.unchecked_folders) if provider.name == "imap" else 0
+        if unchecked and progress:
+            progress.fail("checking", errors=unchecked)
+
         # Filter out already downloaded
         new_ids = [mid for mid in new_ids if mid not in downloaded_ids]
+
+        if not new_ids and unchecked:
+            print("\nNo new emails in the folders that could be checked.")
+            return {"success_count": 0, "error_count": unchecked, "interrupted": False, "failed_ids": []}
 
         if not new_ids:
             print("\n✓ No new emails to download. Archive is up to date!")
@@ -558,7 +567,7 @@ class EmailArchive:
         print("(Press Ctrl-C to stop - progress is saved, you can resume anytime)\n")
 
         success_count = 0
-        error_count = 0
+        error_count = unchecked
         interrupted = False
         start_time = time.time()
         last_commit_count = 0
