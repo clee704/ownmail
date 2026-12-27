@@ -77,6 +77,15 @@ class TestCmdSearch:
         assert "invoice" in captured.out.lower()
         assert "Active" not in captured.out
 
+    def test_search_shows_a_message_without_a_date(self, temp_dir, capsys):
+        from ownmail.archive import EmailArchive
+
+        archive = EmailArchive(temp_dir, {})
+        archive.db.mark_downloaded(_eid("undated"), "undated", "undated.eml")
+        archive.db.index_email(_eid("undated"), "Invoice", "a@example.com", "", "", "body", "")
+        cmd_search(archive, "invoice")
+        assert "  (no date)\n  From: a@example.com\n" in capsys.readouterr().out
+
     @pytest.mark.parametrize(
         "archived, complete, checked_at",
         [(False, True, "2026-09-14T12:00:00+00:00"), (True, False, "2026-09-13T12:00:00+00:00"), (False, False, None)],

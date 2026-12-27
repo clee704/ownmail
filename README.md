@@ -231,9 +231,16 @@ Gmail operators that ownmail does not support, such as `in:sent`, are errors tha
 name the ownmail form when there is one. Put the text in quotes to search for it
 literally.
 
-Dates in `before:` and `after:` start at midnight in the `web.timezone` setting of the
-configuration, or in the computer's local time zone without it. This is the same in the
-web interface, the command line and MCP.
+`before:` and `after:` take a date with the year first, such as `2024-01-31` or
+`2024/1/31`, or with the month first, as in `1/31/2024`. Dates start at midnight in
+the `web.timezone` setting of the configuration, or in the computer's local time zone
+without it. This is the same in the web interface, the command line and MCP.
+
+Messages whose date ownmail could not read come after the dated ones when results are
+sorted by date, oldest or newest first. A search with `before:` or `after:` leaves them
+out, also in the negated form such as `-after:2024-01-01`. `ownmail list-unknown` lists
+them. Sources with [`active_downloads`](docs/archive.md) give a message without a
+readable date the time it was captured, so it is searched and sorted by that time.
 
 ### Text inside attachments
 
@@ -291,7 +298,7 @@ An archived copy can also have Active status; incomplete freshness stays explici
 `--limit` defaults to 50 and accepts 1–500. JSON-only `--offset` accepts integers
 from 0 to 2147483647. Pagination repeats these values and reports `has_more` plus
 `next_offset` (null on the last page), using one lookahead row rather than an
-expensive total. Ordering and Trash/date exclusions match ordinary search. Each
+expensive total. Ordering and Trash exclusion match ordinary search. Each
 invocation takes its own read snapshots, so later pages can change if mail changes.
 Empty results succeed with exit status 0. Query/FTS errors, bad pagination, missing
 prerequisites, and unexpected failures return `{"error":{"code":"...","message":"..."}}`
@@ -476,7 +483,8 @@ ownmail export --format pdf --output receipt-pdfs --query 'from:billing@example.
 ```
 
 Export uses the existing search syntax without a result-count limit. As in ordinary
-archive search, Trash and messages without parsed dates are excluded. Use `scan`
+archive search, Trash is excluded. Unlike search, export also leaves out messages
+without parsed dates. Use `scan`
 to register untracked mail and `rebuild` to repair indexed dates first. Active-only
 cached messages are not exported. Ownership filters such as `is:active` can select
 archived copies with verified existing Active membership, but only the archived

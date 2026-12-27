@@ -140,7 +140,6 @@ class TestGmailArchiveIndexEmail:
         filepath = temp_dir / "mail.eml"
         filepath.write_bytes(self.EML)
         email_id = ArchiveDatabase.make_email_id("", "msg1")
-        # email_date must be set: search filters out undated rows by default.
         archive.db.mark_downloaded(email_id, "msg1", "mail.eml", email_date="2024-01-01T10:00:00+00:00")
         return archive, email_id, filepath
 

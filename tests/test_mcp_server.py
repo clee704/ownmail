@@ -76,6 +76,7 @@ def test_list_recent_is_newest_first_where_search_ranks_by_relevance(tmp_path, m
         "2024-06-01T10:00:00",
         "budget mentioned once among many other words",
     )
+    store_dated(archive, "undated", "", None, "No date header")
     before = substantive_files(tmp_path)
 
     def ids(tool, arguments):
@@ -85,11 +86,16 @@ def test_list_recent_is_newest_first_where_search_ranks_by_relevance(tmp_path, m
 
     assert ids("search_messages", {"query": "budget"}) == ["older", "newer"]
     assert ids("list_recent", {"query": "budget"}) == ["newer", "older"]
-    assert ids("list_recent", {}) == ["newer", "older"]
+    assert ids("list_recent", {}) == ["newer", "older", "undated"]
+    assert ids("list_recent", {"query": "before:2025-01-01"}) == ["newer", "older"]
     is_error, text = call(archive.archive_dir, "list_recent", {"limit": 1, "offset": 1})
     assert is_error is False
     page = json.loads(text)
     assert [result["id"] for result in page["results"]] == ["older"]
+    assert page["pagination"]["has_more"] is True
+    is_error, text = call(archive.archive_dir, "list_recent", {"limit": 1, "offset": 2})
+    page = json.loads(text)
+    assert [(result["id"], result["date"]) for result in page["results"]] == [("undated", "")]
     assert page["pagination"]["has_more"] is False
     assert substantive_files(tmp_path) == before
 

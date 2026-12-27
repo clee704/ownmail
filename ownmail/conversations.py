@@ -40,6 +40,11 @@ class Conversation:
     def matching(self) -> list[ConversationMessage]:
         return [message for message in self.messages if message.email_id in self.matching_ids]
 
+    @property
+    def newest_match(self) -> ConversationMessage:
+        """The matching message with the latest date, or an undated one if none has a date."""
+        return next((message for message in reversed(self.matching) if message.email_date), self.matching[-1])
+
 
 def _links(infos: dict[str, dict]) -> dict[str, str]:
     """Map cached IDs to the archived copies that stand for them."""
@@ -76,28 +81,32 @@ def search_conversations(
 
     Conversations with a matching Active message come first, as Active messages
     do in the message list. Within each part, date orders use the newest
-    matching message and relevance uses the best match. infos comes from
-    archive.active_infos.
+    matching message, with undated conversations last, and relevance uses the
+    best match. infos comes from archive.active_infos.
     """
     links = _links(infos)
     matches = search_matches(archive, query, links, sort=sort, tz=tz)
     if matches and matches[0][2] is not None:
         matches.sort(key=lambda match: (match[2], match[0]))
     else:
-        matches.sort(key=lambda match: (match[1], match[0]), reverse=True)
+        matches.sort(key=lambda match: (match[1] or "", match[0]), reverse=True)
     with archive.db._connect() as conn:
         members = thread_ids(conn)
     # A conversation takes the place of its first match in this order.
     groups: dict[str, list[str]] = {}
     active_threads = set()
-    for email_id, _, _, active in matches:
+    dated_threads = set()
+    for email_id, email_date, _, active in matches:
         thread_id = members.get(email_id, email_id)
         groups.setdefault(thread_id, []).append(email_id)
         if active:
             active_threads.add(thread_id)
+        if email_date:
+            dated_threads.add(thread_id)
     ordered = list(groups)
     if sort == "date_asc":
         ordered.reverse()
+        ordered.sort(key=lambda thread_id: thread_id not in dated_threads)
     ordered.sort(key=lambda thread_id: thread_id not in active_threads)
 
     page = ordered[max(0, offset) : max(0, offset) + limit]

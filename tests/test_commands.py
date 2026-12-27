@@ -4,6 +4,7 @@ import hashlib
 import os
 import re
 import shlex
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -2113,6 +2114,7 @@ class TestCmdListUnknown:
         assert "Found 3 emails with unparseable dates" in out
         assert "one@example.com: 2 emails" in out
         assert "two@example.com: 1 emails" in out
+        assert "Search includes them, after dated emails when sorted by date." in out
 
     def test_null_account_labelled_legacy(self, temp_dir, capsys):
         """Rows with no account should be grouped under '(legacy)'."""
@@ -3305,6 +3307,31 @@ class TestRebuildCancel:
             indexed = conn.execute("SELECT COUNT(*) FROM emails WHERE indexed_hash IS NOT NULL").fetchone()[0]
         assert indexed == 8
 
+    @pytest.mark.parametrize(
+        "pattern, selected",
+        [(None, {0, 1, 2, 3, 4}), ("a@example.com/*", {0, 1, 2, 3})],
+    )
+    def test_a_plain_rebuild_finishes_a_forced_one(self, temp_dir, capsys, pattern, selected):
+        archive = EmailArchive(temp_dir, {})
+        ids = {_make_email(archive, temp_dir, i, "b@example.com" if i == 4 else "a@example.com"): i for i in range(5)}
+        cmd_rebuild(archive)
+        real_index = commands._index_email_for_rebuild
+        done = []
+
+        def index(archive, email_id, *args):
+            done.append(ids[email_id])
+            if len(done) == 2:
+                signal.raise_signal(signal.SIGINT)
+            return real_index(archive, email_id, *args)
+
+        capsys.readouterr()
+        with patch.object(commands, "_index_email_for_rebuild", side_effect=index):
+            cmd_rebuild(archive, pattern=pattern, force=True)
+            assert len(done) == 2
+            assert "Run 'ownmail rebuild' to resume." in capsys.readouterr().out
+            cmd_rebuild(archive)
+        assert sorted(done) == sorted(selected)
+
 
 class TestRebuildForceMode:
     """Tests for rebuild --force rebuilding FTS from scratch."""
@@ -3780,6 +3807,22 @@ class TestPopulateDatesOnly:
         main()
         assert all(self._dates(archive).values())
         assert "Populate Dates Complete!" in capsys.readouterr().out
+
+    def test_an_interrupted_forced_run_does_not_promise_to_resume(self, temp_dir, capsys):
+        archive = EmailArchive(temp_dir, {})
+        self._seed(archive, [(str(i), f"{i}.eml", "Mon, 1 Jan 2024 10:00:00 +0000", None) for i in range(3)])
+        real_parsedate = commands.parsedate_to_datetime
+
+        def interrupting_parsedate(value):
+            signal.raise_signal(signal.SIGINT)
+            return real_parsedate(value)
+
+        with patch.object(commands, "parsedate_to_datetime", side_effect=interrupting_parsedate):
+            cmd_rebuild(archive, only="dates", force=True)
+
+        out = capsys.readouterr().out
+        assert "A forced run starts over each time" in out
+        assert "to resume" not in out
 
     def test_original_sigint_handler_is_restored(self, temp_dir):
         """The command must not leave its SIGINT handler installed."""

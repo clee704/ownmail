@@ -457,6 +457,13 @@ menu.open = true;
 byId('relevance-option').click();
 assert.equal(submitted.get('sort'), 'relevance');
 assert.equal(submitted.get('q'), 'updated');
+for (const [query, disabled] of [
+  ['after:2024/1/31 before:4/16/2024', true], ['-After:2024-1-31', true], ['after:2024/1/31 invoice', false],
+]) {
+  byId('search-input').value = query;
+  byId('search-input').dispatchEvent(new window.Event('input'));
+  assert.equal(byId('relevance-option').disabled, disabled, query);
+}
 byId('ownmail-search-clear').click();
 assert(byId('relevance-option').disabled);
 assert.equal(new window.FormData(form).get('sort'), 'date_desc');

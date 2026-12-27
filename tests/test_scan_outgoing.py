@@ -178,8 +178,9 @@ def test_range_scan_fails_on_an_unknown_revision(repo):
     ],
     ids=["project", "github", "personal", "outside-trailer"],
 )
-def test_message_scan_accepts_only_attribution_trailers(repo, line, status):
-    Path("message").write_text(f"docs: explain\n\n{line}\n")
+@pytest.mark.parametrize("ending", ["\n", ""], ids=["newline", "no-newline"])
+def test_message_scan_accepts_only_attribution_trailers(repo, line, status, ending):
+    Path("message").write_text(f"docs: explain\n\n{line}{ending}")
 
     assert scan_outgoing.main(["--message", "message"]) == status
 

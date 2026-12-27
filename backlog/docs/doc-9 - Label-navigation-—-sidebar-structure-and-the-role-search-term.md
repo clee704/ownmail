@@ -141,7 +141,8 @@ Gmail archive with 200 labels is normal, and reducing that noise
 
 `get_label_counts()` promises exactly one thing: **the number of results
 clicking the entry will produce.** So it mirrors `database.search`'s
-implicit filters — `trashed_at IS NULL` and `email_date IS NOT NULL`.
+implicit filter, `trashed_at IS NULL`. (Until TASK-216, both also left out
+messages without a parsed date.)
 
 The obvious query for that is 20× too slow to run on every page render,
 because the sidebar lives in `base.html`:
@@ -152,8 +153,7 @@ because the sidebar lives in `base.html`:
 | covering-index scan, minus trashed rowids | 3 ms | 23 ms |
 
 So it is two statements: a `GROUP BY label` over
-`idx_email_labels_label_date` (which covers the `email_date` filter,
-because that column is denormalized into `email_labels`), minus a
+`idx_email_labels_label_date`, minus a
 correction driven by `email_rowid IN (SELECT rowid FROM emails WHERE
 trashed_at IS NOT NULL)`. Trash is small and the subquery probes the
 `email_labels` primary key, so the correction costs ~5 ms at 100k. Results

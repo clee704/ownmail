@@ -54,7 +54,7 @@
         var relevance = document.getElementById('relevance-option');
         function updateRelevance() {
             var terms = input.value.trim()
-                .replace(/\b(before|after):\d{4}-?\d{2}-?\d{2}\b/gi, '')
+                .replace(/-?\b(before|after):[\d/-]+/gi, '')
                 .replace(/\b(label|tag):\S+\b/gi, '')
                 .replace(/\bis:(active|archived)\b/gi, '')
                 .replace(/\bAND\b/gi, '').trim();

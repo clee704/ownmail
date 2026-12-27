@@ -47,7 +47,9 @@ def scan_messages(messages: dict[str, str]) -> list[str]:
         folder = Path(tmp, "commit-message")
         folder.mkdir()
         for name, text in messages.items():
-            (folder / name).write_text(text, encoding="utf-8")
+            # Without a final newline, Gitleaks compares the last line together with the
+            # lines before it, and the trailer allowance does not match.
+            (folder / name).write_text(text + "\n", encoding="utf-8")
         return gitleaks("dir", ".", cwd=tmp)
 
 

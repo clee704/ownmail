@@ -592,6 +592,10 @@ in the archive folder that are not in the index, and mail that carries a trash o
 archive. The one that starts second stops with exit code 75, and can be run again
 later.
 
+Ctrl-C pauses `ownmail rebuild`, and the next plain `ownmail rebuild` continues,
+also after `--force` or `--pattern`. With `--date-only` or `--threads-only`,
+`--force` starts over on each run.
+
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.
 

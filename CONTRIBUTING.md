@@ -54,7 +54,8 @@ pre-commit run --hook-stage pre-push --from-ref "$BASE" --to-ref HEAD
 
 | Change | Local pytest selection |
 |---|---|
-| Only `backlog/`, `docs/` or root Markdown | None |
+| Only `backlog/`, `docs/` or root Markdown except `README.md` | None |
+| `README.md` | Smoke tests and the test of its search examples |
 | Up to five standalone test modules | Edited tests |
 | Up to two [mapped source files](scripts/check_tests.py) plus up to five standalone test modules | Smoke tests, related suites and edited tests |
 | Everything else, including shared helpers, removed modules, fixtures, dependencies and missing push ranges | Full suite with coverage |

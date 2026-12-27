@@ -3048,11 +3048,14 @@ class TestSearchRoute:
             client.get("/search")
         assert archive.search.call_args.kwargs["sort"] == "date_desc"
 
-    def test_filter_only_query_switches_off_relevance(self, archive):
+    @pytest.mark.parametrize(
+        "query", ["label:Work", "after:2024-01-31", "after:2024/1/31 before:4/16/2024", "-AFTER:2024-1-31"]
+    )
+    def test_filter_only_query_switches_off_relevance(self, archive, query):
         """A query with only filters has no relevance signal, so sort by date."""
         app = create_test_app(archive)
         with app.test_client() as client:
-            client.get("/search?q=label:Work&sort=relevance")
+            client.get("/search", query_string={"q": query, "sort": "relevance"})
         assert archive.search.call_args.kwargs["sort"] == "date_desc"
 
     def test_text_query_defaults_to_newest_first(self, archive):
@@ -3155,13 +3158,22 @@ class TestSearchRoute:
             response = client.get("/search?q=x")
         assert b"(No subject)" in response.data
 
-    def test_unparseable_date_degrades_to_first_token(self, archive):
-        """A date that cannot be parsed should show its leading token."""
-        archive.search.return_value = [self._row(date="20240101 garbage")]
+    @pytest.mark.parametrize(
+        ("date", "shown"),
+        [
+            ("2024-01-15", "2024-01-15"),
+            ("garbage in the header", "garbage"),
+            (" ", "No date"),
+            ("", "No date"),
+            (None, "No date"),
+        ],
+    )
+    def test_unreadable_date_shows_its_first_word(self, archive, date, shown):
+        archive.search.return_value = [self._row(date=date)]
         app = create_test_app(archive)
         with app.test_client() as client:
-            response = client.get("/search?q=x")
-        assert b"20240101" in response.data
+            page = client.get("/search?q=x").text
+        assert page.partition('<span id="date-')[2].partition(">")[2].startswith(f"{shown}</span>")
 
     def test_verbose_logs_search_timing(self, archive, capsys):
         """Verbose mode should log the query and its duration."""

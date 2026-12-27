@@ -1,5 +1,6 @@
 """Tests for the search query parser."""
 
+import re
 import sqlite3
 import string
 from contextlib import closing
@@ -326,6 +327,20 @@ class TestNormalizeDate:
     def test_slash_format(self):
         """Gmail writes dates with slashes."""
         assert _normalize_date("2024/06/15") == "2024-06-15"
+
+    @pytest.mark.parametrize(
+        "text", ["2024/4/6", "2024-4-6", "2024/04/6", "4/6/2024", "04/06/2024"], ids=lambda text: text.replace("/", ".")
+    )
+    def test_dates_without_leading_zeros_or_with_the_month_first(self, text):
+        assert _normalize_date(text) == "2024-04-06"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["16/04/2004", "04-16-2004", "4/16/04", "2024/4-6", "2024-02-30", "2/29/2023", "2024461", "0000-01-01"],
+        ids=lambda text: text.replace("/", "."),
+    )
+    def test_ambiguous_and_impossible_dates_are_rejected(self, text):
+        assert _normalize_date(text) is None
 
     def test_slash_format_is_validated(self):
         assert _normalize_date("2024/13/01") is None
@@ -855,6 +870,20 @@ class TestParseQueryNegation:
         result = parse_query("after:2024-13-45")
         assert result.error is not None
         assert "Invalid date format for 'after:'" in result.error
+
+    @pytest.mark.parametrize("term", ["before:16/04/2004", "-before:2024", "after:2024-02-30", "-after:7d"])
+    def test_every_rejected_date_names_accepted_formats(self, term):
+        error = parse_query(term).error
+        examples = re.findall(r"\d{4}-\d{2}-\d{2}|\d{2}/\d{2}/\d{4}", error.partition(". ")[2])
+        assert len(examples) == 2
+        assert {_normalize_date(example) for example in examples} == {"2024-01-31"}
+
+    @pytest.mark.parametrize("field", ["before", "after", "-before", "-after"])
+    def test_every_date_filter_accepts_each_spelling(self, field):
+        expected = parse_query(f"{field}:2004-04-06", tz=ZoneInfo("Asia/Seoul"))
+        assert expected.params == ["2004-04-05T15:00:00"]
+        for text in ("2004/4/6", "2004-4-6", "04/06/2004"):
+            assert parse_query(f"{field}:{text}", tz=ZoneInfo("Asia/Seoul")) == expected
 
 
 class TestNormalizeDateBounds:

@@ -18,8 +18,8 @@ Supported syntax:
     label:"[Gmail]/All Mail"    Label with spaces/special chars
     role:sent                   Canonical system-label role, any provider spelling
     has:attachment              Emails with attachments
-    attachment:pdf              Attachment name or type (filename: is the same)
-    before:2024-06-01           Date filter (2024/06/01 is the same)
+    attachment:pdf              Word in an attachment's file name (filename: is the same)
+    before:2024-06-01           Date filter (2024/6/1 and 6/1/2024 are the same)
     after:2024-01-01            Date filter, from midnight in the configured or local time zone
     -keyword                    Exclude emails containing keyword
     invoice OR receipt          Boolean OR (AND is implicit and binds tighter)
@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from enum import Enum, auto
 
 from ownmail import roles
@@ -185,8 +185,13 @@ FILTER_GROUP = re.compile(r"(-?)([a-z]+):\(", re.IGNORECASE)
 
 OR_NEEDS_TERMS = "OR needs a search term on both sides"
 
-# Date pattern: YYYY-MM-DD or YYYYMMDD. _normalize_date also reads YYYY/MM/DD.
-DATE_PATTERN = re.compile(r"^(\d{4})-?(\d{2})-?(\d{2})$")
+# Year first, or month first as Gmail also accepts. Day first is not accepted,
+# because 04/05/2024 would then have two meanings.
+DATE_PATTERNS = (
+    re.compile(r"(?P<year>\d{4})-?(?P<month>\d{2})-?(?P<day>\d{2})"),
+    re.compile(r"(?P<year>\d{4})(?P<separator>[-/])(?P<month>\d{1,2})(?P=separator)(?P<day>\d{1,2})"),
+    re.compile(r"(?P<month>\d{1,2})/(?P<day>\d{1,2})/(?P<year>\d{4})"),
+)
 
 
 def _quoted_value(query: str, start: int) -> tuple[str, int]:
@@ -538,25 +543,14 @@ def _quote_fts5(text: str) -> str:
 
 
 def _normalize_date(date_str: str) -> str | None:
-    """Normalize date string to YYYY-MM-DD format.
-
-    Accepts YYYY-MM-DD, YYYYMMDD, or YYYY/MM/DD as Gmail writes it.
-    Returns None if invalid.
-    """
-    if re.fullmatch(r"\d{4}/\d{2}/\d{2}", date_str):
-        date_str = date_str.replace("/", "-")
-    match = DATE_PATTERN.match(date_str)
+    """Return a date in one of DATE_PATTERNS as YYYY-MM-DD, or None if there is no such date."""
+    match = next(filter(None, (pattern.fullmatch(date_str) for pattern in DATE_PATTERNS)), None)
     if not match:
         return None
-    year, month, day = match.groups()
-    # Basic validation
     try:
-        m, d = int(month), int(day)
-        if not (1 <= m <= 12 and 1 <= d <= 31):
-            return None
+        return date(int(match["year"]), int(match["month"]), int(match["day"])).isoformat()
     except ValueError:
         return None
-    return f"{year}-{month}-{day}"
 
 
 def _date_to_utc_iso(date_str: str, tz=None) -> str:
@@ -566,7 +560,8 @@ def _date_to_utc_iso(date_str: str, tz=None) -> str:
     offset in force on that date. If a clock change skips or repeats midnight,
     the result is the first moment of that day. The result has no offset suffix,
     because stored dates with and without one must both sort at or after an equal
-    time. A date that does not exist, such as 2024-02-31, is returned unchanged.
+    time. A date whose midnight Python cannot convert, such as 0001-01-01, is
+    returned unchanged.
     """
     try:
         # timestamp reads a datetime without tzinfo as local time. So does astimezone,
@@ -800,27 +795,16 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
                 where_clauses.append("__NOT_STATE__" if negated else "__STATE__")
                 params.append(state)
 
-            elif field == "before":
+            elif field in ("before", "after"):
                 normalized = _normalize_date(value)
                 if normalized is None:
-                    return ParsedQuery(error=f"Invalid date format for 'before:': {value}")
-                utc_date = _date_to_utc_iso(normalized, tz)
-                if negated:
-                    where_clauses.append("e.email_date >= ?")
-                else:
-                    where_clauses.append("e.email_date < ?")
-                params.append(utc_date)
-
-            elif field == "after":
-                normalized = _normalize_date(value)
-                if normalized is None:
-                    return ParsedQuery(error=f"Invalid date format for 'after:': {value}")
-                utc_date = _date_to_utc_iso(normalized, tz)
-                if negated:
-                    where_clauses.append("e.email_date < ?")
-                else:
-                    where_clauses.append("e.email_date >= ?")
-                params.append(utc_date)
+                    return ParsedQuery(
+                        error=f"Invalid date format for '{field}:': {value}. "
+                        "Use a calendar date such as 2024-01-31, or 01/31/2024 with the month first."
+                    )
+                earlier = (field == "before") != negated
+                where_clauses.append("e.email_date < ?" if earlier else "e.email_date >= ?")
+                params.append(_date_to_utc_iso(normalized, tz))
 
             elif field == "has":
                 # Emails with attachments - use has_attachments column in emails table
