@@ -18,6 +18,7 @@ from tests import test_export
 archive = test_export.archive
 store = test_export.store
 mixed_archive = test_export.mixed_archive
+run_cli = test_export.run_cli
 
 
 @pytest.fixture
@@ -45,7 +46,7 @@ def test_pdf_selection_has_no_limit_and_preserves_source(archive, store, fake_re
     store("exclude")
     before = test_export.snapshot(archive)
     output = tmp_path / "pdfs"
-    count, skipped = pdf_export.export_pdf(archive, output, "subject:keep")
+    count, skipped, _ = pdf_export.export_pdf(archive, output, "subject:keep")
     assert (count, skipped) == (53, [])
     assert sorted(path.name for path in output.iterdir()) == [f"{index:06d}.pdf" for index in range(1, 54)]
     assert len(fake_renderer) == 53
@@ -66,16 +67,28 @@ def test_pdf_selection_has_no_limit_and_preserves_source(archive, store, fake_re
 def test_pdf_selection_reuses_ownership_semantics(mixed_archive, fake_renderer, tmp_path, query, expected):
     archive, _ = mixed_archive
     before = test_export.snapshot(archive)
-    count, skipped = pdf_export.export_pdf(archive, tmp_path / "pdfs", query)
+    count, skipped, _ = pdf_export.export_pdf(archive, tmp_path / "pdfs", query)
     assert count == len(expected)
     assert not skipped
     assert {lxml_html.fromstring(document).xpath("//h1")[0].text_content() for document in fake_renderer} == expected
     assert test_export.snapshot(archive) == before
 
 
+def test_pdf_export_says_how_many_undated_matches_it_left_out(archive, store, run_cli, fake_renderer, tmp_path, capsys):
+    store("keep-dated")
+    store("keep-undated-1", date=None)
+    store("keep-undated-2", date=None)
+    store("other-undated", date=None)
+    output = tmp_path / "pdfs"
+    run_cli(archive, output, "--format", "pdf", "--query", "subject:keep")
+    assert [path.name for path in output.iterdir()] == ["000001.pdf"]
+    assert "keep-dated" in fake_renderer[0]
+    assert "Left out 2 message(s) without a date" in capsys.readouterr().out
+
+
 def test_empty_selection_makes_empty_directory_without_starting_browser(archive, fake_renderer, tmp_path):
     output = tmp_path / "empty"
-    assert pdf_export.export_pdf(archive, output) == (0, [])
+    assert pdf_export.export_pdf(archive, output) == (0, [], 0)
     assert list(output.iterdir()) == []
     assert fake_renderer == []
 
@@ -90,7 +103,7 @@ def test_source_failures_skip_only_bad_messages(archive, store, fake_renderer, t
     outside.write_text("Subject: Do not read\n\nPRIVATE CANARY")
     unsafe.symlink_to(outside)
     output = tmp_path / "pdfs"
-    count, skipped = pdf_export.export_pdf(archive, output)
+    count, skipped, _ = pdf_export.export_pdf(archive, output)
     assert count == 1
     assert {identifier for identifier, _ in skipped} == {"missing", "unsafe"}
     assert len(list(output.iterdir())) == 1
@@ -156,7 +169,7 @@ def test_failure_or_interrupt_cleans_for_retry(archive, store, fake_renderer, tm
             pdf_export.export_pdf(archive, output)
     assert not output.exists()
     test_export.assert_no_temporary_exports(output)
-    assert pdf_export.export_pdf(archive, output) == (2, [])
+    assert pdf_export.export_pdf(archive, output) == (2, [], 0)
 
 
 def test_directory_created_during_render_is_preserved(archive, store, fake_renderer, tmp_path, monkeypatch):
@@ -223,7 +236,7 @@ def test_failed_html_sanitization_is_not_presented_as_success(
 def test_plain_pdf_needs_no_sanitizer_process(archive, store, fake_renderer, tmp_path, monkeypatch):
     store("plain")
     monkeypatch.setattr(HtmlSanitizer, "start", lambda *_a, **_k: pytest.fail("Plain text does not need HTML sidecar"))
-    assert pdf_export.export_pdf(archive, tmp_path / "pdfs") == (1, [])
+    assert pdf_export.export_pdf(archive, tmp_path / "pdfs") == (1, [], 0)
 
 
 @pytest.fixture
@@ -395,7 +408,7 @@ def test_actual_pdfs_are_readable_and_block_untrusted_resources(archive, store, 
     before = test_export.snapshot(archive)
     output = tmp_path / "actual-pdfs"
     try:
-        assert pdf_export.export_pdf(archive, output) == (2, [])
+        assert pdf_export.export_pdf(archive, output) == (2, [], 0)
     finally:
         server.shutdown()
         server.server_close()

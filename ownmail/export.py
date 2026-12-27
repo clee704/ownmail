@@ -13,7 +13,7 @@ from ownmail.query import parse_query
 
 
 def _export_rows(archive, output: Path, query: str):
-    """Validate the destination and select every matching owned archive row."""
+    """Validate the destination; return the dated matching archive rows and the undated count."""
     parsed = parse_query(query)
     if parsed.has_error():
         raise ValueError(f"Invalid search: {parsed.error}")
@@ -39,7 +39,8 @@ def _export_rows(archive, output: Path, query: str):
         _raise_fts_errors=True,
     )
     # Exports leave out undated messages, whose rows end with None.
-    return [row for row in rows if row[-1]]
+    dated = [row for row in rows if row[-1]]
+    return dated, len(rows) - len(dated)
 
 
 def _publish_file(temporary: Path, output: Path) -> None:
@@ -68,14 +69,14 @@ def _read_source(root: Path, filename: str) -> bytes:
     return source.read_bytes()
 
 
-def export_mbox(archive, output: Path, query: str = "") -> tuple[int, list[tuple[str, str]]]:
-    """Write matching owned messages to a new mbox; return count and skipped files.
+def export_mbox(archive, output: Path, query: str = "") -> tuple[int, list[tuple[str, str]], int]:
+    """Write matching owned messages to a new mbox; return count, skipped files and undated count.
 
-    Selection retains ordinary archive search's Trash and unknown-date exclusions.
+    Selection excludes Trash, like ordinary archive search, and undated messages.
     Source read failures skip that message; caught output errors or Ctrl-C leave
     no new output, so the same command can be restarted without appending duplicates.
     """
-    rows = _export_rows(archive, output, query)
+    rows, undated = _export_rows(archive, output, query)
     root = archive.archive_dir.resolve()
     exported = 0
     skipped = []
@@ -94,4 +95,4 @@ def export_mbox(archive, output: Path, query: str = "") -> tuple[int, list[tuple
                 exported += 1
 
         _publish_file(temporary, output)
-    return exported, skipped
+    return exported, skipped, undated

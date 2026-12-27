@@ -792,15 +792,17 @@ def cmd_export(archive: EmailArchive, output: Path, query: str = "", export_form
         if export_format == "pdf":
             from ownmail.pdf_export import export_pdf
 
-            exported, skipped = export_pdf(archive, output, query)
+            exported, skipped, undated = export_pdf(archive, output, query)
         else:
             from ownmail.export import export_mbox
 
-            exported, skipped = export_mbox(archive, output, query)
+            exported, skipped, undated = export_mbox(archive, output, query)
     except (OSError, ValueError) as error:
         print(f"Export failed: {printable(error, multiline=True)}")
         return False
     print(f"Exported {exported} message(s) to {output}")
+    if undated:
+        print(f"Left out {undated} message(s) without a date")
     if skipped:
         print(f"Skipped {len(skipped)} unreadable message(s):")
         for email_id, reason in skipped:

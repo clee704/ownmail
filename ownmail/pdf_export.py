@@ -126,14 +126,16 @@ def _run_renderer(node: str, *args: str, timeout: float) -> None:
             raise OSError(f"PDF renderer unavailable or failed: {reason}")
 
 
-def export_pdf(archive, output: Path, query: str = "") -> tuple[int, list[tuple[str, str]]]:
+def export_pdf(archive, output: Path, query: str = "") -> tuple[int, list[tuple[str, str]], int]:
     """Export matching archived messages as numbered PDFs in a new directory.
+
+    Return count, skipped files and undated count, as export_mbox does.
 
     Requires existing Node, Playwright, Chromium and sanitizer installations;
     never installs or downloads them. Source-read failures are skipped. Fatal
     rendering/output failures or Ctrl-C remove this invocation's incomplete output.
     """
-    rows = _export_rows(archive, output, query)
+    rows, undated = _export_rows(archive, output, query)
     node = shutil.which("node")
     if not node:
         raise OSError("PDF renderer unavailable: Node.js is not installed")
@@ -181,4 +183,4 @@ def export_pdf(archive, output: Path, query: str = "") -> tuple[int, list[tuple[
                 raise
     finally:
         sanitizer.stop()
-    return exported, skipped
+    return exported, skipped, undated

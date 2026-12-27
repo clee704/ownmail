@@ -126,7 +126,9 @@ def test_cli_exports_original_headers_mime_and_attachments(archive, store, run_c
     assert exported.get_all("X-Keywords") == ["original-header"]
     assert exported["X-Gmail-Labels"] is None
     assert snapshot(archive) == before
-    assert "Exported 1 message" in capsys.readouterr().out
+    report = capsys.readouterr().out
+    assert "Exported 1 message" in report
+    assert "Left out" not in report
     assert_no_temporary_exports(output)
 
 
@@ -149,6 +151,17 @@ def test_export_has_no_result_cap_and_keeps_search_trash_date_exclusions(archive
     output = tmp_path / "all.mbox"
     run_cli(archive, output)
     assert {str(message["Subject"]) for message in read_mbox(output)} == {f"message-{index:03d}" for index in range(63)}
+
+
+def test_mbox_export_says_how_many_undated_matches_it_left_out(archive, store, run_cli, tmp_path, capsys):
+    store("keep-dated")
+    store("keep-undated-1", date=None)
+    store("keep-undated-2", date=None)
+    store("other-undated", date=None)
+    output = tmp_path / "keep.mbox"
+    run_cli(archive, output, "--query", "subject:keep")
+    assert [str(message["Subject"]) for message in read_mbox(output)] == ["keep-dated"]
+    assert "Left out 2 message(s) without a date" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

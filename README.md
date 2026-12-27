@@ -483,8 +483,8 @@ ownmail export --format pdf --output receipt-pdfs --query 'from:billing@example.
 ```
 
 Export uses the existing search syntax without a result-count limit. As in ordinary
-archive search, Trash is excluded. Unlike search, export also leaves out messages
-without parsed dates. Use `scan`
+archive search, Trash is excluded. Unlike search, mbox and PDF exports also leave
+out messages without parsed dates, and the command prints how many. Use `scan`
 to register untracked mail and `rebuild` to repair indexed dates first. Active-only
 cached messages are not exported. Ownership filters such as `is:active` can select
 archived copies with verified existing Active membership, but only the archived

@@ -19,7 +19,7 @@ def pdf_export(monkeypatch):
     # The optional renderer is a lazy command boundary. No browser is needed to
     # verify argument forwarding, command status or error presentation.
     module = ModuleType("ownmail.pdf_export")
-    module.export_pdf = Mock(return_value=(2, []))
+    module.export_pdf = Mock(return_value=(2, [], 0))
     monkeypatch.setitem(sys.modules, "ownmail.pdf_export", module)
     return module.export_pdf
 
@@ -35,13 +35,13 @@ def test_pdf_dispatch_preserves_archive_output_and_query(archive, run_cli, pdf_e
 
 
 def test_pdf_zero_results_are_successful(archive, run_cli, pdf_export, tmp_path, capsys):
-    pdf_export.return_value = (0, [])
+    pdf_export.return_value = (0, [], 0)
     run_cli(archive, tmp_path / "empty", "--format", "pdf")
     assert "Exported 0 message(s)" in capsys.readouterr().out
 
 
 def test_pdf_partial_source_reads_report_failure_and_completed_count(archive, run_cli, pdf_export, tmp_path, capsys):
-    pdf_export.return_value = (1, [("missing-message", "Source file is unavailable")])
+    pdf_export.return_value = (1, [("missing-message", "Source file is unavailable")], 0)
 
     with pytest.raises(SystemExit) as error:
         run_cli(archive, tmp_path / "partial", "--format", "pdf")
