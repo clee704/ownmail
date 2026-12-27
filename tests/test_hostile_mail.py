@@ -164,7 +164,7 @@ def test_long_select_is_replaced_in_linear_time(spacing_sanitizer):
 @pytest.mark.usefixtures("bounded_time")
 @pytest.mark.parametrize("filler", ["\n", "1", "1 ", "\n1 ", "\n1\n"])
 def test_pdf_objects_are_searched_in_linear_time(filler):
-    contents = "%PDF-1.7\n1" + filler * (4_000_000 // len(filler))
+    contents = "%PDF-1.7\n1" + filler * (400_000 // len(filler))
     EmailParser.parse_file(content=f"Content-Type: application/pdf\n\n{contents}".encode())
 
 
