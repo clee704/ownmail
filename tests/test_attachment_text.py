@@ -687,11 +687,12 @@ def worker_that(monkeypatch, change):
     monkeypatch.setattr(attachment_text, "_START", f"{start}{prepare}{change}\nmain()\n")
 
 
+# SIGTERM ends a worker like a crash does. For SIGSEGV, macOS would also show a crash report on every run
 CRASHES = """
 def crash_on_x(request, data, send):
     if data == b"x":
         send({"text": "found before"})
-        os.kill(os.getpid(), signal.SIGSEGV)
+        os.kill(os.getpid(), signal.SIGTERM)
     answer(request, data, send)
 worker.answer = crash_on_x
 """
@@ -767,7 +768,7 @@ time.sleep(60)
     ("start", "reason"),
     [
         ("raise SystemExit(1)", NOT_READ),
-        (STARTED + "os.kill(os.getpid(), signal.SIGSEGV)", DAMAGED),
+        (STARTED + "os.kill(os.getpid(), signal.SIGTERM)", DAMAGED),
         (STARTED + "os.close(1); time.sleep(60)", TOO_LARGE),
     ],
     ids=["import error", "crash", "killed"],
