@@ -6,6 +6,7 @@ import re
 import signal
 import sqlite3
 import stat
+from collections import Counter
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -706,7 +707,8 @@ class ArchiveDatabase:
         on every page render. The first is a covering-index scan; the second
         corrects for local trash, driven by the small set of trashed rowids
         probing the email_labels primary key. Same answer, ~14x faster on a
-        100k-email archive — see doc-9 for the measurements.
+        100k-email archive — see doc-9 for the measurements. A third statement
+        runs only for labels that differ in case alone.
 
         Returns:
             Mapping of label to count, excluding labels with no searchable email
@@ -724,9 +726,25 @@ class ArchiveDatabase:
                    GROUP BY label"""
             ).fetchall()
 
-        for label, count in trashed:
-            counts[label] -= count
-        return {label: count for label, count in counts.items() if count > 0}
+            for label, count in trashed:
+                counts[label] -= count
+
+            counts = {label: count for label, count in counts.items() if count > 0}
+
+            # label: ignores ASCII case, so each spelling finds the emails of all of them.
+            spellings = Counter(label.encode().lower() for label in counts)
+            variants = [label for label in counts if spellings[label.encode().lower()] > 1]
+            if variants:
+                rows = conn.execute(
+                    f"""SELECT label, COUNT(DISTINCT email_rowid) FROM email_labels
+                        WHERE label IN ({",".join("?" for _ in variants)})
+                          AND email_rowid NOT IN (SELECT rowid FROM emails WHERE trashed_at IS NOT NULL)
+                        GROUP BY label COLLATE NOCASE""",
+                    variants,
+                )
+                totals = {label.encode().lower(): count for label, count in rows}
+                counts.update((label, totals[label.encode().lower()]) for label in variants)
+        return counts
 
     def _label_role_map(self, conn: sqlite3.Connection) -> dict[str, tuple[str, bool]]:
         """Map this archive's labels to canonical roles, dropping the roleless.
@@ -1307,8 +1325,7 @@ class ArchiveDatabase:
                     label = parsed.params[param_idx]
                     param_idx += 1
                     if clause == "__LABEL__" and (_with_order or _matches_only):
-                        # A JOIN repeats an email whose labels differ only in case and
-                        # sorts by its own date copy, which would break the merged order.
+                        # A subquery lists each email once, whatever the case of its labels.
                         where_clauses.append(
                             "e.rowid IN (SELECT email_rowid FROM email_labels WHERE label = ? COLLATE NOCASE)"
                         )
@@ -1353,7 +1370,16 @@ class ArchiveDatabase:
             joins = []
             if label_filter:
                 joins.append("JOIN email_labels el ON el.email_rowid = e.rowid")
-                where_clauses.append("el.label = ? COLLATE NOCASE")
+                # An email can hold labels that differ only in case. Keep one of them,
+                # so the JOIN returns the email once and the planner can still start from either table.
+                where_clauses.append(
+                    """el.label = ? COLLATE NOCASE AND NOT EXISTS (
+                        SELECT 1 FROM email_labels el3
+                        WHERE el3.email_rowid = el.email_rowid
+                          AND el3.label < el.label
+                          AND el3.label = el.label COLLATE NOCASE
+                    )"""
+                )
                 params.append(label_filter)
             if recipient_email_filter:
                 joins.append("JOIN email_recipients er ON er.email_rowid = e.rowid")

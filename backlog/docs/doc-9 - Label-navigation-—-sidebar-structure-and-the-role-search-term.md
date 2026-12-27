@@ -159,6 +159,10 @@ trashed_at IS NOT NULL)`. Trash is small and the subquery probes the
 `email_labels` primary key, so the correction costs ~5 ms at 100k. Results
 are identical to the single-statement form.
 
+`label:` ignores case, so labels that differ only in case each find the
+messages of all of them. A third statement counts those labels together
+(TASK-227). It does not run when an archive has no such labels.
+
 No new index — that would be a schema change, and the existing covering
 index already does the work.
 
