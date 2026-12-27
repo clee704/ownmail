@@ -231,9 +231,10 @@ Gmail operators that ownmail does not support, such as `in:sent`, are errors tha
 name the ownmail form when there is one. Put the text in quotes to search for it
 literally.
 
-Dates in `before:` and `after:` start at midnight in the `web.timezone` setting of the
-configuration, or in the computer's local time zone without it. This is the same in the
-web interface, the command line and MCP.
+`before:` and `after:` take a date with the year first, such as `2024-01-31` or
+`2024/1/31`, or with the month first, as in `1/31/2024`. Dates start at midnight in
+the `web.timezone` setting of the configuration, or in the computer's local time zone
+without it. This is the same in the web interface, the command line and MCP.
 
 ### Text inside attachments
 
