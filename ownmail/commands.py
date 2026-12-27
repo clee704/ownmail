@@ -2115,11 +2115,7 @@ def cmd_list_unknown(
     archive: EmailArchive,
     verbose: bool = False,
 ) -> None:
-    """List emails in the unknown/ folder (emails with unparseable dates).
-
-    These emails couldn't have their date extracted during backup, so they
-    were placed in the unknown/ folder. Use this command to identify them
-    for manual inspection or reprocessing.
+    """List emails without a parsed date, for manual inspection or reprocessing.
 
     Args:
         archive: EmailArchive instance
@@ -2178,8 +2174,8 @@ def cmd_list_unknown(
 
     print("-" * 50)
     print("These emails have unparseable Date headers.")
-    print("They are excluded from search results by default.")
-    print("To include them, use: search --include-unknown")
+    print("Search includes them, after dated emails when sorted by date.")
+    print("A search with before: or after: leaves them out.")
     print("-" * 50 + "\n")
 
 

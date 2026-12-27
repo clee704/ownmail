@@ -700,12 +700,10 @@ class ArchiveDatabase:
         """Count searchable emails per label, for the sidebar.
 
         A count promises exactly one thing: how many results clicking that
-        label produces. So it applies the same implicit filters search() does
-        — no trashed emails, no emails without a parsed date.
+        label produces. So it leaves out trashed emails, as search() does.
 
         Done in two statements rather than the obvious join, because this runs
-        on every page render. The first is a covering-index scan (email_date is
-        denormalized into email_labels, so no table access at all); the second
+        on every page render. The first is a covering-index scan; the second
         corrects for local trash, driven by the small set of trashed rowids
         probing the email_labels primary key. Same answer, ~14x faster on a
         100k-email archive — see doc-9 for the measurements.
@@ -717,14 +715,12 @@ class ArchiveDatabase:
             counts = dict(
                 conn.execute(
                     """SELECT label, COUNT(*) FROM email_labels
-                       WHERE email_date IS NOT NULL
                        GROUP BY label"""
                 ).fetchall()
             )
             trashed = conn.execute(
                 """SELECT label, COUNT(*) FROM email_labels
-                   WHERE email_date IS NOT NULL
-                     AND email_rowid IN (SELECT rowid FROM emails WHERE trashed_at IS NOT NULL)
+                   WHERE email_rowid IN (SELECT rowid FROM emails WHERE trashed_at IS NOT NULL)
                    GROUP BY label"""
             ).fetchall()
 
@@ -824,7 +820,6 @@ class ArchiveDatabase:
                         f"""SELECT DISTINCT el.label FROM email_labels el
                             JOIN emails e ON e.rowid = el.email_rowid
                             WHERE el.label IN ({labels})
-                              AND el.email_date IS NOT NULL
                               AND e.trashed_at IS NULL
                               AND e.account IN ({accounts})""",
                         [*shared, *sorted(self.gmail_accounts)],
@@ -877,8 +872,7 @@ class ArchiveDatabase:
                 SELECT rm.role, COUNT(DISTINCT el.email_rowid)
                 FROM email_labels el
                 JOIN role_map rm ON rm.label = el.label
-                WHERE el.email_date IS NOT NULL
-                  AND el.email_rowid NOT IN (SELECT rowid FROM emails WHERE trashed_at IS NOT NULL)
+                WHERE el.email_rowid NOT IN (SELECT rowid FROM emails WHERE trashed_at IS NOT NULL)
                   {account_filter}
                 GROUP BY rm.role
                 """,
@@ -1203,7 +1197,6 @@ class ArchiveDatabase:
         limit: int = 50,
         offset: int = 0,
         sort: str = "relevance",
-        include_unknown: bool = False,
         tz=None,
         _active_ids: set[str] | None = frozenset(),
         _archived_ids: set[str] | None = None,
@@ -1216,13 +1209,15 @@ class ArchiveDatabase:
     ) -> list[tuple]:
         """Search emails.
 
+        Emails without a parsed date follow the dated ones in both date orders,
+        and before:/after: never match them, negated or not.
+
         Args:
             query: Search query (supports from:, subject:, before:, after:, label:, etc.)
             account: Filter to specific account (optional)
             limit: Maximum results
             offset: Number of results to skip (for pagination)
             sort: Sort order - 'relevance', 'date_desc', or 'date_asc'
-            include_unknown: Include emails without parsed dates (default: False)
             tz: Time zone of before:/after: dates (None = the computer's local zone)
             _active: Keep only the emails in _active_ids (True) or only the others (False)
             _with_order: Append each row's sort value and break ties by email_id
@@ -1254,10 +1249,6 @@ class ArchiveDatabase:
 
             # Exclude trashed emails from search
             where_clauses.append("e.trashed_at IS NULL")
-
-            # Exclude emails without parsed dates unless explicitly requested
-            if not include_unknown:
-                where_clauses.append("e.email_date IS NOT NULL")
 
             if account:
                 where_clauses.append("e.account = ?")
@@ -1375,16 +1366,13 @@ class ArchiveDatabase:
             # Get FTS query
             fts_query = parsed.fts_query
 
-            # Determine sort order. A label JOIN sorts on el.email_date to
-            # leverage its covering index.
-            date_column = "el.email_date" if label_filter else "e.email_date"
+            # Pages need a fixed order among equal dates, and undated emails are all equal.
+            # The date index supplies rowid order; the consolidated search merges by email_id.
+            tie = "e.email_id" if _with_order else "e.rowid"
             if sort == "date_asc":
-                order_by = f"{date_column} ASC"
-            else:
-                order_by = f"{date_column} DESC"  # date_desc, and relevance without FTS
-            # Match the consolidated search's tie order before limiting either index.
-            ascending = sort == "date_asc" or (sort == "relevance" and parsed.has_fts())
-            tie_order = (", e.email_id ASC" if ascending else ", e.email_id DESC") if _with_order else ""
+                order_by = f"e.email_date ASC NULLS LAST, {tie} ASC"
+            else:  # date_desc, and relevance without FTS
+                order_by = f"e.email_date DESC, {tie} DESC"
 
             if _matches_only:
                 rank = "f.rank" if parsed.has_fts() and sort == "relevance" else "NULL"
@@ -1407,7 +1395,7 @@ class ArchiveDatabase:
             # If there's a text search query, use FTS
             if fts_query.strip():
                 if sort == "relevance":
-                    order_by = "rank"
+                    order_by = "rank, e.email_id" if _with_order else "rank"
                 order_column = ", rank" if sort == "relevance" else ", e.email_date"
 
                 # JOIN with FTS using rowid
@@ -1428,7 +1416,7 @@ class ArchiveDatabase:
                     {join_sql}
                     WHERE f.emails_fts MATCH ?
                       AND {where_sql}
-                    ORDER BY {order_by}{tie_order}
+                    ORDER BY {order_by}
                     LIMIT ? OFFSET ?
                     """,
                     fts_params,
@@ -1448,7 +1436,7 @@ class ArchiveDatabase:
                     FROM emails e
                     {join_sql}
                     WHERE {where_sql}
-                    ORDER BY {order_by}{tie_order}
+                    ORDER BY {order_by}
                     LIMIT ? OFFSET ?
                     """
                 query_params = params + [limit, offset]

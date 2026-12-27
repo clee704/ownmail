@@ -3156,13 +3156,13 @@ class TestSearchRoute:
             response = client.get("/search?q=x")
         assert b"(No subject)" in response.data
 
-    def test_unparseable_date_degrades_to_first_token(self, archive):
-        """A date that cannot be parsed should show its leading token."""
-        archive.search.return_value = [self._row(date="20240101 garbage")]
+    @pytest.mark.parametrize("date", ["garbage in the header", "", None])
+    def test_message_without_a_readable_date_shows_none(self, archive, date):
+        archive.search.return_value = [self._row(date=date)]
         app = create_test_app(archive)
         with app.test_client() as client:
-            response = client.get("/search?q=x")
-        assert b"20240101" in response.data
+            page = client.get("/search?q=x").text
+        assert page.partition('<span id="date-')[2].partition(">")[2].startswith("</span>")
 
     def test_verbose_logs_search_timing(self, archive, capsys):
         """Verbose mode should log the query and its duration."""

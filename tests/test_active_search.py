@@ -111,6 +111,22 @@ def test_active_results_come_first_before_pagination(mixed, sort, query):
     assert [row[0] for page in pages for row in page] == expected
 
 
+@pytest.mark.parametrize("sort", ["date_desc", "date_asc"])
+@pytest.mark.parametrize("query", ["", "Body"])
+def test_undated_messages_end_the_active_and_the_archived_part(mixed, sort, query):
+    archive, ids = mixed
+    _add_owned(archive, [f"extra{index}" for index in range(5)])
+    with sqlite3.connect(archive.db.db_path) as conn:
+        conn.execute("UPDATE emails SET email_date = NULL WHERE rowid % 2 OR email_id = ?", (ids["dual"],))
+        undated = {row[0] for row in conn.execute("SELECT email_id FROM emails WHERE email_date IS NULL")}
+    pages = [archive.search(query, limit=2, offset=offset, sort=sort) for offset in range(0, 10, 2)]
+    found = [row[0] for page in pages for row in page]
+    assert len(found) == len(set(found)) == 8
+    assert found[:2] == [ids["live"], ids["dual"]]
+    states = [email_id in undated for email_id in found[2:]]
+    assert states == sorted(states) and True in states and False in states
+
+
 def _add_owned(archive, names):
     for name in names:
         path = archive.get_emails_dir("mail") / f"{name}.eml"

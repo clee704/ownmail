@@ -235,8 +235,25 @@ def test_expanded_messages_agree_with_the_thread_the_json_reader_returns(request
         assert [m.email_id for m in opened.messages] == [m["id"] for m in thread["messages"]]
 
 
-def test_undated_message_appears_last_in_its_conversation_without_matching(archived):
+def undate(archive, *subjects):
+    with archive.db._connect() as conn:
+        for subject in subjects:
+            conn.execute("UPDATE emails SET email_date = NULL WHERE subject = ?", (subject,))
+
+
+@pytest.mark.parametrize("sort", ["date_desc", "date_asc"])
+def test_undated_conversations_follow_dated_ones(archived, sort):
+    undate(archived, "Newsletter")
+    order = [["solo"], HARBOR, QUAY] if sort == "date_asc" else [QUAY, HARBOR, ["solo"]]
+    assert [listed for listed, _ in listing(archived, sort=sort)[0]] == [*order, ["news"]]
+    paged = [listing(archived, sort=sort, limit=1, offset=offset)[0][0][0] for offset in range(4)]
+    assert paged == [*order, ["news"]]
+
+
+def test_undated_match_ends_its_conversation_which_keeps_its_dated_place(archived):
+    undate(archived, "Quay keys")
     page, _ = search_conversations(archived, "subject:quay", {}, limit=5, offset=0, sort="date_desc")
-    with archived.db._connect() as conn:
-        conn.execute("UPDATE emails SET email_date = NULL WHERE email_id = ?", (page[0].messages[0].email_id,))
-    assert listing(archived, "subject:quay") == ([(["quay2", "quay1"], ["quay2"])], 1)
+    assert listing(archived, "subject:quay") == ([(["quay2", "quay1"], ["quay2", "quay1"])], 1)
+    assert page[0].newest_match.subject == "Re: Quay keys"
+    # The date of its other message, not the missing one, places it before the older conversations.
+    assert [listed[0] for listed, _ in listing(archived)[0]] == ["news", "quay2", "harbor1", "solo"]

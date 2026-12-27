@@ -195,7 +195,7 @@ class TestFullTextSearch:
             attachments="",
         )
 
-        results = db.search("invoice", include_unknown=True)
+        results = db.search("invoice")
         assert len(results) == 1
         assert results[0][0] == _eid("msg1")
 
@@ -215,14 +215,14 @@ class TestFullTextSearch:
         )
 
         # The search converts from: to sender:
-        results = db.search("from:john", include_unknown=True)
+        results = db.search("from:john")
         assert len(results) == 1
 
     def test_search_no_results(self, temp_dir):
         """Test search with no matches."""
         db = ArchiveDatabase(temp_dir)
 
-        results = db.search("nonexistent query xyz123", include_unknown=True)
+        results = db.search("nonexistent query xyz123")
         assert results == []
 
     def test_search_has_attachment(self, temp_dir):
@@ -253,7 +253,7 @@ class TestFullTextSearch:
             attachments="",
         )
 
-        results = db.search("has:attachment", include_unknown=True)
+        results = db.search("has:attachment")
         assert len(results) == 1
         assert results[0][0] == _eid("msg1")
 
@@ -312,11 +312,11 @@ class TestFullTextSearch:
             attachments="data.xlsx",
         )
 
-        results = db.search("attachment:pdf", include_unknown=True)
+        results = db.search("attachment:pdf")
         assert len(results) == 1
         assert results[0][0] == _eid("msg1")
 
-        results = db.search("attachment:xlsx", include_unknown=True)
+        results = db.search("attachment:xlsx")
         assert len(results) == 1
         assert results[0][0] == _eid("msg2")
 
@@ -352,9 +352,9 @@ class TestIndexLabels:
         db.index_email(email_id, "Test", "from", "to", "date", "body", "", labels=labels)
 
         assert sorted(db.get_labels_for_email(email_id)) == sorted(labels)
-        assert [row[0] for row in db.search('label:"Receipts, 2026"', include_unknown=True)] == [email_id]
-        assert db.search("label:Receipts", include_unknown=True) == []
-        assert db.search("label:2026", include_unknown=True) == []
+        assert [row[0] for row in db.search('label:"Receipts, 2026"')] == [email_id]
+        assert db.search("label:Receipts") == []
+        assert db.search("label:2026") == []
 
     @pytest.mark.parametrize("labels", [None, []])
     def test_omitted_labels_preserve_and_empty_labels_clear(self, temp_dir, labels):
@@ -448,8 +448,8 @@ class TestPerAccountOperations:
         db.permanently_delete_emails([ids["last"]])
         db.mark_downloaded("c" * 24, "new", "new.eml")
         db.index_email("c" * 24, "other", "", "", "", "", "")
-        assert db.search("wordlast", include_unknown=True) == []
-        assert len(db.search("other", include_unknown=True)) == 1
+        assert db.search("wordlast") == []
+        assert len(db.search("other")) == 1
 
     def test_get_downloaded_ids_per_account(self, temp_dir):
         """Test getting downloaded IDs filtered by account."""
@@ -657,7 +657,7 @@ class TestSearchSorting:
         db.index_email(_eid("msg1"), "Test", "from", "to", "date", "body", "")
         db.index_email(_eid("msg2"), "Test", "from", "to", "date", "body", "")
 
-        results = db.search("test", sort="date_desc", include_unknown=True)
+        results = db.search("test", sort="date_desc")
 
         assert len(results) == 2
         # Newest first
@@ -677,7 +677,7 @@ class TestSearchSorting:
         db.index_email(_eid("msg1"), "Test", "from", "to", "date", "body", "")
         db.index_email(_eid("msg2"), "Test", "from", "to", "date", "body", "")
 
-        results = db.search("test", sort="date_asc", include_unknown=True)
+        results = db.search("test", sort="date_asc")
 
         assert len(results) == 2
         # Oldest first
@@ -701,7 +701,7 @@ class TestSearchDateFilters:
         db.index_email(_eid("msg1"), "Test", "from", "to", "date", "body", "")
         db.index_email(_eid("msg2"), "Test", "from", "to", "date", "body", "")
 
-        results = db.search("test after:2024-02-01", include_unknown=True)
+        results = db.search("test after:2024-02-01")
 
         # Only msg2 is after 2024-02-01
         assert len(results) == 1
@@ -720,7 +720,7 @@ class TestSearchDateFilters:
         db.index_email(_eid("msg1"), "Test", "from", "to", "date", "body", "")
         db.index_email(_eid("msg2"), "Test", "from", "to", "date", "body", "")
 
-        results = db.search("test before:2024-02-01", include_unknown=True)
+        results = db.search("test before:2024-02-01")
 
         # Only msg1 is before 2024-02-01
         assert len(results) == 1
@@ -739,7 +739,7 @@ class TestSearchLabelFilter:
         db.index_email(_eid("msg1"), "Test1", "from", "to", "date", "body", "", labels=["INBOX", "IMPORTANT"])
         db.index_email(_eid("msg2"), "Test2", "from", "to", "date", "body", "", labels=["INBOX"])
 
-        results = db.search("label:IMPORTANT", include_unknown=True)
+        results = db.search("label:IMPORTANT")
 
         assert len(results) == 1
         assert results[0][0] == _eid("msg1")
@@ -753,7 +753,7 @@ class TestSearchLabelFilter:
         db.index_email(_eid("msg1"), "Invoice", "from", "to", "date", "body", "", labels=["IMPORTANT"])
         db.index_email(_eid("msg2"), "Invoice", "from", "to", "date", "body", "", labels=["INBOX"])
 
-        results = db.search("invoice label:IMPORTANT", include_unknown=True)
+        results = db.search("invoice label:IMPORTANT")
 
         assert len(results) == 1
         assert results[0][0] == _eid("msg1")
@@ -803,9 +803,9 @@ class TestSearchWithAccount:
         db.index_email(_eid("msg1", "alice@gmail.com"), "Invoice Alice", "From", "To", "Date", "Body", "")
         db.index_email(_eid("msg2", "bob@gmail.com"), "Invoice Bob", "From", "To", "Date", "Body", "")
 
-        results_alice = db.search("invoice", account="alice@gmail.com", include_unknown=True)
-        results_bob = db.search("invoice", account="bob@gmail.com", include_unknown=True)
-        results_all = db.search("invoice", include_unknown=True)
+        results_alice = db.search("invoice", account="alice@gmail.com")
+        results_bob = db.search("invoice", account="bob@gmail.com")
+        results_all = db.search("invoice")
 
         assert len(results_alice) == 1
         assert results_alice[0][0] == _eid("msg1", "alice@gmail.com")
@@ -917,14 +917,14 @@ class TestTrashOperations:
         db.index_email(eid2, "Hello Again", "sender", "rcpt", "2024-01-02", "body", "")
 
         # Both should appear before trash
-        results = db.search("Hello", include_unknown=True)
+        results = db.search("Hello")
         assert len(results) == 2
 
         # Trash one
         db.trash_email(eid1, "trash/f1.eml")
 
         # Only one should appear
-        results = db.search("Hello", include_unknown=True)
+        results = db.search("Hello")
         assert len(results) == 1
         assert results[0][0] == eid2
 
@@ -1474,6 +1474,57 @@ class TestGmailUserLabelsNamedLikeFolders:
         assert db.get_system_labels() == {"Junk", "[Gmail]/Trash"}
 
 
+class TestUndatedSearch:
+    """Emails without a parsed date are found, after the dated ones."""
+
+    UNDATED = {"u1", "u2", "u3"}
+
+    @pytest.fixture
+    def db(self, temp_dir):
+        db = ArchiveDatabase(temp_dir)
+        # Interleaved, so neither row order nor ID order gives the expected order.
+        for name, date in [("u1", None), ("d2", "2024-02-01"), ("u2", None), ("d1", "2024-01-01"), ("u3", None)]:
+            db.mark_downloaded(_eid(name), name, f"{name}.eml", email_date=date and f"{date}T10:00:00+00:00")
+            db.index_email(_eid(name), name, "a@example.com", "b@example.com", "", "invoice", "", labels=["Work"])
+        return db
+
+    @staticmethod
+    def _subjects(rows):
+        return [row[2] for row in rows]
+
+    @pytest.mark.parametrize("query", ["", "invoice", "-receipt", "label:Work", "from:a@example.com"])
+    @pytest.mark.parametrize("sort, dated", [("date_desc", ["d2", "d1"]), ("date_asc", ["d1", "d2"])])
+    @pytest.mark.parametrize("with_order", [False, True])
+    def test_undated_follow_dated_in_both_orders_and_pages_are_complete(self, db, query, sort, dated, with_order):
+        options = {"sort": sort, "_with_order": with_order}
+        subjects = self._subjects(db.search(query, **options))
+        assert subjects[:2] == dated
+        assert set(subjects[2:]) == self.UNDATED and len(subjects) == 5
+        pages = [db.search(query, limit=1, offset=offset, **options) for offset in range(6)]
+        assert self._subjects(row for page in pages for row in page) == subjects
+
+    @pytest.mark.parametrize(
+        "query, expected",
+        [
+            ("before:2024-01-15", {"d1"}),
+            ("-after:2024-01-15", {"d1"}),
+            ("after:2024-01-15", {"d2"}),
+            ("-before:2024-01-15", {"d2"}),
+            ("(invoice OR receipt) -after:2024-01-15", {"d1"}),
+        ],
+    )
+    def test_a_date_filter_leaves_undated_out(self, db, query, expected):
+        assert set(self._subjects(db.search(query))) == expected
+
+    def test_role_counts_and_system_labels_include_undated(self, temp_dir):
+        db = ArchiveDatabase(temp_dir, gmail_accounts=frozenset({"g@example.com"}))
+        for name, account, label in [("g", "g@example.com", "Junk"), ("i", "i@example.com", "Junk")]:
+            db.mark_downloaded(_eid(name, account), name, f"{name}.eml", account=account)
+            db.index_email(_eid(name, account), name, "", "", "", "", "", labels=[label])
+        assert db.get_role_counts() == {"spam": 1}
+        assert db.get_system_labels() == set()  # The Gmail owner's undated mail makes Junk a user label
+
+
 class TestLabelCounts:
     """Tests for get_label_counts, which must agree with what search returns."""
 
@@ -1502,10 +1553,10 @@ class TestLabelCounts:
         return db
 
     def test_counts_match_what_clicking_the_label_returns(self, temp_dir):
-        """The count is a promise about result rows, so both exclusions apply."""
+        """The count is a promise about result rows, so undated mail counts and trash does not."""
         db = self._db(temp_dir)
         counts = db.get_label_counts()
-        assert counts["Work"] == 2  # m1 and m2; m3 is trashed, m4 has no date
+        assert counts["Work"] == 3  # m1, m2 and undated m4; m3 is trashed
         assert len(db.search("label:Work")) == counts["Work"]
 
     def test_label_only_on_trashed_mail_disappears(self, temp_dir):
@@ -1513,17 +1564,12 @@ class TestLabelCounts:
         db = self._db(temp_dir)
         assert "Receipts" not in db.get_label_counts()
 
-    def test_label_only_on_undated_mail_disappears(self, temp_dir):
-        """search() hides emails without a parsed date, so the sidebar must too."""
-        db = self._db(temp_dir)
-        assert "Undated" not in db.get_label_counts()
-
     def test_restoring_from_trash_restores_the_count(self, temp_dir):
         """Counts are derived, not cached, so a restore is visible immediately."""
         db = self._db(temp_dir)
         db.restore_email(_eid("m3"))
         counts = db.get_label_counts()
-        assert counts["Work"] == 3
+        assert counts["Work"] == 4
         assert counts["Receipts"] == 1
 
     def test_empty_archive_has_no_labels(self, temp_dir):

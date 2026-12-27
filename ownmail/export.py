@@ -29,7 +29,7 @@ def _export_rows(archive, output: Path, query: str):
         for clause, value in zip(parameter_clauses, parsed.params)
     ):
         active_ids = set(archive_links(archive).values())
-    return archive.db.search(
+    rows = archive.db.search(
         query,
         limit=-1,
         sort="date_asc",
@@ -38,6 +38,8 @@ def _export_rows(archive, output: Path, query: str):
         _with_order=True,
         _raise_fts_errors=True,
     )
+    # Exports leave out undated messages, whose rows end with None.
+    return [row for row in rows if row[-1]]
 
 
 def _publish_file(temporary: Path, output: Path) -> None:

@@ -1019,9 +1019,6 @@ def create_app(
         local_dt = _to_local_datetime(date_str, app.config.get("timezone"))
         if local_dt:
             date_short = _format_date_short(local_dt, app.config.get("date_format"))
-        elif date_str:
-            # Fall back to extracting date part from string
-            date_short = date_str.split()[0]
 
         return {
             "email_id": email_id,
@@ -1056,7 +1053,7 @@ def create_app(
 
     def conversation_row(conversation: Conversation) -> dict:
         """Format a conversation as its newest matching message plus a summary."""
-        newest = conversation.matching[-1]
+        newest = conversation.newest_match
         row = message_row(
             newest.email_id, newest.subject, newest.sender, newest.date_str, newest.snippet, newest.has_attachments
         )

@@ -183,12 +183,10 @@ def active_infos(archive) -> dict[str, dict]:
     return result
 
 
-def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relevance", tz=None, include_unknown=False):
+def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relevance", tz=None):
     """Search both indexes, merge matches, and paginate with Active mail first."""
     cache = archive.active_cache()
     options = {"account": account, "limit": limit, "offset": offset, "sort": sort, "tz": tz}
-    if include_unknown:
-        options["include_unknown"] = True
     if cache is None:
         return archive.db.search(query, **options)
     parsed = parse_query(query, tz=tz)
@@ -220,9 +218,10 @@ def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relev
                 continue
             rows[row[0]] = (row[0], str(path), *row[2:])
     relevance = sort == "relevance" and parsed.has_fts()
+    undated = "~" if sort == "date_asc" else ""  # Sorts after every date in either direction
     ordered = sorted(
         rows.values(),
-        key=lambda row: (row[-1] or (0 if relevance else ""), row[0]),
+        key=lambda row: (row[-1] or (0 if relevance else undated), row[0]),
         reverse=not relevance and sort != "date_asc",
     )
     start = max(0, offset)

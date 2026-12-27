@@ -2498,7 +2498,7 @@ class TestImportAndScanErrors:
         assert archive.register_scanned_email(filepath) == "imported"
 
         assert filepath.exists()
-        matches = archive.db.search('label:"Receipts, 2026"', include_unknown=True)
+        matches = archive.db.search('label:"Receipts, 2026"')
         assert len(matches) == 1
         assert sorted(archive.db.get_labels_for_email(matches[0][0])) == sorted(labels)
 

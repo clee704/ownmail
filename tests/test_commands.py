@@ -2113,6 +2113,7 @@ class TestCmdListUnknown:
         assert "Found 3 emails with unparseable dates" in out
         assert "one@example.com: 2 emails" in out
         assert "two@example.com: 1 emails" in out
+        assert "Search includes them, after dated emails when sorted by date." in out
 
     def test_null_account_labelled_legacy(self, temp_dir, capsys):
         """Rows with no account should be grouped under '(legacy)'."""

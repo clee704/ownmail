@@ -1480,7 +1480,6 @@ class EmailArchive:
         offset: int = 0,
         sort: str = "relevance",
         tz=None,
-        include_unknown: bool = False,
     ) -> list:
         """Search emails.
 
@@ -1497,9 +1496,7 @@ class EmailArchive:
         """
         from ownmail.active_search import search
 
-        return search(
-            self, query, account=account, limit=limit, offset=offset, sort=sort, tz=tz, include_unknown=include_unknown
-        )
+        return search(self, query, account=account, limit=limit, offset=offset, sort=sort, tz=tz)
 
     # -------------------------------------------------------------------------
     # Helpers

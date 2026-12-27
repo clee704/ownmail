@@ -838,7 +838,7 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
 
     active_info = archive.active_infos()
     for msg_id, filename, subject, sender, date_str, snippet, _has_attachments in results:
-        print(f"  {printable(date_str)}")
+        print(f"  {printable(date_str or '(no date)')}")
         if info := active_info.get(msg_id):
             state = "Archived; Active server copy" if info["archived"] else "Active (server-owned)"
             freshness = "" if info["complete"] else "; refresh incomplete, server state unconfirmed"
