@@ -13,6 +13,7 @@ from ownmail import capture, commands, same_message
 from ownmail.archive import EmailArchive
 from ownmail.cli import cmd_reset_sync
 from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
+from ownmail.providers.base import ConnectionLost
 from ownmail.providers.imap import ImapProvider
 
 
@@ -3069,6 +3070,18 @@ class TestImapRebuiltFolder:
         self._backup(archive, server)
         assert sorted(self._archived(archive).values()) == [first, other]
 
+    @pytest.mark.parametrize("other", ["Sent", "Zoo"])
+    def test_a_full_scan_lists_new_mail_that_looks_like_archived_mail(self, archive, server, other):
+        server.folders = {folder: {} for folder in sorted(["Work", other])}
+        server.folders[other][1] = first = _mail(body=b"Pay 10")
+        self._backup(archive, server)
+        archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        new = _mail(body=b"Pay 99")
+        self._rebuild(server, {1: new})
+
+        self._backup(archive, server)
+        assert sorted(self._archived(archive).values()) == [first, new]
+
     @pytest.mark.parametrize("batch_size", [1, 50])
     @pytest.mark.parametrize("later", ["", "8"])
     def test_a_folder_rebuilt_between_the_scan_and_the_download(self, archive, server, later, batch_size):
@@ -3158,6 +3171,19 @@ class TestImapRebuiltFolder:
         assert "became eligible" not in capsys.readouterr().out
         server.uidvalidity[name] = "7"
         assert self._backup(archive, server, host="imap.gmail.com") == [2]
+
+    def test_new_mail_waits_when_the_lookup_of_filed_mail_finds_no_uidvalidity(self, archive):
+        name = "[Gmail]/All Mail"
+        server = _MailboxServer({name: {1: self.OLD_1, 2: self.OLD_2}})
+        server.all_mail = name
+        server.inbox_uids = [2]
+        self._backup(archive, server, host="imap.gmail.com")
+        server.inbox_uids = []
+        server.folders[name][3] = self.NEW
+        server.uidvalidity[name] = ["7", "7", "", "7"]
+
+        assert self._backup(archive, server, host="imap.gmail.com") == []
+        assert sorted(self._backup(archive, server, host="imap.gmail.com")) == [2, 3]
 
     def test_a_rebuilt_all_mail_whose_first_select_has_no_uidvalidity(self, archive):
         name = "[Gmail]/All Mail"
@@ -3262,6 +3288,59 @@ class TestImapRebuiltFolder:
         assert "fully in sync" in out
         server.folders["Work"][7] = server.folders["Zoo"][2] = self.NEW
         assert "On server but not local: 1\n" in self._sync_check(archive, server, capsys)
+
+    def test_sync_check_after_the_folder_of_a_recorded_copy_was_rebuilt(self, archive, server, capsys):
+        self._backup(archive, server)
+        server.folders["Zoo"] = {2: server.folders["Work"].pop(1)}
+        self._backup(archive, server)
+        assert "fully in sync" in self._sync_check(archive, server, capsys)
+        self._rebuild(server, {5: self.OLD_1}, folder="Zoo")
+
+        assert "fully in sync" in self._sync_check(archive, server, capsys)
+
+    @pytest.mark.parametrize("other", ["Alpha", "Zoo"])
+    def test_sync_check_of_new_mail_in_two_folders_after_a_rebuild(self, archive, server, capsys, other):
+        self._backup(archive, server)
+        self._rebuild(server, {5: self.OLD_1, 6: self.OLD_2})
+        if other == "Alpha":
+            server.folders = {"Alpha": {}, **server.folders}
+        else:
+            server.folders["Zoo"] = {}
+        before = {folder: dict(mail) for folder, mail in server.folders.items()}
+        del server.folders["Work"][5]
+        server.folders["Work"][7] = server.folders[other][1] = self.NEW
+
+        out = self._sync_check(archive, server, capsys)
+        assert "In rebuilt folders: 1 on server, 1 local\n" in out
+        self._assert_in_sync(out)
+
+        after, server.folders = server.folders, before
+        self._backup(archive, server)  # This finds the new ID of the message that is deleted then
+        server.folders = after
+        out = self._sync_check(archive, server, capsys)
+        assert "In rebuilt folders" not in out
+        assert "On server but not local: 1\n" in out
+        assert "On local but not on server (deleted from server?): 1\n" in out
+
+    def test_sync_check_stops_when_the_connection_is_lost_during_a_comparison(self, archive, server, capsys):
+        self._backup(archive, server)
+        self._rebuild(server, {5: self._delivered(self.OLD_1), 6: self.OLD_2})
+
+        with (
+            patch.object(ImapProvider, "_body_size", side_effect=ConnectionLost("gone")),
+            pytest.raises(ConnectionLost),
+        ):
+            self._sync_check(archive, server, capsys)
+        assert "Sync Check Complete" not in capsys.readouterr().out
+
+    def test_sync_check_of_an_excluded_folder_with_uncertain_uids(self, archive, capsys):
+        server = _MailboxServer({"Work": {1: b"Subject: Old\r\n\r\nBody"}})
+        self._backup(archive, server)
+        self._rebuild(server, {1: b"Subject: New\r\n\r\nBody"}, uidvalidity="")
+
+        out = self._sync_check(archive, server, capsys, exclude_folders=["Work"])
+        assert "Could not check: Work\n" in out
+        assert "fully in sync" not in out
 
     def test_sync_check_reads_no_file_without_a_reason(self, archive, server, capsys):
         self._backup(archive, server)

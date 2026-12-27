@@ -34,14 +34,18 @@ If a folder had a UIDVALIDITY before and the server now sends none, or sends ano
 
 A folder counts as rebuilt while its UIDVALIDITY differs from the one of the last finished sync. A missing UIDVALIDITY never replaces a known one in the stored position. A position that an earlier version stored without one is compared with the first known one.
 
-sync-check counts each message once, in any folder order. A message is neither missing nor deleted while the scan recognizes a copy of it under an ID that the archive knows. It reads an archived file only if the folder of the message was rebuilt or could not be checked, and compares its headers and size with the server. It reads none for Gmail over IMAP, whose scan has no headers of All Mail; that mail is listed under "In rebuilt folders". IDs such as local:<...> and live:... are not taken for folder names.
+sync-check counts each message once, in any folder order. A message is neither missing nor deleted while the scan recognizes a copy of it under an ID that the archive knows. It reads an archived file only if a folder of the message or of its recorded copies was rebuilt or could not be checked, and compares its headers and size with the server. It reads none for Gmail over IMAP, whose scan has no headers of All Mail; that mail is listed under "In rebuilt folders". IDs such as local:<...> and live:... are not taken for folder names.
 
 Limits:
 - While a folder is rebuilt or cannot be checked, a copy with other delivery headers can be archived as a second message.
 - Outside rebuilt folders, two different messages with the same Message-ID, sender headers and size in two folders still count as one, as before this task. sync-check and the labels treat them as one everywhere.
+- The same holds within one folder when a run repeats because the last one kept its position after an error.
 - After reset-sync, a folder that was ever rebuilt counts as rebuilt until the next finished sync.
 - If a UIDVALIDITY is missing for some runs and then returns with the old value, the folder is accepted as unchanged.
+- If a folder gets a new UIDVALIDITY and later its first known one again, which IMAP forbids, new mail with a reused UID is skipped, as before this task.
 - If a server stops sending UIDVALIDITY for good, the folder is never downloaded again and each run reports an error. Each run reads the headers in that folder again.
+- sync-check can list archived mail as deleted if its folder was rebuilt, it is now excluded from download, and it has no Message-ID or is in Gmail's All Mail.
+- A folder whose SEARCH fails counts as empty, as before this task (TASK-229).
 
 Tested with a fake server only.
 <!-- SECTION:NOTES:END -->

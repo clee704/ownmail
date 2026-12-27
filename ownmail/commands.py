@@ -1492,6 +1492,22 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
         if content_hash in archived_hashes
     }
 
+    copy_ids = {}
+    for msg_id, content_hash in copies.items():
+        copy_ids.setdefault(content_hash, []).append(msg_id)
+
+    def ids_of(msg_id: str) -> list[str]:
+        return [msg_id, *copy_ids.get(local[msg_id][0], ())]
+
+    def rebuilt_folders(msg_id: str) -> set[str]:
+        """The rebuilt folders where a local message has an old ID and no new one."""
+        ids = set(ids_of(msg_id))
+        outdated = set(filter(provider.is_outdated, ids))
+        return set(map(provider.id_folder, outdated)) - set(map(provider.id_folder, ids - outdated))
+
+    def uncertain_folders(msg_id: str) -> set[str]:
+        return set(map(provider.id_folder, ids_of(msg_id))).intersection(provider.uncertain_folders)
+
     provider.authenticate()
 
     # Get all message IDs from server
@@ -1507,12 +1523,9 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
         on_local_not_server = {msg_id for msg_id in local.keys() - listed_ids if local[msg_id][0] not in copied_hashes}
         if source_type == "imap":
             for msg_id in sorted(on_local_not_server):
-                if not provider.is_outdated(msg_id) and provider.id_folder(msg_id) not in provider.uncertain_folders:
+                if not (rebuilt_folders(msg_id) or uncertain_folders(msg_id)):
                     continue
-                try:
-                    found = provider.find_message(archive.archive_dir / local[msg_id][1])
-                except OSError:
-                    continue
+                found = provider.find_message(archive.archive_dir / local[msg_id][1])
                 if found is not None:
                     on_local_not_server.remove(msg_id)
                     archived_ids.update(found)
@@ -1533,18 +1546,17 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
     # Without a Message-ID, only the next download can tell which old and new IDs of a rebuilt folder match
     old_ids, new_ids, unchecked = set(), set(), []
     if source_type == "imap":
-        folder_of = provider.id_folder
-        folders = {folder_of(msg_id) for msg_id in on_server_not_local}
-        old_ids = {
-            msg_id for msg_id in on_local_not_server if folder_of(msg_id) in folders and provider.is_outdated(msg_id)
+        new_folders = {
+            msg_id: set(map(provider.id_folder, message_copies.get(msg_id, [msg_id]))) for msg_id in on_server_not_local
         }
-        folders = {folder_of(msg_id) for msg_id in old_ids}
-        new_ids = {msg_id for msg_id in on_server_not_local if folder_of(msg_id) in folders}
+        folders = set().union(*map(rebuilt_folders, on_local_not_server)) & set().union(*new_folders.values())
+        old_ids = {msg_id for msg_id in on_local_not_server if rebuilt_folders(msg_id) & folders}
+        new_ids = {msg_id for msg_id in on_server_not_local if new_folders[msg_id] & folders}
         on_server_not_local -= new_ids
         on_local_not_server -= old_ids
-        uncertain = {msg_id for msg_id in on_local_not_server if folder_of(msg_id) in provider.uncertain_folders}
+        uncertain = {msg_id for msg_id in on_local_not_server if uncertain_folders(msg_id)}
         on_local_not_server -= uncertain
-        unchecked = sorted({*provider.unchecked_folders, *map(folder_of, uncertain)})
+        unchecked = sorted(set(provider.unchecked_folders).union(*map(uncertain_folders, uncertain)))
 
     print("-" * 50)
     print("Sync Check Complete!")

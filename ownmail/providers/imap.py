@@ -600,6 +600,7 @@ class ImapProvider(EmailProvider):
         if not self.uncertain_folders:
             return ids
         ids = self._certain(ids)
+        self.message_copies = {i: self.message_copies[i] for i in self._certain(self.message_copies)}
         listed = set(ids)
         for entry in (entry for entries in self._seen.values() for entry in entries):
             entry["ids"] = self._certain(entry["ids"])
@@ -996,6 +997,7 @@ class ImapProvider(EmailProvider):
             if not all_mail_rebuilt:
                 departed = prior.departed(self._excluded_ids) - set(new_ids)
                 recovered = self._certain(sorted(self._still_listed(all_mail, departed))) if departed else []
+                new_ids = self._certain(new_ids)  # That lookup can show that All Mail is uncertain
                 if recovered:
                     print(f"  {len(recovered)} message(s) became eligible since last sync")
                     new_ids.extend(recovered)
@@ -1094,10 +1096,16 @@ class ImapProvider(EmailProvider):
         return self._current_validity.get(folder, current) == current
 
     def find_message(self, path: Path) -> list[str] | None:
-        """The certain ids of an archived message's copies in the last full scan, or None if it saw no copy."""
+        """The certain ids of an archived message's copies in the last full scan.
+
+        Returns None if the scan saw no copy, or if the file cannot be read.
+        """
         if not self._seen:  # An empty server, or Gmail, whose scan reads no headers
             return None
-        raw = path.read_bytes()
+        try:
+            raw = path.read_bytes()
+        except OSError:
+            return None
         end = re.search(rb"\n\r?\n", raw)
         head = raw[: end.end()] if end else raw
         headers = sender_headers(BytesHeaderParser().parsebytes(head))
