@@ -4021,6 +4021,7 @@ class TestCmdRelabel:
         """The flattening repair: one archived folder, three on the server."""
         archive = self._archive(temp_dir)
         path = self._add_email(archive, "INBOX:1", ["INBOX"])
+        sidecar.write_metadata(path, {**sidecar.read_metadata(path), "captured_at": "2024-01-01T00:00:00+00:00"})
         before = path.read_bytes()
 
         provider = self._run(archive, {"INBOX:1": ["INBOX", "Receipts", "Travel"]}, apply=True)
@@ -4030,6 +4031,7 @@ class TestCmdRelabel:
             ["INBOX", "Receipts", "Travel"],
         )
         assert "Labels added: 2" in capsys.readouterr().out
+        assert sidecar.read_metadata(path)["captured_at"] == "2024-01-01T00:00:00+00:00"
         # Repair only — no message body is fetched and no .eml is rewritten.
         provider.download_message.assert_not_called()
         provider.download_messages_batch.assert_not_called()

@@ -309,8 +309,9 @@ complete thread visibility is unavailable.
 
 ### Confirming older messages
 
-Earlier versions saved labels without recording whether the label request had
-succeeded. To let cleanup consider those messages, compare them with Gmail:
+Earlier versions, and current downloads with `active_downloads` off, save labels
+without recording that the list is complete. To let cleanup consider those
+messages, compare them with Gmail:
 
 ```bash
 ownmail prepare-cleanup --source personal
@@ -323,23 +324,25 @@ these are true:
 - Gmail returns the same message ID and identical contents for the account.
 - The message is finished: not in Inbox, Drafts, Trash, or Spam, and without a
   system label that ownmail does not recognize.
-- Every label that Gmail reports is saved locally. Read, starred, and important
-  status and the source's `exclude_labels` are not compared. With
-  `include_labels: false`, no labels are compared.
+- Every label that Gmail reports is saved locally, also if `exclude_labels` or
+  `include_labels: false` leaves it out of new captures. Read, starred, and
+  important status are not compared.
 
 It then adds a `confirmed` entry to the JSON sidecar. Messages, saved labels, the
 index, and server mail stay unchanged. The entry is valid only for that source,
 account, message ID, and file contents, and `cleanup` still makes all of its own
-checks.
+checks. As with newer captures, later label changes do not cancel it: a label
+added in Gmail after the confirmation is not saved before cleanup moves the
+message.
 
 Other messages stay held and are listed with the reason. For a label that exists
 only on the server, add it to the archived message or remove it in Gmail, then
-run the command again. Mail added by `import` or `scan` has no Gmail message ID
-and stays held.
+run the command again. Mail from `import`, and mail that `scan` added without a
+capture record, has no Gmail message ID and stays held.
 
 You can stop the command with Ctrl-C. The next run continues with the messages
-that are not confirmed yet. It stops when Gmail returns none of a full batch of
-50 messages, for example without a network connection.
+that are not confirmed yet. It stops when a full batch of 50 messages fails, for
+example without a network connection or free disk space.
 
 ### Authorizing cleanup
 

@@ -465,9 +465,11 @@ def test_prepare_cleanup_confirms_with_the_read_only_login(cleanup_cli, monkeypa
     server.authenticate = Mock()
     server.authenticate_cleanup = Mock(side_effect=AssertionError("Preparing must use read-only access"))
     case.factory.return_value = server
+    case.source.update(include_labels=False)
 
     invoke(monkeypatch, "prepare-cleanup", "--source", "mail")
 
+    assert case.factory.call_args.kwargs["include_labels"] is True  # Or a missing label goes unseen
     server.authenticate.assert_called_once_with()
     case.archive_factory.assert_not_called()
     case.runner.assert_not_called()

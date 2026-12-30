@@ -52,7 +52,7 @@ def read_metadata(eml_path: Path) -> dict | None:
 
 
 def write_labels(eml_path: Path, labels: list[str]) -> None:
-    """Atomically write labels to an email's sidecar file, keeping its other metadata.
+    """Atomically write labels to an email's sidecar file.
 
     Args:
         eml_path: Path to the .eml file (sidecar is derived from this)
@@ -66,7 +66,13 @@ def write_labels(eml_path: Path, labels: list[str]) -> None:
             seen.add(label)
             deduped.append(label)
 
-    write_metadata(eml_path, {**(read_metadata(eml_path) or {}), "version": SIDECAR_VERSION, "labels": deduped})
+    write_metadata(eml_path, {"version": SIDECAR_VERSION, "labels": deduped})
+
+
+def update_labels(eml_path: Path, labels: list[str]) -> None:
+    """Atomically replace the labels of a saved email, keeping the other metadata in its sidecar."""
+    labels = list(dict.fromkeys(labels))
+    write_metadata(eml_path, {**(read_metadata(eml_path) or {}), "version": SIDECAR_VERSION, "labels": labels})
 
 
 def write_metadata(eml_path: Path, data: dict) -> None:

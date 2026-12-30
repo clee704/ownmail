@@ -9,10 +9,10 @@ import pytest
 
 from ownmail import sidecar
 from ownmail.archive import EmailArchive
-from ownmail.cleanup import run_cleanup
+from ownmail.cleanup import match_remote, run_cleanup
 from ownmail.cleanup_prepare import prepare_cleanup
 from ownmail.cleanup_verify import CleanupHold, UnconfirmedCopy, verify_local
-from ownmail.commands import _reconcile_label_sidecars
+from ownmail.commands import cmd_rebuild
 from ownmail.database import ArchiveDatabase
 from ownmail.live import LiveLookupError
 from tests.test_cleanup import CleanupServer, files, source
@@ -131,10 +131,11 @@ def test_label_that_is_only_on_the_server_holds_until_the_user_adds_it(legacy):
     assert sidecar.read_labels(path) == ["Work", "Saved", "Family", "Mine"]
 
 
-def test_label_that_the_source_does_not_save_is_not_missing(legacy):
-    archive, server, _, _ = legacy
+def test_label_that_new_captures_leave_out_is_still_missing(legacy):
+    archive, server, email_id, _ = legacy
     server.messages["0"] = replace(server.messages["0"], labels=("Saved", "Newsletters"))
-    assert prepare(archive, server, exclude_labels=["Newsletters"])[0]["confirmed"] == 1
+    _, events = prepare(archive, server, exclude_labels=["Newsletters"])
+    assert events == [(email_id, "held", "Labels only on the server: Newsletters")]
 
 
 def test_failed_message_does_not_stop_the_run_and_a_retry_reads_only_what_is_left(tmp_path):
@@ -154,15 +155,32 @@ def test_failed_message_does_not_stop_the_run_and_a_retry_reads_only_what_is_lef
     assert server.reads == ["3"]
 
 
-def test_run_stops_when_gmail_answers_for_no_message_of_a_batch(tmp_path):
+@pytest.mark.parametrize("failure", ["server", "disk"])
+def test_run_stops_when_every_message_of_a_batch_fails(tmp_path, monkeypatch, failure):
     archive, server = EmailArchive(tmp_path / "archive"), Gmail(6)
     for number in list(server.messages):
         save_legacy(archive, server, number)
-        server.messages[number] = LiveLookupError("Gmail live lookup failed")
+        if failure == "server":
+            server.messages[number] = LiveLookupError("Gmail live lookup failed")
+    if failure == "disk":
+        monkeypatch.setattr("ownmail.sidecar.os.rename", Mock(side_effect=OSError(28, "No space left on device")))
     result, events = prepare(archive, server)
     assert len(server.reads) == 2
     assert result["errors"] == 3
-    assert events[-1] == (None, "error", "Gmail returned none of the last messages")
+    assert events[-1] == (None, "error", "None of the last messages could be checked")
+
+
+def test_damaged_index_entry_does_not_strand_the_copies_before_it(legacy):
+    archive, server, email_id, _ = legacy
+    with sqlite3.connect(archive.db.db_path) as conn:
+        conn.execute(
+            "INSERT INTO emails (email_id, filename, account) VALUES (?, 'damaged.eml', ?)",
+            (b"damaged", server.account),
+        )
+    result, events = prepare(archive, server)
+    assert events[0] == (None, "error", "Archive index contains an invalid message identity")
+    assert events[1] == (email_id, "confirmed", None)
+    assert (result["confirmed"], result["errors"]) == (1, 1)
 
 
 def test_interrupted_run_keeps_confirmed_copies_and_continues(tmp_path):
@@ -232,16 +250,16 @@ def test_changed_file_loses_its_proof(legacy):
     assert prepare(archive, server)[0]["held"] == 1
 
 
-def test_label_edits_rebuild_scan_and_trash_keep_the_proof(legacy):
+def test_label_edits_rebuild_and_trash_keep_the_proof(legacy):
     archive, server, email_id, path = legacy
     prepare(archive, server)
     proof = sidecar.read_metadata(path)["confirmed"]
     assert archive.set_local_labels(email_id, [])
     assert archive.trash_email(email_id)
     assert archive.restore_email(email_id)
-    sidecar.write_labels(path, ["Saved", "UNREAD"])
-    _reconcile_label_sidecars(archive)
-    archive.scan_archive()
+    sidecar.update_labels(path, ["Saved", "UNREAD"])
+    cmd_rebuild(archive, only="sidecars")
+    cmd_rebuild(archive, force=True)
     assert sidecar.read_metadata(path)["confirmed"] == proof
     assert verify(archive, server, email_id).labels == ("Saved",)
 
@@ -290,6 +308,19 @@ def test_local_change_during_the_server_read_is_not_confirmed(legacy, change):
         verify(archive, server, email_id)
 
 
+def test_label_edit_just_before_the_proof_is_saved_is_kept(legacy, monkeypatch):
+    archive, server, email_id, path = legacy
+
+    def compare_then_edit(owned, current):
+        match_remote(owned, current)
+        archive.set_local_labels(email_id, ["Mine"])
+
+    monkeypatch.setattr("ownmail.cleanup_prepare.match_remote", compare_then_edit)
+    result, events = prepare(archive, server)
+    assert (result["confirmed"], events) == (0, [(email_id, "held", "Owned copy changed during verification")])
+    assert sidecar.read_metadata(path) == {"version": 1, "labels": ["Mine"]}
+
+
 def test_unsaved_proof_is_an_error_and_leaves_the_sidecar(legacy, monkeypatch):
     archive, server, _, _ = legacy
     before = files(archive.archive_dir)
@@ -298,6 +329,14 @@ def test_unsaved_proof_is_an_error_and_leaves_the_sidecar(legacy, monkeypatch):
     assert (result["confirmed"], result["errors"]) == (0, 1)
     assert events[0][1:] == ("error", "The proof could not be saved: No space left on device")
     assert files(archive.archive_dir) == before
+
+
+@pytest.mark.parametrize("field", ["name", "account"])
+def test_provider_of_another_source_stops_before_any_message_is_read(legacy, field):
+    archive, server, _, _ = legacy
+    result, events = prepare(archive, server, **{field: "other"})
+    assert events == [(None, "error", "Provider does not match the configured source and account")]
+    assert (result["checked"], server.reads) == (0, [])
 
 
 def test_unverified_account_stops_before_any_message_is_read(legacy):

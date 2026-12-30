@@ -406,14 +406,14 @@ Body content
         mock_provider.download_message.return_value = (raw_email, labels)
         if orphan_sidecar:
             filepath, _ = _save(archive, raw_email, "msg1", archive.get_emails_dir(mock_provider.source_name))
-            sidecar.write_labels(filepath, ["Old label"])
+            sidecar.write_metadata(filepath, {"version": 1, "labels": ["Old label"], "confirmed": {"stale": True}})
 
         result = archive.backup(mock_provider)
         assert result["success_count"] == 1
 
         eml_files = list(temp_dir.rglob("*.eml"))
         assert len(eml_files) == 1
-        assert sidecar.read_labels(eml_files[0]) == labels
+        assert sidecar.read_metadata(eml_files[0]) == {"version": 1, "labels": labels}
         email_id = _eid("msg1", mock_provider.account)
         assert sorted(archive.db.get_labels_for_email(email_id)) == sorted(labels)
 

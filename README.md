@@ -170,8 +170,9 @@ Cleanup verifies the owned contents and capture metadata, the Gmail account,
 and current message and thread activity. It reports held messages and failures
 with reasons. Local contents and labels stay unchanged; IMAP cleanup remains held.
 
-Messages archived before ownmail recorded complete captures are held until Gmail
-confirms them. This reads each of them from Gmail again with the read-only login:
+Messages saved by earlier versions, or with `active_downloads` off, have no record
+of a complete capture and are held until Gmail confirms them. This reads each of
+them from Gmail again with the read-only login:
 
 ```bash
 ownmail prepare-cleanup --source personal

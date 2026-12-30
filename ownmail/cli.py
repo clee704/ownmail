@@ -762,7 +762,8 @@ def cmd_prepare_cleanup(archive_root: Path, config: dict, source_name: str) -> b
     from ownmail.cleanup_prepare import prepare_cleanup
 
     print(f"\nPrepare cleanup: {source['name']} ({source['account']})", flush=True)
-    provider = _connect_for_cleanup(source)
+    # Labels that new captures leave out must still not be lost with the server copy
+    provider = _connect_for_cleanup({**source, "include_labels": True})
     if provider is None:
         return False
     print("(Press Ctrl-C to stop - progress is saved, you can resume anytime)", flush=True)
@@ -1185,7 +1186,7 @@ Examples:
         "prepare-cleanup",
         help="Confirm older Gmail copies for server cleanup",
         description=(
-            "Read messages that were archived before ownmail recorded complete captures from Gmail again. "
+            "Read archived messages that have no record of a complete capture from Gmail again. "
             "When the contents match and no label is missing locally, record that beside the archived "
             "message so that cleanup can consider it. This uses the read-only login and changes no "
             "message, label or server mail."

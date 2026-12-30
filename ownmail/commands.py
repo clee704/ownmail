@@ -601,7 +601,7 @@ def _reconcile_label_sidecars(
                 kept = [lbl for lbl in sidecar_labels if lbl not in roles.EPHEMERAL_LABELS]
                 if kept != sidecar_labels:
                     # Read/unread is no longer archived - drop it from the sidecar.
-                    sidecar.write_labels(filepath, kept)
+                    sidecar.update_labels(filepath, kept)
                     if debug:
                         print(f"\n  Purged ephemeral labels from {printable(filename)}: {sidecar_labels} -> {kept}")
                     sidecar_labels = kept
@@ -1992,7 +1992,7 @@ def _relabel_source(
                     # Sidecar first — it is the source of truth, so an
                     # interrupt between the two writes leaves the repair on
                     # disk and only the rebuildable index behind.
-                    sidecar.write_labels(filepath, new_labels)
+                    sidecar.update_labels(filepath, new_labels)
                     set_db_labels(conn, rowid, new_labels, email_date)
                     if len(changed) % 500 == 0:
                         conn.commit()
