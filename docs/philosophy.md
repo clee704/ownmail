@@ -96,7 +96,8 @@ unadvertised state may be unavailable through either provider. See the
 
 `ownmail cleanup --source NAME` verifies and previews; `--apply` explicitly
 requests Gmail Trash moves. Each run rechecks current evidence, including after
-an interruption. Legacy captures without complete durable metadata remain held.
+an interruption. Legacy captures without complete durable metadata remain held
+until `ownmail prepare-cleanup --source NAME` confirms them against Gmail.
 IMAP cleanup remains held because account-wide thread visibility is unavailable.
 
 Downloads and previews keep their read-only Gmail login. The explicit

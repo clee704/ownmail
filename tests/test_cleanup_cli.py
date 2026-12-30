@@ -212,7 +212,7 @@ def test_imap_cleanup_stays_held_without_authentication(cleanup_cli, monkeypatch
     assert "Errors: 0" in output
 
 
-@pytest.mark.parametrize("command", ["cleanup", "authorize-cleanup"])
+@pytest.mark.parametrize("command", ["cleanup", "authorize-cleanup", "prepare-cleanup"])
 def test_cleanup_requires_source_before_loading_config(cleanup_cli, monkeypatch, capsys, command):
     with pytest.raises(SystemExit) as error:
         invoke(monkeypatch, command)
@@ -222,7 +222,7 @@ def test_cleanup_requires_source_before_loading_config(cleanup_cli, monkeypatch,
     cleanup_cli.keychain.assert_not_called()
 
 
-@pytest.mark.parametrize("command", ["cleanup", "authorize-cleanup"])
+@pytest.mark.parametrize("command", ["cleanup", "authorize-cleanup", "prepare-cleanup"])
 def test_unknown_cleanup_source_does_not_authenticate(cleanup_cli, monkeypatch, capsys, command):
     with pytest.raises(SystemExit) as error:
         invoke(monkeypatch, command, "--source", "missing")
@@ -233,10 +233,11 @@ def test_unknown_cleanup_source_does_not_authenticate(cleanup_cli, monkeypatch, 
     cleanup_cli.runner.assert_not_called()
 
 
-def test_missing_archive_is_not_created_or_authenticated(cleanup_cli, monkeypatch, tmp_path, capsys):
+@pytest.mark.parametrize("command", ["cleanup", "prepare-cleanup"])
+def test_missing_archive_is_not_created_or_authenticated(cleanup_cli, monkeypatch, tmp_path, capsys, command):
     missing = tmp_path / "missing-archive"
     with pytest.raises(SystemExit) as error:
-        invoke(monkeypatch, "--archive-root", str(missing), "cleanup", "--source", "mail")
+        invoke(monkeypatch, "--archive-root", str(missing), command, "--source", "mail")
     assert error.value.code == 1
     assert "Archive directory does not exist" in capsys.readouterr().out
     assert not missing.exists()
@@ -451,3 +452,46 @@ def test_authorize_cleanup_help_explains_scope_and_separate_access(cleanup_cli, 
     assert "mailbox changes and sending" in output
     assert "stored separately from read-only download access" in output
     cleanup_cli.keychain.assert_not_called()
+
+
+def test_prepare_cleanup_confirms_with_the_read_only_login(cleanup_cli, monkeypatch, capsys):
+    from ownmail.archive import EmailArchive
+    from tests.test_cleanup_prepare import Gmail, save_legacy
+
+    case = cleanup_cli
+    archive, server = EmailArchive(case.root), Gmail(3)
+    email_ids = [save_legacy(archive, server, number)[0] for number in server.messages]
+    server.messages["1"] = None
+    server.authenticate = Mock()
+    server.authenticate_cleanup = Mock(side_effect=AssertionError("Preparing must use read-only access"))
+    case.factory.return_value = server
+
+    invoke(monkeypatch, "prepare-cleanup", "--source", "mail")
+
+    server.authenticate.assert_called_once_with()
+    case.archive_factory.assert_not_called()
+    case.runner.assert_not_called()
+    output = capsys.readouterr().out
+    assert f"held: {email_ids[1]}: Server copy is absent" in output
+    assert "Confirmed now: 2" in output
+    assert "Held: 1" in output
+    assert "again" not in output
+
+    server.messages["1"] = LiveLookupError("Gmail live lookup failed")
+    with pytest.raises(SystemExit) as error:
+        invoke(monkeypatch, "prepare-cleanup", "--source", "mail")
+    assert error.value.code == 1
+    output = capsys.readouterr().out
+    assert "Already confirmed: 2" in output
+    assert "Errors: 1" in output
+    assert "Run prepare-cleanup again" in output
+
+
+def test_prepare_cleanup_refuses_an_imap_source(cleanup_cli, monkeypatch, capsys):
+    cleanup_cli.source.update(type="imap", host="imap.example.test", auth={"secret_ref": "keychain:imap/reader"})
+    with pytest.raises(SystemExit) as error:
+        invoke(monkeypatch, "prepare-cleanup", "--source", "mail")
+    assert error.value.code == 1
+    assert "requires a configured Gmail API source" in capsys.readouterr().out
+    cleanup_cli.keychain.assert_not_called()
+    cleanup_cli.factory.assert_not_called()

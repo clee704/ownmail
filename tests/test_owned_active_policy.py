@@ -120,7 +120,7 @@ def test_database_id_without_provenance_cannot_freeze_a_different_live_copy(arch
     sync(archive, server)
     email_id, filename = owned_rows(archive)[0]
     path = archive.archive_dir / filename
-    sidecar.write_labels(path, ["Legacy labels"])
+    sidecar.write_metadata(path, {"version": sidecar.SIDECAR_VERSION, "labels": ["Legacy labels"]})
     if provider_id == "legacy":
         import sqlite3
 

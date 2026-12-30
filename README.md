@@ -170,6 +170,13 @@ Cleanup verifies the owned contents and capture metadata, the Gmail account,
 and current message and thread activity. It reports held messages and failures
 with reasons. Local contents and labels stay unchanged; IMAP cleanup remains held.
 
+Messages archived before ownmail recorded complete captures are held until Gmail
+confirms them. This reads each of them from Gmail again with the read-only login:
+
+```bash
+ownmail prepare-cleanup --source personal
+```
+
 To enable apply for an existing Gmail API source, explicitly authorize cleanup:
 
 ```bash
@@ -594,6 +601,7 @@ ownmail keeps the Chromium sandbox enabled.
 | `setup` | Connect a mail source, store credentials, and install web interface dependencies; `--web` installs only the dependencies |
 | `download` | Refresh Active mail and archive eligible filed and Sent mail |
 | `cleanup --source NAME` | Preview server cleanup; `--apply` requests eligible Gmail Trash moves |
+| `prepare-cleanup --source NAME` | Confirm older Gmail copies so that cleanup can consider them |
 | `authorize-cleanup --source NAME` | Grant separate Gmail cleanup access through explicit browser consent |
 | `serve` | Open the web interface |
 | `search "query"` | Search from the terminal |

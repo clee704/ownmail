@@ -328,6 +328,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzm | TASK-228 | low | Found in the TASK-216 review: search now includes undated messages and export leaves them out |
 | 23zzn | TASK-229 | medium | Found in the TASK-221 review: a folder whose IMAP search fails counts as empty, without an error |
 | 23zzo | TASK-232 | high | Cleanup holds all mail saved before captures recorded their proof; the maintainer asked for a way to confirm it; changes what cleanup may move to Trash, so it needs a PR |
+| 23zzp | TASK-233 | low | Found in TASK-232, which it depends on: a lost database loses the Gmail ID of older messages |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

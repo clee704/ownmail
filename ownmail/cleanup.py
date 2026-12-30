@@ -9,9 +9,8 @@ from ownmail.cleanup_verify import CleanupHold, iter_candidate_ids, verify_local
 from ownmail.live import LiveLookupError
 
 
-def _remote_copy(provider, owned):
-    """Require fresh message and thread observations in the verified account."""
-    current = provider.read_live_message(owned.provider_id)
+def match_remote(owned, current):
+    """Hold unless a fresh server read is the same finished message as the owned copy."""
     if current is None:
         raise CleanupHold("Server copy is absent")
     if current.message_id != owned.provider_id or current.identity_token != owned.identity:
@@ -20,6 +19,12 @@ def _remote_copy(provider, owned):
         raise CleanupHold("Server message is Active, discarded, or unconfirmed")
     if not isinstance(current.raw, bytes) or hashlib.sha256(current.raw).hexdigest() != owned.content_hash:
         raise CleanupHold("Server contents do not match the owned copy")
+
+
+def _remote_copy(provider, owned):
+    """Require fresh message and thread observations in the verified account."""
+    current = provider.read_live_message(owned.provider_id)
+    match_remote(owned, current)
     if not isinstance(current.thread_id, str) or not current.thread_id:
         raise CleanupHold("Server thread identity is unavailable")
 

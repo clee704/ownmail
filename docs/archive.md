@@ -302,9 +302,44 @@ its reason and check time. It reads the existing index, including a configured
 
 Active caches, local Trash, missing or changed copies, and incomplete capture
 metadata never qualify. Legacy sidecars without evidence of a complete capture
-remain held, even if their label list is empty. Cleanup does not replace local
-labels with server labels or modify owned files. IMAP candidates remain held
-without connecting to the server because complete thread visibility is unavailable.
+remain held, even if their label list is empty, until `prepare-cleanup` confirms
+them. Cleanup does not replace local labels with server labels or modify owned
+files. IMAP candidates remain held without connecting to the server because
+complete thread visibility is unavailable.
+
+### Confirming older messages
+
+Earlier versions saved labels without recording whether the label request had
+succeeded. To let cleanup consider those messages, compare them with Gmail:
+
+```bash
+ownmail prepare-cleanup --source personal
+```
+
+The command uses the existing `gmail.readonly` login and reads every message
+that has no evidence of a complete capture. It confirms a message when all of
+these are true:
+
+- Gmail returns the same message ID and identical contents for the account.
+- The message is finished: not in Inbox, Drafts, Trash, or Spam, and without a
+  system label that ownmail does not recognize.
+- Every label that Gmail reports is saved locally. Read, starred, and important
+  status and the source's `exclude_labels` are not compared. With
+  `include_labels: false`, no labels are compared.
+
+It then adds a `confirmed` entry to the JSON sidecar. Messages, saved labels, the
+index, and server mail stay unchanged. The entry is valid only for that source,
+account, message ID, and file contents, and `cleanup` still makes all of its own
+checks.
+
+Other messages stay held and are listed with the reason. For a label that exists
+only on the server, add it to the archived message or remove it in Gmail, then
+run the command again. Mail added by `import` or `scan` has no Gmail message ID
+and stays held.
+
+You can stop the command with Ctrl-C. The next run continues with the messages
+that are not confirmed yet. It stops when Gmail returns none of a full batch of
+50 messages, for example without a network connection.
 
 ### Authorizing cleanup
 

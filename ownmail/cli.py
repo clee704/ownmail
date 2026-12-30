@@ -2,6 +2,7 @@
 
 import argparse
 import sys
+import time
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -720,6 +721,79 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
     return True
 
 
+def _connect_for_cleanup(source: dict, *, apply: bool = False) -> GmailProvider | None:
+    """Sign in to a Gmail source without opening cleanup consent; print the reason on failure."""
+    try:
+        provider = GmailProvider(
+            account=source["account"],
+            keychain=KeychainStorage(),
+            include_labels=source.get("include_labels", True),
+            source_name=source["name"],
+            exclude_roles=source.get("exclude_roles"),
+        )
+        if apply:
+            provider.authenticate_cleanup()
+        else:
+            provider.authenticate()
+    except LiveLookupError as error:
+        print(f"Error: {printable(error, multiline=True)}")
+        return None
+    except STORE_ERRORS:
+        raise
+    except Exception:
+        print("Error: Cleanup authentication failed. Check the connection and stored authorization, then retry.")
+        return None
+    return provider
+
+
+def cmd_prepare_cleanup(archive_root: Path, config: dict, source_name: str) -> bool:
+    """Confirm older owned copies against Gmail without changing messages, labels or the index."""
+    source = get_source_by_name(config, source_name)
+    if source is None:
+        print(f"Error: Source '{source_name}' not found in config")
+        return False
+    if source.get("type") != "gmail_api":
+        print("Error: Preparing cleanup requires a configured Gmail API source.")
+        return False
+    if not archive_root.is_dir():
+        print(f"Error: Archive directory does not exist: {archive_root}")
+        return False
+
+    from ownmail.cleanup_prepare import prepare_cleanup
+
+    print(f"\nPrepare cleanup: {source['name']} ({source['account']})", flush=True)
+    provider = _connect_for_cleanup(source)
+    if provider is None:
+        return False
+    print("(Press Ctrl-C to stop - progress is saved, you can resume anytime)", flush=True)
+    last_progress = time.monotonic()
+
+    def report(email_id, status, reason, summary):
+        nonlocal last_progress
+        if reason:
+            print(f"  {status}: {email_id or 'archive'}: {printable(reason)}", flush=True)
+        if time.monotonic() - last_progress >= 10:
+            last_progress = time.monotonic()
+            print(f"  Checked {summary['checked']}, confirmed {summary['confirmed']}...", flush=True)
+
+    result = prepare_cleanup(
+        archive_root,
+        source,
+        provider,
+        report=report,
+        db_path=(get_db_dir(config) or archive_root.resolve()) / "ownmail.db",
+    )
+    print("\nPrepare cleanup summary:")
+    print(f"  Checked: {result['checked']}")
+    print(f"  Confirmed now: {result['confirmed']}")
+    print(f"  Already confirmed: {result['ready']}")
+    print(f"  Held: {result['held']}")
+    print(f"  Errors: {result['errors']}")
+    if result["interrupted"] or result["errors"]:
+        print("Run prepare-cleanup again to check the remaining messages.")
+    return not result["errors"] and not result["interrupted"]
+
+
 def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bool = False) -> bool:
     """Preview or apply server cleanup without initializing the archive."""
     source = get_source_by_name(config, source_name)
@@ -736,25 +810,8 @@ def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bo
     print(f"\nCleanup {mode}: {source['name']} ({source['account']})", flush=True)
     provider = None
     if source["type"] == "gmail_api":
-        try:
-            provider = GmailProvider(
-                account=source["account"],
-                keychain=KeychainStorage(),
-                include_labels=source.get("include_labels", True),
-                source_name=source["name"],
-                exclude_roles=source.get("exclude_roles"),
-            )
-            if apply:
-                provider.authenticate_cleanup()
-            else:
-                provider.authenticate()
-        except LiveLookupError as error:
-            print(f"Error: {printable(error, multiline=True)}")
-            return False
-        except STORE_ERRORS:
-            raise
-        except Exception:
-            print("Error: Cleanup authentication failed. Check the connection and stored authorization, then retry.")
+        provider = _connect_for_cleanup(source, apply=apply)
+        if provider is None:
             return False
 
     def report(event):
@@ -1123,6 +1180,19 @@ Examples:
     )
     authorize_cleanup_parser.add_argument("--source", required=True, help="Configured Gmail API source name")
     _add_global_opts(authorize_cleanup_parser)
+
+    prepare_cleanup_parser = subparsers.add_parser(
+        "prepare-cleanup",
+        help="Confirm older Gmail copies for server cleanup",
+        description=(
+            "Read messages that were archived before ownmail recorded complete captures from Gmail again. "
+            "When the contents match and no label is missing locally, record that beside the archived "
+            "message so that cleanup can consider it. This uses the read-only login and changes no "
+            "message, label or server mail."
+        ),
+    )
+    prepare_cleanup_parser.add_argument("--source", required=True, help="Configured Gmail API source name")
+    _add_global_opts(prepare_cleanup_parser)
 
     cleanup_parser = subparsers.add_parser(
         "cleanup",
@@ -1557,6 +1627,10 @@ Examples:
 
         elif args.command == "authorize-cleanup":
             if not cmd_authorize_cleanup(config, args.source):
+                sys.exit(1)
+
+        elif args.command == "prepare-cleanup":
+            if not cmd_prepare_cleanup(archive_root, config, args.source):
                 sys.exit(1)
 
         elif args.command == "cleanup":

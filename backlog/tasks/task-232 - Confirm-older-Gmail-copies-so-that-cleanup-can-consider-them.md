@@ -4,6 +4,7 @@ title: Confirm older Gmail copies so that cleanup can consider them
 status: In Progress
 assignee: []
 created_date: '2026-12-30 22:18'
+updated_date: '2026-12-30 22:25'
 labels:
   - gmail
   - cleanup
@@ -27,11 +28,25 @@ The maintainer asked for this work on 2026-12-30. It changes which messages clea
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 prepare-cleanup records proof only when the Gmail account, message ID and raw contents match the saved file and the server reports the message as finished mail
-- [ ] #2 A message with a server label that is missing locally stays held, and the output names the missing labels
-- [ ] #3 The command changes no .eml file, file name, saved label or database row, and sends Gmail only read requests
-- [ ] #4 cleanup accepts the proof only while it matches the source, account, message ID and file contents, and still makes every existing server check
-- [ ] #5 One missing, changed or unreadable message is reported and does not stop the run; a stopped run continues with the messages that have no proof yet
-- [ ] #6 Rebuild, scan and label changes keep the proof
-- [ ] #7 Tests cover each case above with synthetic mail, and the README and docs describe the command
+- [x] #1 prepare-cleanup records proof only when the Gmail account, message ID and raw contents match the saved file and the server reports the message as finished mail
+- [x] #2 A message with a server label that is missing locally stays held, and the output names the missing labels
+- [x] #3 The command changes no .eml file, file name, saved label or database row, and sends Gmail only read requests
+- [x] #4 cleanup accepts the proof only while it matches the source, account, message ID and file contents, and still makes every existing server check
+- [x] #5 One missing, changed or unreadable message is reported and does not stop the run; a stopped run continues with the messages that have no proof yet
+- [x] #6 Rebuild, scan and label changes keep the proof
+- [x] #7 Tests cover each case above with synthetic mail, and the README and docs describe the command
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The proof is a separate confirmed entry in the sidecar. A capture entry also fixes the file name, so adding one to an older file would make rebuild reject it.
+
+The command compares labels but never merges them, because the saved labels are the user's (doc-8). A copy that is still in Inbox is not confirmed yet, since its labels can still change.
+
+sidecar.write_labels now keeps the other metadata. Before, relabel and the removal of UNREAD labels dropped it, including the capture entry of newer messages.
+
+The command takes no download lock, so a long run does not block scheduled downloads. It reads each local copy again right before it writes.
+
+Checked by breaking the code in 23 ways: each break makes a test fail, after one redundant check was removed and two tests were added. A read-only comparison of a random sample from a real archive confirmed nearly all of it; the rest was absent from the server, not finished, or outside the source's folder. No label was missing locally.
+<!-- SECTION:NOTES:END -->
