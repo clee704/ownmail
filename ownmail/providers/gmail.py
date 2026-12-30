@@ -146,6 +146,11 @@ class GmailProvider(EmailProvider):
         return live_gmail.read_message(self, message_id)
 
     @property
+    def reads_labels(self) -> bool:
+        """Whether messages carry their labels; without them, a missing label goes unseen."""
+        return self._include_labels
+
+    @property
     def live_batch_size(self) -> int:
         """Maximum number of fresh content reads in one HTTP batch."""
         return live_gmail.LIVE_BATCH_SIZE

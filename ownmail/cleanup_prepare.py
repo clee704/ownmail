@@ -75,6 +75,8 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
     try:
         if provider.source_name != source["name"] or provider.account != source["account"]:
             raise CleanupHold("Provider does not match the configured source and account")
+        if not provider.reads_labels:
+            raise CleanupHold("Provider does not read labels")
         provider.verify_cleanup_account()
         batch = []
         try:

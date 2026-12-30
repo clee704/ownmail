@@ -15,7 +15,7 @@ ordinal: 205000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-A label edit in the web interface, relabel, rebuild --only sidecars and prepare-cleanup each read a sidecar, change it and replace the file without a shared lock. When two of them handle the same message at the same moment, the later write restores what it had read and the other change is lost. A move to Trash at that moment can leave a sidecar without its message.
+A label edit in the web interface, relabel, rebuild --sidecars-only and prepare-cleanup each read a sidecar, change it and replace the file without a shared lock. When two of them handle the same message at the same moment, the later write restores what it had read and the other change is lost. A move to Trash at that moment can leave a sidecar without its message.
 
 The window is a few file operations for one message. prepare-cleanup reads the labels again right before it writes, which narrows the window but does not close it.
 

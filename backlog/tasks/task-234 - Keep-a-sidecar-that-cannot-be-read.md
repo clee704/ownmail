@@ -15,9 +15,9 @@ ordinal: 204000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-sidecar.read_metadata returns None both for a missing sidecar and for one that cannot be read, for example without read permission, after an I/O error, or with damaged JSON. rebuild --only sidecars, relabel and update-labels then take the sidecar as missing and write a new one from the index or the server. Labels that the user added, the capture record and a prepare-cleanup confirmation are lost without a message.
+sidecar.read_metadata returns None both for a missing sidecar and for one that cannot be read, for example without read permission, after an I/O error, or with damaged JSON. rebuild --sidecars-only, relabel and update-labels then take the sidecar as missing and write a new one from the index or the server. Labels that the user added, the capture record and a prepare-cleanup confirmation are lost without a message.
 
-Reproduced with a synthetic archive: a sidecar with one label and no read permission had an empty label list after rebuild --only sidecars. EmailArchive._local_label_metadata already tells the two cases apart.
+Reproduced with a synthetic archive: a sidecar with one label and no read permission had an empty label list after rebuild --sidecars-only. EmailArchive._local_label_metadata already tells the two cases apart.
 
 Found in the TASK-232 review.
 <!-- SECTION:DESCRIPTION:END -->

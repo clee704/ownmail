@@ -22,6 +22,7 @@ class Gmail(CleanupServer):
     """Answer batch reads, and count the messages that were asked for."""
 
     live_batch_size = 2
+    reads_labels = True
 
     def __init__(self, count=1):
         super().__init__(count)
@@ -83,7 +84,16 @@ def test_confirmed_copy_becomes_eligible_and_only_its_sidecar_changes(legacy):
     name = str(sidecar.sidecar_path(path).relative_to(archive.archive_dir))
     assert {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)} == {name}
     confirmed = sidecar.read_metadata(path)
-    assert confirmed.pop("confirmed")["provider_id"] == "0"
+    proof = confirmed.pop("confirmed")
+    assert proof.pop("confirmed_at")
+    assert proof == {
+        "source_name": server.source_name,
+        "account": server.account,
+        "provider_id": "0",
+        "identity": "gmail:0",
+        "content_hash": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "labels_complete": True,
+    }
     assert confirmed == metadata
     assert server.moves == []
 
@@ -131,10 +141,11 @@ def test_label_that_is_only_on_the_server_holds_until_the_user_adds_it(legacy):
     assert sidecar.read_labels(path) == ["Work", "Saved", "Family", "Mine"]
 
 
-def test_label_that_new_captures_leave_out_is_still_missing(legacy):
+@pytest.mark.parametrize("config", [{"exclude_labels": ["Newsletters"]}, {"include_labels": False}])
+def test_label_that_new_captures_leave_out_is_still_missing(legacy, config):
     archive, server, email_id, _ = legacy
     server.messages["0"] = replace(server.messages["0"], labels=("Saved", "Newsletters"))
-    _, events = prepare(archive, server, exclude_labels=["Newsletters"])
+    _, events = prepare(archive, server, **config)
     assert events == [(email_id, "held", "Labels only on the server: Newsletters")]
 
 
@@ -255,6 +266,7 @@ def test_label_edits_rebuild_and_trash_keep_the_proof(legacy):
     prepare(archive, server)
     proof = sidecar.read_metadata(path)["confirmed"]
     assert archive.set_local_labels(email_id, [])
+    assert verify(archive, server, email_id).labels == ()
     assert archive.trash_email(email_id)
     assert archive.restore_email(email_id)
     sidecar.update_labels(path, ["Saved", "UNREAD"])
@@ -336,6 +348,14 @@ def test_provider_of_another_source_stops_before_any_message_is_read(legacy, fie
     archive, server, _, _ = legacy
     result, events = prepare(archive, server, **{field: "other"})
     assert events == [(None, "error", "Provider does not match the configured source and account")]
+    assert (result["checked"], server.reads) == (0, [])
+
+
+def test_provider_that_reads_no_labels_cannot_confirm(legacy):
+    archive, server, _, _ = legacy
+    server.reads_labels = False
+    result, events = prepare(archive, server)
+    assert events == [(None, "error", "Provider does not read labels")]
     assert (result["checked"], server.reads) == (0, [])
 
 

@@ -86,9 +86,10 @@ run, and Gmail `include_labels: false` still omits all labels.
 
 This option changes only labels on future captures, whether Active downloads
 are enabled or disabled. Message contents, eligibility, lifecycle checks,
-Active labels and tracking scope, and server cleanup remain unchanged. It does
-not make unknown Gmail states such as `CHAT` eligible, or bypass failed label
-lookups. Changing the list does not reset a cursor, rescan mail, or backfill
+Active labels and tracking scope, and server cleanup remain unchanged, except
+that [`prepare-cleanup`](#confirming-older-messages) holds a message while Gmail
+has a label that was omitted. It does not make unknown Gmail states such as
+`CHAT` eligible, or bypass failed label lookups. Changing the list does not reset a cursor, rescan mail, or backfill
 existing captures. Unlike `exclude_folders` and the `active_exclude_*` options,
 it does not exclude any message from downloading or tracking.
 
