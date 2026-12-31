@@ -102,9 +102,11 @@ First move on a real iCloud account, one message approved by the maintainer (202
 
 Cause: iCloud sends no SEARCH line when a search finds nothing, and ownmail took that for a lost answer. Every run on such a server would have stopped after its first move, and a message that was gone was reported as an error. Now ownmail asks again for a count (ESEARCH, RFC 4731) and accepts only one answer that has the tag of that request and says zero. A server that sends neither still stops the run.
 
-Checked read-only against the real iCloud account after the fix: the moved message is reported as absent, its removal from the folder is confirmed, and messages that are still there are found. A full apply run with the fix has not been made on a real server.
+Checked read-only against the real iCloud account after the fix: the moved message is reported as absent, its removal from the folder is confirmed, and messages that are still there are found.
 
 GPT-6.3 Astra reviewed the fix twice. After the first review, the count must carry the tag of its request and be the only answer. Not changed after the second: a folder that was empty when it was opened still needs no count. A message would have to arrive in the same moment in which the server also loses an answer. Older findings about the live view are in TASK-245.
 
 Criterion 7 is still open. The moved message is much older than 30 days, so if it is still in Trash some days after the move, iCloud does not count from the message date.
+
+Second move on the real iCloud account, with the fix, one message approved by the maintainer (2026-12-31): cleanup reported it as trashed. It is gone from its folder, and Trash has one copy with the same contents and the original date. The same run went on to the message of the first move and reported it as absent, so a run no longer stops after a move. A separate read-only connection confirmed both. Trash now has two messages for the check of criterion 7, both much older than 30 days.
 <!-- SECTION:NOTES:END -->
