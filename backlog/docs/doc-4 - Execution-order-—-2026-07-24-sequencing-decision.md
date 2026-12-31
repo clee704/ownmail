@@ -337,6 +337,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzv | TASK-239 | medium | Found in the TASK-236 review: an IMAP folder name with a non-ASCII letter never gets its role |
 | 23zzw | TASK-240 | low | Found in the TASK-236 review: a flag update from another mail program makes an IMAP read fail until the next run |
 | 23zzx | TASK-241 | high | The maintainer asked for Gmail over IMAP to be cleaned up like other sources; needs a choice of option, one approved test message and a PR |
+| 23zzy | TASK-243 | medium | The maintainer asked for new mail to appear when the message list is opened; downloads run at most every 5 minutes, and the open list never updates itself |
+| 23zzz | TASK-244 | medium | Follow-up to TASK-243, which must land first: an open list still waits for the schedule; decide where the checks run before starting |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
