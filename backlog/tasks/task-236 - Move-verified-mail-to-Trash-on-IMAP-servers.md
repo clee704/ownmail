@@ -1,9 +1,10 @@
 ---
 id: TASK-236
 title: Move verified mail to Trash on IMAP servers
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31 04:13'
+updated_date: '2026-12-31 04:30'
 labels:
   - imap
   - cleanup
@@ -27,17 +28,17 @@ Two things keep IMAP held today (docs/archive.md, Provider limits):
 - Conversations: IMAP has no account-wide conversation ID, so ownmail cannot prove that a whole conversation is finished.
 - Identity: a UID names a message only together with its folder and the folder's UIDVALIDITY. Newer captures record all three and a content hash. Mail saved before that has only the folder and UID.
 
-Decision needed before any code (this changes what cleanup may move, and TASK-38 holds a message when its conversation is uncertain):
+Conversation rule, chosen by the maintainer on 2026-12-30 (option A): hold a message while any message in Inbox or Drafts is linked to it by Message-ID, In-Reply-To or References. A reply whose mail program dropped those headers is missed. The archived copy is complete either way; the cost of a miss is a gap in that conversation in other mail programs.
 
-- Option A, recommended: hold a message while any message in Inbox or Drafts is linked to it by Message-ID, In-Reply-To or References. A reply whose mail program dropped those headers is missed. The archived copy is complete either way; the cost of a miss is a gap in that conversation in other mail programs.
-- Option B: judge each message alone. Simpler, but it removes older parts of conversations that are still open.
-- Option C: keep IMAP held.
+Options not chosen: judge each message alone, which removes older parts of conversations that are still open; or keep IMAP held.
+
+The decision covers the code and its PR. Running it on a real account stays a separate step for the maintainer.
 
 Server features, read after sign-in on 2026-12-30: mailbox.org lists MOVE and UIDPLUS. iCloud lists UIDPLUS without MOVE, so it needs UID COPY to Trash, a check of the returned UID, then UID EXPUNGE of that one message. Neither lists OBJECTID. Both mark one folder as Trash.
 
 Trash retention: Apple documents 30 days for iCloud. Some users report that it counts from the date of the message, which would erase old mail soon after the move; this is unconfirmed and must be tested with one message. mailbox.org empties Trash only if automatic deletion is set.
 
-This moves server mail, so it needs sign-off and a PR.
+This moves server mail, so it lands through a PR.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
