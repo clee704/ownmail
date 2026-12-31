@@ -84,13 +84,16 @@ punctuation and Unicode are preserved; `CATEGORY_*` is a literal name, not a
 wildcard. Unmatched names have no effect. Existing mailbox-status filters still
 run, and Gmail `include_labels: false` still omits all labels.
 
-This option changes only labels on future captures, whether Active downloads
-are enabled or disabled. Message contents, eligibility, lifecycle checks,
-Active labels and tracking scope, and server cleanup remain unchanged. It does
-not make unknown Gmail states such as `CHAT` eligible, or bypass failed label
-lookups. Changing the list does not reset a cursor, rescan mail, or backfill
-existing captures. Unlike `exclude_folders` and the `active_exclude_*` options,
-it does not exclude any message from downloading or tracking.
+This option changes only labels on future captures, whether Active downloads are
+enabled or disabled. Message contents, eligibility, lifecycle checks, Active
+labels and tracking scope, and server cleanup remain unchanged, except that
+[`prepare-cleanup`](#confirming-older-messages) does not confirm a message while
+Gmail has a label that was omitted. This affects only messages without evidence
+of a complete capture. The option does not make unknown Gmail states such as
+`CHAT` eligible, or bypass failed label lookups. Changing the list does not
+reset a cursor, rescan mail, or backfill existing captures. Unlike
+`exclude_folders` and the `active_exclude_*` options, it does not exclude any
+message from downloading or tracking.
 
 ## Editing labels
 
@@ -302,9 +305,47 @@ its reason and check time. It reads the existing index, including a configured
 
 Active caches, local Trash, missing or changed copies, and incomplete capture
 metadata never qualify. Legacy sidecars without evidence of a complete capture
-remain held, even if their label list is empty. Cleanup does not replace local
-labels with server labels or modify owned files. IMAP candidates remain held
-without connecting to the server because complete thread visibility is unavailable.
+remain held, even if their label list is empty, until `prepare-cleanup` confirms
+them. Cleanup does not replace local labels with server labels or modify owned
+files. IMAP candidates remain held without connecting to the server because
+complete thread visibility is unavailable.
+
+### Confirming older messages
+
+Earlier versions, and current downloads with `active_downloads` off, save labels
+without recording that the list is complete. To let cleanup consider those
+messages, compare them with Gmail:
+
+```bash
+ownmail prepare-cleanup --source personal
+```
+
+The command uses the existing `gmail.readonly` login and reads every message
+that has no evidence of a complete capture. It confirms a message when all of
+these are true:
+
+- Gmail returns the same message ID and identical contents for the account.
+- The message is finished: not in Inbox, Drafts, Trash, or Spam, and without a
+  system label that ownmail does not recognize.
+- Every label that Gmail reports is saved locally, also if `exclude_labels` or
+  `include_labels: false` leaves it out of new captures. Read, starred, and
+  important status are not compared.
+
+It then adds a `confirmed` entry to the JSON sidecar. Messages, saved labels, the
+index, and server mail stay unchanged. The entry is valid only for that source,
+account, message ID, and file contents, and `cleanup` still makes all of its own
+checks. As with newer captures, later label changes do not cancel it: a label
+added in Gmail after the confirmation is not saved before cleanup moves the
+message.
+
+Other messages stay held and are listed with the reason. For a label that exists
+only on the server, add it to the archived message or remove it in Gmail, then
+run the command again. Mail from `import`, and mail that `scan` added without a
+capture record, has no Gmail message ID and stays held.
+
+You can stop the command with Ctrl-C. The next run continues with the messages
+that are not confirmed yet. It stops when a full batch of 50 messages fails, for
+example without a network connection or free disk space.
 
 ### Authorizing cleanup
 

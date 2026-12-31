@@ -69,6 +69,12 @@ def write_labels(eml_path: Path, labels: list[str]) -> None:
     write_metadata(eml_path, {"version": SIDECAR_VERSION, "labels": deduped})
 
 
+def update_labels(eml_path: Path, labels: list[str]) -> None:
+    """Atomically replace the labels of a saved email, keeping the other metadata in its sidecar."""
+    labels = list(dict.fromkeys(labels))
+    write_metadata(eml_path, {**(read_metadata(eml_path) or {}), "version": SIDECAR_VERSION, "labels": labels})
+
+
 def write_metadata(eml_path: Path, data: dict) -> None:
     """Atomically write a complete sidecar, retaining caller-supplied metadata."""
     path = sidecar_path(eml_path)

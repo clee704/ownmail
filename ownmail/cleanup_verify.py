@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 from contextlib import closing
@@ -34,6 +35,14 @@ class VerifiedCopy:
     identity: str
     content_hash: str
     labels: tuple[str, ...]
+
+
+class UnconfirmedCopy(CleanupHold):
+    """The owned copy is intact, but nothing proves that its labels were complete."""
+
+    def __init__(self, owned: VerifiedCopy):
+        super().__init__("Legacy capture completeness is unverified; prepare-cleanup can check it")
+        self.owned = owned
 
 
 @dataclass(frozen=True)
@@ -131,6 +140,49 @@ def _owned_path(root: Path, source_name: str, filename: str) -> Path:
     return root / relative
 
 
+def confirmation(owned: VerifiedCopy) -> dict:
+    """Proof that Gmail had the same message, with no label missing from the owned copy.
+
+    It is kept apart from ``capture``, which also fixes the file's name.
+    """
+    return {
+        "source_name": owned.source_name,
+        "account": owned.account,
+        "provider_id": owned.provider_id,
+        "identity": owned.identity,
+        "content_hash": owned.content_hash,
+        "labels_complete": True,
+    }
+
+
+def _legacy_copy(email_id, filename, source_name, account, provider_id, content_hash, metadata) -> VerifiedCopy:
+    """Accept a copy saved before captures recorded their proof only once Gmail confirmed it."""
+    labels = metadata.get("labels")
+    if not isinstance(labels, list) or any(not isinstance(label, str) or not label.strip() for label in labels):
+        raise CleanupHold("Capture labels are malformed")
+    # Mail from import or scan has a "local:" ID, which names no server message.
+    if not isinstance(provider_id, str) or not re.fullmatch(r"[0-9A-Za-z]+", provider_id):
+        raise CleanupHold("Legacy capture completeness is unverified and the message has no Gmail ID")
+    if email_id != ArchiveDatabase.make_email_id(account, provider_id):
+        raise CleanupHold("Message ID does not match its index")
+    owned = VerifiedCopy(
+        email_id=email_id,
+        filename=filename,
+        source_name=source_name,
+        account=account,
+        provider_id=provider_id,
+        identity="gmail:" + provider_id,
+        content_hash=content_hash,
+        labels=tuple(labels),
+    )
+    proof = metadata.get("confirmed")
+    if not isinstance(proof, dict) or proof.get("labels_complete") is not True:
+        raise UnconfirmedCopy(owned)
+    if {key: value for key, value in proof.items() if key != "confirmed_at"} != confirmation(owned):
+        raise UnconfirmedCopy(owned)
+    return owned
+
+
 def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Path | None = None) -> VerifiedCopy:
     """Re-read indexed identity, owned contents, and durable capture metadata."""
     source_name, account = _source(source)
@@ -163,7 +215,7 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
             raise CleanupHold("Capture metadata is malformed")
         provenance = capture_provenance(_ArchivePaths(root), path, raw, metadata)
         if provenance is None:
-            raise CleanupHold("Legacy capture completeness is unverified")
+            return _legacy_copy(email_id, filename, source_name, account, indexed_id, content_hash, metadata)
         if any(not label.strip() for label in metadata["labels"]):
             raise CleanupHold("Capture labels are malformed")
         capture = metadata["capture"]

@@ -64,6 +64,16 @@ class TestWriteLabels:
         sidecar.write_labels(eml, ["SENT"])
         assert sidecar.read_labels(eml) == ["SENT"]
 
+    def test_update_labels_keeps_other_metadata(self, temp_dir):
+        eml = temp_dir / "a.eml"
+        sidecar.write_metadata(eml, {"version": 1, "labels": ["INBOX"], "captured_at": "2026-01-01T00:00:00+00:00"})
+        sidecar.update_labels(eml, ["SENT", "SENT"])
+        assert sidecar.read_metadata(eml) == {
+            "version": 1,
+            "labels": ["SENT"],
+            "captured_at": "2026-01-01T00:00:00+00:00",
+        }
+
     def test_write_labels_no_leftover_temp_files(self, temp_dir):
         eml = temp_dir / "msg.eml"
         eml.write_bytes(b"From: a@b.com\n\nbody")

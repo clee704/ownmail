@@ -36,7 +36,7 @@ class TestGmailProviderInit:
                 keychain=mock_keychain,
             )
 
-            assert provider._include_labels is True
+            assert provider.reads_labels is True
 
     def test_init_include_labels_false(self):
         """Test that include_labels can be set to False."""
@@ -50,7 +50,7 @@ class TestGmailProviderInit:
                 include_labels=False,
             )
 
-            assert provider._include_labels is False
+            assert provider.reads_labels is False
 
 
 class TestGmailProviderAuthentication:
