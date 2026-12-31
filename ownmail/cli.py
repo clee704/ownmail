@@ -3,7 +3,7 @@
 import argparse
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 from keyring.errors import NoKeyringError
@@ -699,6 +699,8 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
         return False
     if source.get("type") != "gmail_api":
         print("Error: Cleanup authorization requires a configured Gmail API source.")
+        if source.get("type") == "imap":
+            print(f"  An IMAP source needs allow_cleanup: true in the config: '{source_name}'")
         return False
     print(f"Cleanup authorization: {source['name']} ({source['account']})", flush=True)
     print(
@@ -721,8 +723,44 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
     return True
 
 
-def _connect_for_cleanup(source: dict, *, apply: bool = False) -> GmailProvider | None:
-    """Sign in to a Gmail source without opening cleanup consent; print the reason on failure."""
+def _connect_imap_for_cleanup(source: dict, *, apply: bool):
+    """Sign in to an IMAP source that cleanup supports; print the reason on failure."""
+    from ownmail.providers.imap import GMAIL_IMAP_HOST, ImapProvider
+
+    allowed = source.get("allow_cleanup") is True
+    if source.get("host", GMAIL_IMAP_HOST) == GMAIL_IMAP_HOST:
+        print("Error: Cleanup of a Gmail account requires a source of type gmail_api.")
+        return None
+    if apply and not allowed:
+        print(f"Error: To let cleanup move mail of source '{source['name']}', set allow_cleanup: true in the config.")
+        return None
+    # No filters: a folder that downloads skip can hold a linked message
+    provider = ImapProvider(
+        account=source["account"],
+        keychain=KeychainStorage(),
+        host=source["host"],
+        port=source.get("port", 993),
+        source_name=source["name"],
+        allow_cleanup=apply and allowed,
+    )
+    try:
+        provider.authenticate()
+        provider.verify_cleanup_account()
+    except STORE_ERRORS:
+        provider.close()
+        raise
+    except Exception as error:
+        provider.close()
+        known = isinstance(error, (LiveLookupError, ConnectionLost, RuntimeError))
+        print(f"Error: {printable(error, multiline=True) if known else 'The IMAP server could not be checked.'}")
+        return None
+    return provider
+
+
+def _connect_for_cleanup(source: dict, *, apply: bool = False):
+    """Sign in without opening cleanup consent; print the reason on failure."""
+    if source["type"] == "imap":
+        return _connect_imap_for_cleanup(source, apply=apply)
     try:
         provider = GmailProvider(
             account=source["account"],
@@ -747,13 +785,10 @@ def _connect_for_cleanup(source: dict, *, apply: bool = False) -> GmailProvider 
 
 
 def cmd_prepare_cleanup(archive_root: Path, config: dict, source_name: str) -> bool:
-    """Confirm older owned copies against Gmail without changing messages, labels or the index."""
+    """Confirm older owned copies against the server without changing messages, labels or the index."""
     source = get_source_by_name(config, source_name)
     if source is None:
         print(f"Error: Source '{source_name}' not found in config")
-        return False
-    if source.get("type") != "gmail_api":
-        print("Error: Preparing cleanup requires a configured Gmail API source.")
         return False
     if not archive_root.is_dir():
         print(f"Error: Archive directory does not exist: {archive_root}")
@@ -777,13 +812,14 @@ def cmd_prepare_cleanup(archive_root: Path, config: dict, source_name: str) -> b
             last_progress = time.monotonic()
             print(f"  Checked {summary['checked']}, confirmed {summary['confirmed']}...", flush=True)
 
-    result = prepare_cleanup(
-        archive_root,
-        source,
-        provider,
-        report=report,
-        db_path=(get_db_dir(config) or archive_root.resolve()) / "ownmail.db",
-    )
+    with closing(provider):
+        result = prepare_cleanup(
+            archive_root,
+            source,
+            provider,
+            report=report,
+            db_path=(get_db_dir(config) or archive_root.resolve()) / "ownmail.db",
+        )
     print("\nPrepare cleanup summary:")
     print(f"  Checked: {result['checked']}")
     print(f"  Confirmed now: {result['confirmed']}")
@@ -809,11 +845,9 @@ def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bo
 
     mode = "apply" if apply else "preview"
     print(f"\nCleanup {mode}: {source['name']} ({source['account']})", flush=True)
-    provider = None
-    if source["type"] == "gmail_api":
-        provider = _connect_for_cleanup(source, apply=apply)
-        if provider is None:
-            return False
+    provider = _connect_for_cleanup(source, apply=apply)
+    if provider is None:
+        return False
 
     def report(event):
         detail = f": {event['reason']}" if event.get("reason") else ""
@@ -823,14 +857,15 @@ def cmd_cleanup(archive_root: Path, config: dict, source_name: str, *, apply: bo
             flush=True,
         )
 
-    result = run_cleanup(
-        archive_root,
-        source,
-        provider,
-        apply=apply,
-        report=report,
-        db_path=(get_db_dir(config) or archive_root.resolve()) / "ownmail.db",
-    )
+    with closing(provider):
+        result = run_cleanup(
+            archive_root,
+            source,
+            provider,
+            apply=apply,
+            report=report,
+            db_path=(get_db_dir(config) or archive_root.resolve()) / "ownmail.db",
+        )
     print(f"\nCleanup {mode} summary:")
     print(f"  Checked: {result['checked']}")
     print(f"  Eligible: {result['eligible']}")
@@ -1184,15 +1219,15 @@ Examples:
 
     prepare_cleanup_parser = subparsers.add_parser(
         "prepare-cleanup",
-        help="Confirm older Gmail copies for server cleanup",
+        help="Confirm older copies for server cleanup",
         description=(
-            "Read archived messages that have no record of a complete capture from Gmail again. "
+            "Read archived messages that have no record of a complete capture from the server again. "
             "When the contents match and no label is missing locally, record that beside the archived "
             "message so that cleanup can consider it. This uses the read-only login and changes no "
-            "message, label or server mail."
+            "message, label or server mail. A Gmail account needs a source of type gmail_api."
         ),
     )
-    prepare_cleanup_parser.add_argument("--source", required=True, help="Configured Gmail API source name")
+    prepare_cleanup_parser.add_argument("--source", required=True, help="Configured source name")
     _add_global_opts(prepare_cleanup_parser)
 
     cleanup_parser = subparsers.add_parser(
@@ -1200,14 +1235,13 @@ Examples:
         help="Preview optional server cleanup",
         description=(
             "Check archived copies and current server activity. Preview is the default; "
-            "--apply requests eligible Gmail messages be moved to server Trash using the separate "
-            "credential from authorize-cleanup. Applying never opens consent automatically."
+            "--apply moves eligible messages to server Trash. For Gmail it uses the separate "
+            "credential from authorize-cleanup and never opens consent automatically; an IMAP "
+            "source needs allow_cleanup: true in the config."
         ),
     )
     cleanup_parser.add_argument("--source", required=True, help="Configured source name to check")
-    cleanup_parser.add_argument(
-        "--apply", action="store_true", help="Move verified eligible Gmail messages to server Trash"
-    )
+    cleanup_parser.add_argument("--apply", action="store_true", help="Move verified eligible messages to server Trash")
     _add_global_opts(cleanup_parser)
 
     # search command

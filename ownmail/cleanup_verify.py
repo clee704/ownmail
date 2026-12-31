@@ -9,11 +9,12 @@ import re
 import sqlite3
 import stat
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from ownmail.database import ArchiveDatabase
 from ownmail.live_sync import capture_provenance
+from ownmail.providers import live_imap
 from ownmail.sidecar import sidecar_path
 
 _BATCH_SIZE = 100
@@ -89,7 +90,7 @@ def _read_regular(path: Path) -> bytes:
     return data
 
 
-def _index_path(archive_root: Path, db_path: Path | None) -> Path:
+def index_path(archive_root: Path, db_path: Path | None) -> Path:
     configured = Path(db_path) if db_path is not None else archive_root / "ownmail.db"
     path = Path(os.path.abspath(configured))
     _regular(path)
@@ -108,7 +109,7 @@ def iter_candidate_ids(archive_root: Path, source: dict, *, db_path: Path | None
     last = ""
     while True:
         try:
-            path = _index_path(root, db_path)
+            path = index_path(root, db_path)
             with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
                 rows = conn.execute(
                     "SELECT email_id FROM emails WHERE account = ? AND email_id > ? ORDER BY email_id LIMIT ?",
@@ -141,7 +142,7 @@ def _owned_path(root: Path, source_name: str, filename: str) -> Path:
 
 
 def confirmation(owned: VerifiedCopy) -> dict:
-    """Proof that Gmail had the same message, with no label missing from the owned copy.
+    """Proof that the server had the same message, with no label missing from the owned copy.
 
     It is kept apart from ``capture``, which also fixes the file's name.
     """
@@ -155,14 +156,27 @@ def confirmation(owned: VerifiedCopy) -> dict:
     }
 
 
-def _legacy_copy(email_id, filename, source_name, account, provider_id, content_hash, metadata) -> VerifiedCopy:
-    """Accept a copy saved before captures recorded their proof only once Gmail confirmed it."""
+def located(owned: VerifiedCopy, live_id: str) -> VerifiedCopy:
+    """Add the UIDVALIDITY to an older IMAP copy whose ID has only a folder and UID."""
+    if live_imap.names_saved(live_id, owned.provider_id):
+        return replace(owned, provider_id=live_id, identity=live_id)
+    return owned
+
+
+def _legacy_copy(email_id, filename, source, provider_id, content_hash, metadata) -> VerifiedCopy:
+    """Accept a copy saved before captures recorded their proof only once the server confirmed it."""
+    source_name, account = _source(source)
     labels = metadata.get("labels")
     if not isinstance(labels, list) or any(not isinstance(label, str) or not label.strip() for label in labels):
         raise CleanupHold("Capture labels are malformed")
     # Mail from import or scan has a "local:" ID, which names no server message.
-    if not isinstance(provider_id, str) or not re.fullmatch(r"[0-9A-Za-z]+", provider_id):
-        raise CleanupHold("Legacy capture completeness is unverified and the message has no Gmail ID")
+    imap = source.get("type") == "imap"
+    if not isinstance(provider_id, str) or not (
+        live_imap.saved_locator(provider_id) if imap else re.fullmatch(r"[0-9A-Za-z]+", provider_id)
+    ):
+        raise CleanupHold(
+            f"Legacy capture completeness is unverified and the message has no {'IMAP' if imap else 'Gmail'} ID"
+        )
     if email_id != ArchiveDatabase.make_email_id(account, provider_id):
         raise CleanupHold("Message ID does not match its index")
     owned = VerifiedCopy(
@@ -171,16 +185,17 @@ def _legacy_copy(email_id, filename, source_name, account, provider_id, content_
         source_name=source_name,
         account=account,
         provider_id=provider_id,
-        identity="gmail:" + provider_id,
+        identity=provider_id if imap else "gmail:" + provider_id,
         content_hash=content_hash,
         labels=tuple(labels),
     )
     proof = metadata.get("confirmed")
     if not isinstance(proof, dict) or proof.get("labels_complete") is not True:
         raise UnconfirmedCopy(owned)
-    if {key: value for key, value in proof.items() if key != "confirmed_at"} != confirmation(owned):
+    confirmed = located(owned, proof.get("provider_id")) if imap else owned
+    if {key: value for key, value in proof.items() if key != "confirmed_at"} != confirmation(confirmed):
         raise UnconfirmedCopy(owned)
-    return owned
+    return confirmed
 
 
 def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Path | None = None) -> VerifiedCopy:
@@ -190,7 +205,7 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
         raise CleanupHold("An Active cache is not an owned archive copy")
     try:
         root = Path(archive_root).resolve(strict=True)
-        index = _index_path(root, db_path)
+        index = index_path(root, db_path)
         with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as conn:
             row = conn.execute(
                 "SELECT filename, provider_id, content_hash, account, trashed_at, original_filename "
@@ -215,7 +230,7 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
             raise CleanupHold("Capture metadata is malformed")
         provenance = capture_provenance(_ArchivePaths(root), path, raw, metadata)
         if provenance is None:
-            return _legacy_copy(email_id, filename, source_name, account, indexed_id, content_hash, metadata)
+            return _legacy_copy(email_id, filename, source, indexed_id, content_hash, metadata)
         if any(not label.strip() for label in metadata["labels"]):
             raise CleanupHold("Capture labels are malformed")
         capture = metadata["capture"]

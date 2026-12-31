@@ -297,6 +297,29 @@ class TestValidateConfig:
         errors = validate_config(config)
         assert errors == []
 
+    @pytest.mark.parametrize(
+        "source_type,value,problem",
+        [
+            ("imap", True, None),
+            ("imap", False, None),
+            ("imap", "yes", "must be true or false"),
+            ("imap", 1, "must be true or false"),
+            ("gmail_api", True, "only supported for imap"),
+        ],
+    )
+    def test_allow_cleanup_is_an_imap_switch(self, source_type, value, problem):
+        source = {
+            "name": "mail",
+            "type": source_type,
+            "account": "test@example.com",
+            "host": "imap.example.com",
+            "auth": {"secret_ref": "keychain:test"},
+            "allow_cleanup": value,
+        }
+        errors = validate_config({"sources": [source]})
+        assert len(errors) == (1 if problem else 0)
+        assert not problem or problem in errors[0]
+
     def test_empty_sources_is_valid(self):
         """Test that empty sources is valid (no errors)."""
         config = {"sources": []}

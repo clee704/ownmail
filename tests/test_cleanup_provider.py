@@ -16,7 +16,6 @@ from ownmail.live import LiveLookupError
 from ownmail.providers.base import TrashResult
 from ownmail.providers.cleanup_auth import CLEANUP_SCOPES
 from ownmail.providers.gmail import GmailProvider
-from ownmail.providers.imap import ImapProvider
 
 
 @pytest.fixture
@@ -54,20 +53,6 @@ def test_trash_result_is_immutable_and_unconfirmed_by_default():
     assert result.status == "uncertain"
     with pytest.raises(FrozenInstanceError):
         result.status = "trashed"
-
-
-@pytest.mark.parametrize("host", ["imap.gmail.com", "imap.example.test"])
-def test_unsupported_cleanup_never_uses_imap_commands(host):
-    provider = ImapProvider("reader@example.test", MagicMock(), host=host, source_name="mail")
-    provider._conn = MagicMock()
-    with pytest.raises(LiveLookupError, match="cannot verify"):
-        provider.verify_cleanup_account()
-    result = provider.trash_message("message", "thread")
-    assert result == TrashResult(
-        "mail", "reader@example.test", "message", "thread", "denied", "Provider does not support server cleanup"
-    )
-    assert provider._conn.mock_calls == []
-    assert provider._keychain.mock_calls == []
 
 
 def test_cleanup_account_verification_is_fresh_and_allows_only_case_differences(provider):

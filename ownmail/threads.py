@@ -10,6 +10,7 @@ import re
 import sqlite3
 from contextlib import closing
 from email.message import Message
+from email.parser import BytesHeaderParser
 from pathlib import Path
 
 # RFC 5322 msg-id is id-left "@" id-right in printable ASCII. Requiring text on
@@ -70,6 +71,19 @@ def derive_thread_inputs(msg: Message) -> dict:
         "references": _identifiers(msg, "References"),
         "in_reply_to": _identifiers(msg, "In-Reply-To"),
     }
+
+
+def message_identifiers(raw: bytes) -> frozenset[str]:
+    """Return every <...> token that can link a message, or its header alone, to another.
+
+    Server cleanup holds linked mail, so malformed identifiers, which grouping
+    ignores, count here.
+    """
+    found: set[str] = set()
+    for key, value in BytesHeaderParser().parsebytes(raw).raw_items():
+        if key.lower() in {"message-id", "references", "in-reply-to"}:
+            found.update(re.findall(r"<[^<>\s]+>", str(value)))
+    return frozenset(found)
 
 
 def set_thread_inputs(conn: sqlite3.Connection, email_id: str, inputs: dict) -> None:
@@ -133,6 +147,22 @@ def group_threads(records) -> dict[str, str]:
 def _read_inputs(conn: sqlite3.Connection) -> list[tuple]:
     rows = conn.execute("SELECT email_id, message_id, references_json, in_reply_to_json FROM thread_inputs").fetchall()
     return [(email_id, message_id, json.loads(refs), json.loads(irt)) for email_id, message_id, refs, irt in rows]
+
+
+def linked_identifiers(db_path, identifiers) -> frozenset[str]:
+    """Add every identifier that indexed messages connect to the given ones."""
+    by_identifier: dict[str, list[frozenset[str]]] = {}
+    with closing(sqlite3.connect(Path(db_path).as_uri() + "?mode=ro", uri=True)) as conn:
+        for _, message_id, references, in_reply_to in _read_inputs(conn):
+            connected = frozenset([*([message_id] if message_id else []), *references, *in_reply_to])
+            for identifier in connected:
+                by_identifier.setdefault(identifier, []).append(connected)
+    linked, queue = set(identifiers), list(identifiers)
+    while queue:
+        for connected in by_identifier.pop(queue.pop(), ()):
+            queue += connected - linked
+            linked |= connected
+    return frozenset(linked)
 
 
 def refresh_threads(db_path, active_db_path=None) -> None:

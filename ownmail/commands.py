@@ -1531,8 +1531,7 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
                     archived_ids.update(found)
     finally:
         # Release an IMAP listing even when Ctrl-C aborts the sweep.
-        if hasattr(provider, "close"):
-            provider.close()
+        provider.close()
 
     print(f"\nServer: {len(server_ids)} emails")
     print(f"Local:  {len(local)} emails\n")

@@ -1,6 +1,7 @@
 """Tests for the IMAP connection against a local TLS server."""
 
 import datetime
+import imaplib
 import socket
 import ssl
 import threading
@@ -16,6 +17,7 @@ from ownmail.cli import cmd_setup
 from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
 from ownmail.providers.base import ConnectionLost
 from ownmail.providers.imap import ImapProvider, connect
+from ownmail.providers.live_imap import _message_id
 
 PASSWORD = "synthetic-app-password"
 
@@ -80,6 +82,7 @@ class _Server:
         self.late = None  # A command, the folder of a fetch, or the greeting
         self.refused = None
         self.leaves_at = None  # A command or the greeting
+        self.answer = lambda command: None  # Complete answers, with TAG in place of the tag
         self.answer_late = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
@@ -103,6 +106,9 @@ class _Server:
                         continue
                     if command == self.refused:
                         tls.sendall(tag + b" NO refused\r\n")
+                        continue
+                    if answer := self.answer(line.split(b" ", 1)[1].strip()):
+                        tls.sendall(answer.replace(b"TAG", tag))
                         continue
                     if command == b"CAPABILITY":
                         tls.sendall(b"* CAPABILITY IMAP4rev1\r\n")
@@ -333,3 +339,53 @@ def test_closes_the_socket_after_a_refused_login(server_for, authority, provider
         with pytest.raises(SystemExit):
             cmd_setup(MagicMock(), {}, None, method="imap")
     assert opened[0].sock.fileno() == -1
+
+
+def test_cleanup_moves_a_message_over_a_connection_without_move(server_for, authority):
+    server = server_for(_certificate("localhost", authority))
+    erased = False
+
+    def answer(command):
+        nonlocal erased
+        if command == b"UID SEARCH UID 5":
+            return b"* SEARCH%s\r\nTAG OK done\r\n" % (b"" if erased else b" 5")
+        if command == b"UID EXPUNGE 5":
+            erased = True
+            return b"* 1 EXPUNGE\r\nTAG OK done\r\n"
+        return {
+            b"CAPABILITY": b"* CAPABILITY IMAP4rev1 UIDPLUS\r\nTAG OK done\r\n",
+            b'LIST "" *': b'* LIST () "/" Archive\r\n* LIST (\\Trash) "/" "Deleted Messages"\r\nTAG OK done\r\n',
+            b'SELECT "Archive"': b"* 1 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-WRITE] done\r\n",
+            b'EXAMINE "Archive"': b"* 0 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-ONLY] done\r\n",
+            b"UID FETCH 5 (UID FLAGS)": b"* 1 FETCH (UID 5 FLAGS (\\Seen))\r\nTAG OK done\r\n",
+            b'UID COPY 5 "Deleted Messages"': b"TAG OK [COPYUID 20 5 9] done\r\n",
+        }.get(command)
+
+    server.answer = answer
+    keychain = MagicMock()
+    keychain.load_imap_password.return_value = PASSWORD
+    provider = ImapProvider("alice@example.com", keychain, host="localhost", port=server.port, allow_cleanup=True)
+    provider.authenticate()
+    try:
+        assert provider.trash_message(_message_id("Archive", "10", 5), None).status == "trashed"
+    finally:
+        provider.close()
+    sent = [line.split(b" ", 1)[1].strip() for line in server.received]
+    changes = [
+        line for line in sent if line.startswith((b"UID COPY", b"UID STORE", b"UID EXPUNGE", b"EXPUNGE", b"CLOSE"))
+    ]
+    assert changes == [
+        b'UID COPY 5 "Deleted Messages"',
+        b"UID STORE 5 +FLAGS.SILENT (\\Deleted)",
+        b"UID EXPUNGE 5",
+    ]
+
+
+def test_read_only_folder_leaves_the_connection_open(server_for, authority, provider_for):
+    server = server_for(_certificate("localhost", authority))
+    server.answer = lambda command: b"TAG OK [READ-ONLY] done\r\n" if command.startswith(b"SELECT") else None
+    provider = provider_for(server)
+    provider.authenticate()
+    with pytest.raises(imaplib.IMAP4.readonly):
+        provider._conn.select('"Archive"', readonly=False)
+    assert provider._conn.select('"Archive"', readonly=True)[0] == "OK"

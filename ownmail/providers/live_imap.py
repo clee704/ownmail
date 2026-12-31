@@ -55,6 +55,7 @@ class _FolderState:
     roles: frozenset[str]
     unfinished: bool = False
     uncertain: bool = False
+    marked_trash: bool = False  # The server itself calls it Trash; the role can come from the name
 
 
 def _unquote(value):
@@ -93,7 +94,9 @@ def _folders(provider):
             and flag not in _NONSTATE_ATTRIBUTES
             and roles.role_for_imap_folder("", flag, "") is None
         }
-        found[name] = _FolderState(frozenset(current_roles), "\\scheduled" in attributes, bool(unknown))
+        found[name] = _FolderState(
+            frozenset(current_roles), "\\scheduled" in attributes, bool(unknown), "\\trash" in attributes
+        )
     if set(provider._active_exclude_folders) - found.keys():
         raise LiveLookupError("An Active exclusion names an unavailable IMAP folder")
     provider._status_folders = status_folders
@@ -101,9 +104,12 @@ def _folders(provider):
     return found
 
 
-def _select(provider, folder):
-    quoted = '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
-    status, count = provider._conn.select(quoted, readonly=True)
+def _quote(folder):
+    return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _select(provider, folder, *, readonly=True):
+    status, count = provider._conn.select(_quote(folder), readonly=readonly)
     provider._live_selected_empty = status == "OK" and count == [b"0"]
     if status != "OK":
         raise LiveLookupError("IMAP folder selection failed")
@@ -552,6 +558,47 @@ def _locator(message_id):
     ):
         raise LiveLookupError("Invalid IMAP identity")
     return folder, validity, uid
+
+
+def saved_locator(provider_id):
+    """The folder, UIDVALIDITY and UID in "folder:uid" or "folder:uid@uidvalidity", or None for another ID."""
+    match = re.fullmatch(r"(.+):([0-9]+)(?:@([0-9]+))?", provider_id, re.DOTALL)
+    return (match[1], match[3], int(match[2])) if match else None
+
+
+def names_saved(message_id, provider_id):
+    """Whether a live ID has the folder and UID of a saved one, and its UIDVALIDITY if that is known."""
+    try:
+        folder, validity, uid = _locator(message_id)
+    except (LiveLookupError, TypeError, ValueError):
+        return False
+    return saved_locator(provider_id) in {(folder, validity, uid), (folder, None, uid)}
+
+
+def read_saved_messages(provider, provider_ids):
+    """Read the messages that saved IDs name now; the caller must compare their contents.
+
+    A short ID has no UIDVALIDITY, so in a rebuilt folder it can name another message.
+    """
+    result, message_ids, current = {}, {}, {}
+    folders = _folders(provider)
+    for provider_id in provider_ids:
+        locator = saved_locator(provider_id)
+        if locator is None:
+            result[provider_id] = LiveLookupError("Missing IMAP identity")
+            continue
+        folder, validity, uid = locator
+        if folder not in folders:
+            result[provider_id] = None
+            continue
+        try:
+            if folder not in current:
+                current[folder] = _select(provider, folder)
+            message_ids[provider_id] = _message_id(folder, validity or current[folder], uid)
+        except LiveLookupError as error:
+            result[provider_id] = error
+    messages = read_messages(provider, list(message_ids.values())) if message_ids else {}
+    return result | {provider_id: messages[message_id] for provider_id, message_id in message_ids.items()}
 
 
 def read_messages(provider, message_ids):

@@ -13,15 +13,17 @@ import json
 import re
 import ssl
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from email.parser import BytesHeaderParser
 from pathlib import Path
 
 from ownmail import capture, roles
-from ownmail.providers import live_imap
-from ownmail.providers.base import ConnectionLost, EmailProvider
+from ownmail.live import LiveLookupError
+from ownmail.providers import imap_cleanup, live_imap
+from ownmail.providers.base import ConnectionLost, EmailProvider, TrashResult
 from ownmail.same_message import SENDER_HEADERS, sender_headers
 from ownmail.terminal import printable
+from ownmail.thread_protection import ThreadProtection
 
 # Default IMAP settings
 DEFAULT_PORT = 993  # IMAPS
@@ -65,6 +67,8 @@ def _request(name: str):
     def request(self, *args, **kwargs):
         try:
             return method(self, *args, **kwargs)
+        except imaplib.IMAP4.readonly:
+            raise  # A kind of abort, but the connection still works
         except (OSError, imaplib.IMAP4.abort) as e:
             # The answer to a timed-out command can still arrive. The next command would
             # take it as its own, and a message could be saved under the ID of another.
@@ -79,6 +83,7 @@ def _request(name: str):
 class Connection(imaplib.IMAP4_SSL):
     """An IMAP connection whose requests raise ConnectionLost when it ends."""
 
+    capability = _request("capability")
     login = _request("login")
     list = _request("list")
     select = _request("select")
@@ -203,6 +208,7 @@ class ImapProvider(EmailProvider):
         source_name: str = "imap",
         exclude_roles: list[str] | None = None,
         active_exclude_folders: list[str] | None = None,
+        allow_cleanup: bool = False,
     ):
         """Initialize IMAP provider.
 
@@ -220,6 +226,7 @@ class ImapProvider(EmailProvider):
                 whatever this says.
             active_exclude_folders: Folders omitted from Active tracking while
                 new eligible messages remain capture candidates.
+            allow_cleanup: Whether trash_message may change the mailbox.
         """
         self._account = account
         self._keychain = keychain
@@ -243,6 +250,8 @@ class ImapProvider(EmailProvider):
         self.message_copies: dict[str, list[str]] = {}  # Composite id -> ids of all copies, in the last scan
         self._scan_used_all_mail = False
         self._excluded_ids: frozenset[str] = frozenset()
+        self._allow_cleanup = allow_cleanup
+        self._cleanup = imap_cleanup.ImapCleanup(self)
 
     @property
     def name(self) -> str:
@@ -269,7 +278,12 @@ class ImapProvider(EmailProvider):
         """Read current lifecycle state and bodies in bounded folder batches."""
         return live_imap.read_messages(self, message_ids)
 
+    def read_saved_messages(self, provider_ids):
+        """Read messages by "folder:uid" IDs, which have no UIDVALIDITY of their own."""
+        return live_imap.read_saved_messages(self, provider_ids)
+
     incremental_live = True
+    reads_labels = True
 
     def list_live_messages(self, *, on_progress=None, incremental=False, sync_state=None, is_owned=None):
         """Enumerate Active scope together with new capture candidates."""
@@ -288,6 +302,48 @@ class ImapProvider(EmailProvider):
     def read_live_message(self, message_id):
         """Read current roles and contents without changing server mail."""
         return live_imap.read_message(self, message_id)
+
+    def verify_cleanup_account(self) -> None:
+        """Check the server's cleanup support; the sign-in itself established the account."""
+        self._cleanup.verify()
+
+    def check_thread_protection(self, message_id: str) -> ThreadProtection:
+        """Report what Inbox and Drafts refer to; IMAP has no conversation ID to check instead."""
+        result = ThreadProtection(self.source_name, self.account, message_id)
+        try:
+            self._cleanup.verify()
+            identifiers = self._cleanup.active_identifiers()
+            folder, _, _ = live_imap._locator(message_id)
+            if imap_cleanup.is_view(self, folder):
+                return replace(result, reason="The folder shows messages of other folders")
+            return replace(result, active_identifiers=identifiers, complete=True, reason=None)
+        except ConnectionLost:
+            raise
+        except LiveLookupError as error:
+            return replace(result, reason=f"Inbox and Drafts could not be checked: {error}")
+        except Exception:
+            return replace(result, reason="Inbox and Drafts could not be checked")
+
+    def trash_message(self, message_id: str, thread_id: str | None) -> TrashResult:
+        """Move one freshly verified candidate to the server's Trash folder.
+
+        The caller must finish account, ownership, message, and link checks
+        immediately beforehand. An uncertain result requires fresh checks
+        before a retry.
+        """
+        result = TrashResult(self.source_name, self.account, message_id, thread_id)
+        if not self._allow_cleanup:
+            return replace(result, status="denied", reason="Cleanup is not allowed for this source")
+        try:
+            self._cleanup.verify()
+            self._cleanup.select_for_move(message_id)
+        except (LiveLookupError, imaplib.IMAP4.error) as error:
+            return replace(result, status="held", reason=str(error))
+        try:
+            problem = self._cleanup.move(message_id)
+        except (LiveLookupError, imaplib.IMAP4.error):
+            problem = "IMAP cleanup outcome is unconfirmed; recheck before retrying"
+        return replace(result, reason=problem) if problem else replace(result, status="trashed")
 
     def authenticate(self) -> None:
         """Connect and authenticate with the IMAP server."""
@@ -1143,8 +1199,8 @@ class ImapProvider(EmailProvider):
     @staticmethod
     def id_folder(provider_id: str) -> str | None:
         """The folder of a composite id, or None for another kind of id."""
-        match = re.fullmatch(r"(.+):\d+(@\d+)?", provider_id, re.DOTALL)
-        return match[1] if match else None
+        locator = live_imap.saved_locator(provider_id)
+        return locator[0] if locator else None
 
     @staticmethod
     def _parse_composite_id(composite_id: str) -> tuple[str, int]:

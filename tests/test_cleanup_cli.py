@@ -8,6 +8,7 @@ import pytest
 
 from ownmail import cli
 from ownmail.live import LiveLookupError
+from ownmail.providers.base import ConnectionLost
 
 
 @pytest.fixture
@@ -26,7 +27,7 @@ def cleanup_cli(tmp_path, monkeypatch):
     summary = {"checked": 0, "eligible": 0, "held": 0, "trashed": 0, "errors": 0, "interrupted": False}
     actual_runner = cleanup.run_cleanup
     runner = Mock(return_value=summary)
-    provider = SimpleNamespace(authenticate=Mock(), authenticate_cleanup=Mock(), authorize_cleanup=Mock())
+    provider = SimpleNamespace(authenticate=Mock(), authenticate_cleanup=Mock(), authorize_cleanup=Mock(), close=Mock())
     factory = Mock(return_value=provider)
     keychain = Mock()
     archive_factory = Mock(side_effect=AssertionError("Cleanup must not initialize the archive"))
@@ -168,7 +169,6 @@ def test_unavailable_index_is_reported_without_creating_it(cleanup_cli, monkeypa
     from ownmail import cleanup
 
     case = cleanup_cli
-    case.source.update(type="imap", host="imap.example.test")
     monkeypatch.setattr(cleanup, "run_cleanup", case.actual_runner)
 
     with pytest.raises(SystemExit) as error:
@@ -176,40 +176,99 @@ def test_unavailable_index_is_reported_without_creating_it(cleanup_cli, monkeypa
 
     assert error.value.code == 1
     assert list(case.root.iterdir()) == []
-    case.keychain.assert_not_called()
     output = capsys.readouterr().out
     assert "error: archive: Archive index is unavailable for cleanup" in output
     assert "rebuilding" not in output
     assert "Errors: 1" in output
 
 
-@pytest.mark.parametrize("apply", [False, True])
-def test_imap_cleanup_stays_held_without_authentication(cleanup_cli, monkeypatch, capsys, apply):
+@pytest.fixture
+def imap_cli(cleanup_cli, monkeypatch):
+    from ownmail import cleanup_prepare
+
     case = cleanup_cli
     case.source.update(type="imap", host="imap.example.test")
-    case.summary.update(checked=1, held=1)
+    case.imap = SimpleNamespace(authenticate=Mock(), verify_cleanup_account=Mock(), close=Mock())
+    case.imap_factory = Mock(return_value=case.imap)
+    case.prepare = Mock(return_value={**case.summary, "confirmed": 0, "ready": 0})
+    monkeypatch.setattr("ownmail.providers.imap.ImapProvider", case.imap_factory)
+    monkeypatch.setattr(cleanup_prepare, "prepare_cleanup", case.prepare)
+    return case
 
-    def run(*args, report, **kwargs):
-        report(
-            {
-                "email_id": "owned-message",
-                "status": "held",
-                "reason": "Complete IMAP thread state is unavailable",
-                "checked_at": None,
-            }
-        )
-        return case.summary
 
-    case.runner.side_effect = run
-    invoke(monkeypatch, "cleanup", "--source", "mail", *(["--apply"] if apply else []))
+@pytest.mark.parametrize("args", [["prepare-cleanup"], ["cleanup"], ["cleanup", "--apply"]])
+def test_imap_commands_see_folders_that_downloads_skip(imap_cli, monkeypatch, args):
+    case = imap_cli
+    apply = "--apply" in args
+    case.source.update(exclude_folders=["Drafts"], active_exclude_folders=["INBOX"], port=1993)
+    if apply:
+        case.source["allow_cleanup"] = True
 
-    assert case.runner.call_args.args[2] is None
+    def finish(*args, **kwargs):
+        case.imap.close.assert_not_called()
+        return {**case.summary, "confirmed": 0, "ready": 0}
+
+    runner = case.prepare if args == ["prepare-cleanup"] else case.runner
+    runner.side_effect = finish
+    invoke(monkeypatch, *args, "--source", "mail")
+
+    case.imap_factory.assert_called_once_with(
+        account=case.source["account"],
+        keychain=case.keychain.return_value,
+        host="imap.example.test",
+        port=1993,
+        source_name="mail",
+        allow_cleanup=apply,
+    )
+    case.imap.authenticate.assert_called_once_with()
+    case.imap.verify_cleanup_account.assert_called_once_with()
+    assert runner.call_args.args == (case.root, case.source, case.imap)
+    case.imap.close.assert_called_once_with()
     case.factory.assert_not_called()
-    case.keychain.assert_not_called()
+    case.archive_factory.assert_not_called()
+
+
+@pytest.mark.parametrize("setting", [{}, {"allow_cleanup": False}])
+def test_imap_apply_needs_the_setting_before_it_signs_in(imap_cli, monkeypatch, capsys, setting):
+    imap_cli.source.update(setting)
+    with pytest.raises(SystemExit) as error:
+        invoke(monkeypatch, "cleanup", "--source", "mail", "--apply")
+    assert error.value.code == 1
+    assert "set allow_cleanup: true" in capsys.readouterr().out
+    imap_cli.keychain.assert_not_called()
+    imap_cli.runner.assert_not_called()
+
+
+@pytest.mark.parametrize("command", ["cleanup", "prepare-cleanup"])
+def test_gmail_over_imap_is_refused_before_it_signs_in(imap_cli, monkeypatch, capsys, command):
+    imap_cli.source.update(host="imap.gmail.com")
+    with pytest.raises(SystemExit) as error:
+        invoke(monkeypatch, command, "--source", "mail")
+    assert error.value.code == 1
+    assert "requires a source of type gmail_api" in capsys.readouterr().out
+    imap_cli.keychain.assert_not_called()
+
+
+@pytest.mark.parametrize("step", ["authenticate", "verify_cleanup_account"])
+@pytest.mark.parametrize(
+    "error,text",
+    [
+        (LiveLookupError("The IMAP server must mark one folder as Trash"), "must mark one folder"),
+        (ConnectionLost("The mail server ended the connection"), "ended the connection"),
+        (RuntimeError("No password found. Run 'ownmail setup' first."), "Run 'ownmail setup'"),
+        (ValueError("private response"), "The IMAP server could not be checked"),
+    ],
+)
+def test_failed_imap_check_closes_the_connection(imap_cli, monkeypatch, capsys, step, error, text):
+    getattr(imap_cli.imap, step).side_effect = error
+    with pytest.raises(SystemExit) as result:
+        invoke(monkeypatch, "cleanup", "--source", "mail")
+    assert result.value.code == 1
     output = capsys.readouterr().out
-    assert "held: owned-message: Complete IMAP thread state is unavailable; checked unknown" in output
-    assert "Held: 1" in output
-    assert "Errors: 0" in output
+    assert text in output
+    assert "private" not in output
+    imap_cli.imap.close.assert_called_once_with()
+    imap_cli.runner.assert_not_called()
 
 
 @pytest.mark.parametrize("command", ["cleanup", "authorize-cleanup", "prepare-cleanup"])
@@ -393,7 +452,9 @@ def test_authorize_cleanup_rejects_imap_before_credentials(cleanup_cli, monkeypa
     with pytest.raises(SystemExit) as error:
         invoke(monkeypatch, "authorize-cleanup", "--source", "mail")
     assert error.value.code == 1
-    assert "requires a configured Gmail API source" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "requires a configured Gmail API source" in output
+    assert "allow_cleanup: true" in output
     case.keychain.assert_not_called()
     case.factory.assert_not_called()
 
@@ -487,13 +548,3 @@ def test_prepare_cleanup_confirms_with_the_read_only_login(cleanup_cli, monkeypa
     assert "Already confirmed: 2" in output
     assert "Errors: 1" in output
     assert "Run prepare-cleanup again" in output
-
-
-def test_prepare_cleanup_refuses_an_imap_source(cleanup_cli, monkeypatch, capsys):
-    cleanup_cli.source.update(type="imap", host="imap.example.test", auth={"secret_ref": "keychain:imap/reader"})
-    with pytest.raises(SystemExit) as error:
-        invoke(monkeypatch, "prepare-cleanup", "--source", "mail")
-    assert error.value.code == 1
-    assert "requires a configured Gmail API source" in capsys.readouterr().out
-    cleanup_cli.keychain.assert_not_called()
-    cleanup_cli.factory.assert_not_called()
