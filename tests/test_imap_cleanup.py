@@ -22,7 +22,7 @@ from tests.test_cleanup_prepare import save_legacy
 from tests.test_live_sync import owned_rows, sync
 
 CHANGES = {"move", "copy", "store", "expunge"}
-MOVE, UIDPLUS, BOTH = "IMAP4rev1 MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1 MOVE UIDPLUS"
+MOVE, COPY = "IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS"  # Capabilities for the two ways to move a message
 
 
 def mail(name, **headers):
@@ -41,7 +41,7 @@ class Mailbox:
         self.folders = {name: {} for name in self.attributes}  # Folder -> {uid: (raw, flags)}
         self.validity = dict.fromkeys(self.attributes, "10")
         self.read_only = set()
-        self.selected = self.copied = self.erased = None
+        self.selected = self.copied = None
         self.writable = False
         self.commands = []
         self.before = lambda command, args: None
@@ -81,9 +81,8 @@ class Mailbox:
         if code == "COPYUID":
             answer, self.copied = self.copied, None
             return code, [answer]
-        if code == "EXPUNGE":
-            answer, self.erased = self.erased, None
-            return code, [answer]
+        if code == "EXISTS":
+            return code, [str(len(self.folders[self.selected])).encode()]
         if code == "FLAGS":
             return code, [rb"(\Seen \Answered \Flagged \Deleted \Draft)"]
         return code, [self.validity[self.selected].encode()]
@@ -133,7 +132,7 @@ class Mailbox:
     def _copy(self, uid, folder):
         if int(uid) in self.folders[self.selected]:
             new = self.add(folder[1:-1], self.folders[self.selected][int(uid)][0])
-            self.copied = f"10 {uid} {new}".encode() if "UIDPLUS" in self.features else None
+            self.copied = f"10 {uid} {new}".encode()
         return "OK", [None]
 
     def _store(self, uid, action, flags):
@@ -147,8 +146,7 @@ class Mailbox:
 
     def _move(self, uid, folder):
         self._copy(uid, folder)
-        if self.folders[self.selected].pop(int(uid), None):
-            self.erased = b"1"
+        self.folders[self.selected].pop(int(uid), None)
         return "OK", [None]
 
 
@@ -185,7 +183,7 @@ def archive(tmp_path):
     return EmailArchive(tmp_path / "archive")
 
 
-@pytest.fixture(params=[MOVE, UIDPLUS, BOTH])
+@pytest.fixture(params=[MOVE, COPY])
 def mailbox(request):
     return Mailbox(request.param)
 
@@ -267,14 +265,26 @@ def test_reply_protects_older_mail_that_only_a_filed_message_connects(archive):
 
 def test_message_archived_during_a_run_completes_the_links_of_the_next_one(archive):
     mailbox = Mailbox()
-    for name in ("one", "two"):
-        mailbox.add("Archive", mail(name))
+    for name in ("one", "two", "newest"):
+        uid = mailbox.add("Archive", mail(name))
     capture(archive, mailbox)
+    del mailbox.folders["Archive"][uid]
+    index = archive.archive_dir / "ownmail.db"
+    newest = "(SELECT email_id FROM thread_inputs WHERE rowid = 3)"
+    with closing(sqlite3.connect(index)) as conn, conn:
+        assert conn.execute(f"SELECT message_id FROM thread_inputs WHERE email_id = {newest}").fetchone() == (
+            "<newest@example.test>",
+        )
+        conn.execute(f"UPDATE emails SET account = 'other' WHERE email_id = {newest}")
     mailbox.add("INBOX", mail("last", in_reply_to="<middle@example.test>"))
 
     def download(command, args):
         if command == "move":
             mailbox.after = lambda command, args: None
+            # The new message takes the row number of a deleted one, so counts show no change
+            with closing(sqlite3.connect(index)) as conn, conn:
+                conn.execute("DELETE FROM thread_inputs WHERE rowid = 3")
+                conn.execute("DELETE FROM emails WHERE account = 'other'")
             [(left, _)] = mailbox.folders["Archive"].values()
             name = "one" if left == mail("one") else "two"
             uid = mailbox.add("Sent", mail("middle", in_reply_to=f"<{name}@example.test>"))
@@ -360,6 +370,7 @@ def test_ordinary_folders_are_searched_for_drafts_again_after_a_while(archive, m
         lambda rows: [(rows[0][0].replace(b"UID ", b"ID "), rows[0][1]), *rows[1:]],
         lambda rows: [(rows[0][0].replace(b"UID 2", b"UID 9"), rows[0][1]), *rows[1:]],
         lambda rows: [*rows, (rows[0][0][:-4] + b"{2}", b"\r\n"), b")"],
+        lambda rows: [b'1 (BODY[HEADER.FIELDS (REFERENCES)] "")', b"2 (UID 2 FLAGS ())", *rows[2:]],
     ],
 )
 def test_unread_inbox_headers_hold_everything(archive, damage):
@@ -382,7 +393,12 @@ def test_unread_inbox_headers_hold_everything(archive, damage):
 
 
 @pytest.mark.parametrize(
-    "row", [b'1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] "")', b'1 (BODY[HEADER.FIELDS ()] "" UID 2)']
+    "row",
+    [
+        b'1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] "")',
+        b'1 (BODY[HEADER.FIELDS ()] "" UID 2)',
+        b"1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] NIL)",
+    ],
 )
 def test_inbox_message_without_link_headers_can_be_answered_with_an_empty_string(archive, row):
     mailbox = Mailbox()
@@ -395,13 +411,19 @@ def test_inbox_message_without_link_headers_can_be_answered_with_an_empty_string
     assert clean(archive, mailbox)[1] == [("trashed", None)]
 
 
-def test_inbox_search_that_omits_mail_holds_everything(archive):
+@pytest.mark.parametrize("found", [b"", None])
+def test_inbox_search_that_omits_mail_holds_everything(archive, found):
     mailbox = Mailbox()
     mailbox.add("Archive", mail("filed"))
     capture(archive, mailbox)
-    mailbox.add("INBOX", mail("reply", in_reply_to="<filed@example.test>"))
+
+    def arrive(command, args):
+        if command == "search" and mailbox.selected == "INBOX":  # After the folder was opened
+            mailbox.add("INBOX", mail("reply", in_reply_to="<filed@example.test>"))
+
+    mailbox.before = arrive
     mailbox.transform = lambda command, answer: (
-        ("OK", [b""]) if command == "search" and mailbox.selected == "INBOX" else answer
+        ("OK", [found]) if command == "search" and mailbox.selected == "INBOX" else answer
     )
     reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
     assert clean(archive, mailbox)[1] == [("held", reason)]
@@ -494,7 +516,7 @@ def test_connection_lost_while_checking_stops_the_run(archive, command):
 @pytest.mark.parametrize("command", ["copy", "store", "expunge"])
 @pytest.mark.parametrize("moment", ["before", "after"])
 def test_lost_connection_never_loses_the_message(archive, command, moment):
-    mailbox = Mailbox(UIDPLUS)
+    mailbox = Mailbox(COPY)
     messages = {mailbox.add("Archive", mail(name)): mail(name) for name in ("one", "two")}
     capture(archive, mailbox)
 
@@ -532,7 +554,7 @@ def test_lost_connection_never_loses_the_message(archive, command, moment):
     ],
 )
 def test_refused_command_is_not_reported_as_a_move(archive, command, status, reason):
-    mailbox = Mailbox(MOVE if command == "move" else UIDPLUS)
+    mailbox = Mailbox(MOVE if command == "move" else COPY)
     messages = [mail("one"), mail("two")]
     for raw in messages:
         mailbox.add("Archive", raw)
@@ -550,7 +572,7 @@ def test_refused_command_is_not_reported_as_a_move(archive, command, status, rea
 
 @pytest.mark.parametrize("command", ["move", "copy", "store", "expunge"])
 def test_rejected_command_stops_the_run(archive, command):
-    mailbox = Mailbox(MOVE if command == "move" else UIDPLUS)
+    mailbox = Mailbox(MOVE if command == "move" else COPY)
     for name in ("one", "two"):
         mailbox.add("Archive", mail(name))
     capture(archive, mailbox)
@@ -566,7 +588,7 @@ def test_rejected_command_stops_the_run(archive, command):
 def test_message_that_vanishes_before_the_move_is_not_reported_as_moved(archive, mailbox):
     uid = mailbox.add("Archive", mail("filed"))
     capture(archive, mailbox)
-    mailbox.copied, mailbox.erased = f"10 {uid} 9".encode(), b"1"  # Left from an earlier command
+    mailbox.copied = f"10 {uid} 9".encode()  # Left from an earlier command
 
     def vanish(command, args):
         if command in CHANGES:
@@ -579,9 +601,46 @@ def test_message_that_vanishes_before_the_move_is_not_reported_as_moved(archive,
     assert mailbox.contents()["Trash"] == []
 
 
-@pytest.mark.parametrize("copied", [None, "10 7 8", "10 1:2 8:9", "0 {uid} 0", "malformed"])
+@pytest.mark.parametrize("command", ["move", "expunge"])
+@pytest.mark.parametrize("change", ["message", "folder"])
+def test_original_that_the_server_does_not_remove_stops_the_run(archive, command, change):
+    mailbox = Mailbox(MOVE if command == "move" else COPY)
+    messages = [mail("one"), mail("two")]
+    for raw in messages:
+        mailbox.add("Archive", raw)
+    capture(archive, mailbox)
+
+    def keep(uid, *folder):
+        if folder:
+            mailbox._copy(uid, *folder)
+        if change == "folder":  # Rebuilt, so the UID proves nothing
+            mailbox.folders["Archive"].pop(int(uid))
+            mailbox.validity["Archive"] = "11"
+        return "OK", [None]
+
+    setattr(mailbox, "_" + command, keep)
+    result, events = clean(archive, mailbox)
+    assert events == [("denied", "The message was copied to Trash, but it can still be in its folder")]
+    assert (result["trashed"], result["errors"]) == (0, 1)
+    assert len(mailbox.contents()["Trash"]) == 1
+
+
+@pytest.mark.parametrize("copied", ["10 {uid} 9", "10 {uid}:{uid} 9:9", "10 {uid} 9] Done [took 0.1 s"])
+def test_every_form_of_the_reported_copy_is_accepted(archive, mailbox, copied):
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+
+    def answer(command, args):
+        if command in {"copy", "move"}:
+            mailbox.copied = copied.format(uid=args[0]).encode()
+
+    mailbox.after = answer
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
+@pytest.mark.parametrize("copied", [None, "10 7 8", "10 1:2 8:9", "10 {uid} 8:9", "10 {uid}", "0 {uid} 0", "malformed"])
 def test_original_stays_without_proof_of_the_copy(archive, copied):
-    mailbox = Mailbox(UIDPLUS)
+    mailbox = Mailbox(COPY)
     mailbox.add("Archive", mail("filed"))
     mailbox.add("Archive", mail("next"))
     capture(archive, mailbox)
@@ -601,7 +660,7 @@ def test_original_stays_without_proof_of_the_copy(archive, copied):
 @pytest.mark.parametrize(
     "attributes,features,reason",
     [
-        ({}, "IMAP4rev1", "lists neither MOVE nor UIDPLUS"),
+        ({}, "IMAP4rev1 MOVE", "does not list UIDPLUS"),
         ({"Trash": ""}, MOVE, "it marks 0"),  # A folder that is only called Trash
         ({"Bin": r"\Trash"}, MOVE, "it marks 2"),
         ({"Trash": r"\Trash \All"}, MOVE, "it marks 0"),

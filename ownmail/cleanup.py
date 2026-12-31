@@ -9,7 +9,7 @@ from ownmail import roles
 from ownmail.cleanup_verify import CleanupHold, index_path, iter_candidate_ids, verify_local
 from ownmail.live import IdentityLost, LiveLookupError
 from ownmail.providers.base import ConnectionLost
-from ownmail.threads import inputs_version, linked_identifiers, message_identifiers
+from ownmail.threads import linked_identifiers, message_identifiers
 
 
 def match_remote(owned, current):
@@ -34,15 +34,23 @@ class _ActiveLinks:
     def __init__(self, archive_root, db_path):
         self._archive_root = archive_root
         self._db_path = db_path
+        self._conn = None  # Stays open to see changes: data_version means something only on one connection
         self._read = None  # What the links were computed from
         self._linked = frozenset()
 
+    def close(self):
+        if self._conn is not None:
+            self._conn.close()
+
     def require_none(self, active, raw):
         try:
-            index = index_path(Path(self._archive_root).resolve(strict=True), self._db_path)
-            current = (active, inputs_version(index))  # A download can add messages during the run
+            if self._conn is None:
+                index = index_path(Path(self._archive_root).resolve(strict=True), self._db_path)
+                self._conn = sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)
+            # A download can add messages during the run
+            current = (active, self._conn.execute("PRAGMA data_version").fetchone()[0])
             if current != self._read:
-                self._linked = linked_identifiers(index, active)
+                self._linked = linked_identifiers(self._conn, active)
                 self._read = current
         except LookupError as error:
             raise CleanupHold("Conversation links are incomplete; run ownmail rebuild --threads-only") from error
@@ -187,4 +195,6 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
     except Exception:
         summary["errors"] += 1
         emit(None, "error", "Archived candidates could not be read; the index may need rebuilding")
+    finally:
+        links.close()
     return summary

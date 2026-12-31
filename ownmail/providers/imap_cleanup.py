@@ -37,8 +37,8 @@ class ImapCleanup:
         # Gmail has several host names
         if "X-GM-EXT-1" in features:
             raise LiveLookupError("Cleanup of a Gmail account requires a source of type gmail_api")
-        if not features & {"MOVE", "UIDPLUS"}:
-            raise LiveLookupError("The IMAP server cannot move a single message: it lists neither MOVE nor UIDPLUS")
+        if "UIDPLUS" not in features:
+            raise LiveLookupError("The IMAP server cannot confirm a move to Trash: it does not list UIDPLUS")
         _check_folders(live_imap._folders(provider))
         self._features = features
 
@@ -66,7 +66,9 @@ class ImapCleanup:
         validity = live_imap._select(provider, folder)
         if _is_active(state):
             uids = live_imap._uids(provider)
-            if provider._live_selected_count is None or len(uids) < provider._live_selected_count:
+            # The latest count, because mail can arrive while the folder is being listed
+            count = provider._conn.response("EXISTS")[1][-1]
+            if not isinstance(count, bytes) or len(uids) < int(count):
                 raise LiveLookupError("IMAP search is incomplete")
         else:
             uids = self._flagged_uids(folder, validity, state)
@@ -106,13 +108,12 @@ class ImapCleanup:
             if status != "OK" or not isinstance(data, list):
                 raise LiveLookupError("IMAP fetch failed")
             for index, item in enumerate(data):
-                empty = isinstance(item, bytes) and re.search(rb"\bBODY\[HEADER\.FIELDS [^\]]*\] \"\"", item)
-                if empty:  # None of the headers, sent as a string instead of a literal
-                    item = (item + b" {0}", b"")
-                if not isinstance(item, tuple):
-                    continue
                 # A server may send the UID after the headers instead
                 rest = data[index + 1] if index + 1 < len(data) and isinstance(data[index + 1], bytes) else b""
+                if isinstance(item, bytes) and re.search(rb"\bBODY\[HEADER\.FIELDS [^\]]*\] (?:\"\"|NIL)", item):
+                    item, rest = (item + b" {0}", b""), b""  # None of the headers, and no literal
+                if not isinstance(item, tuple):
+                    continue
                 uid = re.search(rb"\bUID ([1-9][0-9]*)\b", item[0]) or re.search(rb"\bUID ([1-9][0-9]*)\b", rest)
                 size = re.search(rb"\{([0-9]+)\}$", item[0])
                 if uid is None or size is None or int(size[1]) != len(item[1]):
@@ -147,8 +148,7 @@ class ImapCleanup:
         conn = provider._conn
         folder, validity, uid = live_imap._locator(message_id)
         trash = live_imap._quote(_check_folders(provider._live_folders))
-        for code in ("COPYUID", "EXPUNGE"):
-            conn.response(code)  # Discard what earlier commands left
+        conn.response("COPYUID")  # Discard what an earlier command left
         if "MOVE" in self._features:
             if conn.uid("move", str(uid), trash)[0] != "OK":
                 return "uncertain", "The IMAP server refused the move"
@@ -157,12 +157,12 @@ class ImapCleanup:
         else:
             if conn.uid("copy", str(uid), trash)[0] != "OK":
                 return "uncertain", "The IMAP server refused the copy to Trash; the message stays in its folder"
-            # From here on, a server that fails the same way for every message would fill Trash
-            # with copies, so each failure is "denied", which stops the run.
+            # A server that fails the same way for every message would fill Trash with copies,
+            # so each failure after a copy is "denied", which stops the run.
             if not self._confirms(uid):
                 return "denied", (
-                    "The IMAP server did not confirm the copy in Trash. The message stays in its folder, "
-                    "and Trash can have a copy of it"
+                    "The IMAP server did not confirm the copy in Trash. Trash can have a copy, "
+                    "and ownmail did not remove the original"
                 )
             if conn.uid("store", str(uid), "+FLAGS.SILENT", r"(\Deleted)")[0] != "OK":
                 return "denied", "The message was copied to Trash, but the IMAP server did not remove the original"
@@ -170,16 +170,16 @@ class ImapCleanup:
             if conn.uid("expunge", str(uid))[0] != "OK":
                 return "denied", "The message was copied to Trash, but the original is only marked as deleted"
         if live_imap._select(provider, folder) != validity or live_imap._uids(provider, f"UID {uid}"):
-            return "uncertain", "The message can still be in its folder; recheck before retrying"
+            return "denied", "The message was copied to Trash, but it can still be in its folder"
         return "trashed", None
 
     def _confirms(self, uid):
         """Whether the server reports a moved or copied message; a request for a vanished one also succeeds."""
-        conn = self._provider._conn
-        if "UIDPLUS" not in self._features:
-            return conn.response("EXPUNGE")[1] != [None]
-        copied = conn.response("COPYUID")[1][-1]
-        proof = re.fullmatch(rb"[1-9][0-9]* ([1-9][0-9]*) [1-9][0-9]*", copied) if isinstance(copied, bytes) else None
+        copied = self._provider._conn.response("COPYUID")[1][-1]
+        if not isinstance(copied, bytes):
+            return False
+        # A set of one UID can be written as a range. imaplib reads up to the last bracket in the line.
+        proof = re.match(rb"[1-9][0-9]* ([1-9][0-9]*)(?::\1)? ([1-9][0-9]*)(?::\2)?(?:\]|$)", copied)
         return proof is not None and int(proof[1]) == uid
 
 

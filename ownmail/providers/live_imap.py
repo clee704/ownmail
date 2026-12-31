@@ -116,8 +116,7 @@ def _quote(folder):
 
 def _select(provider, folder, *, readonly=True):
     status, count = provider._conn.select(_quote(folder), readonly=readonly)
-    known = status == "OK" and count and isinstance(count[-1], bytes) and re.fullmatch(rb"[0-9]+", count[-1])
-    provider._live_selected_count = int(count[-1]) if known else None
+    provider._live_selected_empty = status == "OK" and count == [b"0"]
     if status != "OK":
         raise LiveLookupError("IMAP folder selection failed")
     status, data = provider._conn.response("UIDVALIDITY")
@@ -131,7 +130,7 @@ def _select(provider, folder, *, readonly=True):
 def _uids(provider, criterion="ALL"):
     status, data = provider._conn.uid("search", None, criterion)
     # Some servers omit SEARCH data in mailboxes confirmed empty by SELECT.
-    if status == "OK" and data == [None] and getattr(provider, "_live_selected_count", None) == 0:
+    if status == "OK" and data == [None] and getattr(provider, "_live_selected_empty", False):
         return []
     if status != "OK" or not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], bytes):
         raise LiveLookupError("IMAP search is incomplete")

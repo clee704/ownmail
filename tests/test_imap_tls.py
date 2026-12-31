@@ -341,7 +341,8 @@ def test_closes_the_socket_after_a_refused_login(server_for, authority, provider
     assert opened[0].sock.fileno() == -1
 
 
-def test_cleanup_moves_a_message_over_a_connection_without_move(server_for, authority):
+@pytest.mark.parametrize("move", [True, False])
+def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, move):
     server = server_for(_certificate("localhost", authority))
     erased = False
 
@@ -352,8 +353,11 @@ def test_cleanup_moves_a_message_over_a_connection_without_move(server_for, auth
         if command == b"UID EXPUNGE 5":
             erased = True
             return b"* 1 EXPUNGE\r\nTAG OK done\r\n"
+        if command == b'UID MOVE 5 "Deleted Messages"':
+            erased = True
+            return b"* OK [COPYUID 20 5 9] moved\r\n* 1 EXPUNGE\r\nTAG OK done\r\n"
         return {
-            b"CAPABILITY": b"* CAPABILITY IMAP4rev1 UIDPLUS\r\nTAG OK done\r\n",
+            b"CAPABILITY": b"* CAPABILITY IMAP4rev1 UIDPLUS%s\r\nTAG OK done\r\n" % (b" MOVE" if move else b""),
             b'LIST "" *': (
                 b'* LIST () "/" INBOX\r\n* LIST (\\Drafts) "/" Drafts\r\n* LIST () "/" Archive\r\n'
                 b'* LIST (\\Trash) "/" "Deleted Messages"\r\nTAG OK done\r\n'
@@ -375,13 +379,15 @@ def test_cleanup_moves_a_message_over_a_connection_without_move(server_for, auth
         provider.close()
     sent = [line.split(b" ", 1)[1].strip() for line in server.received]
     changes = [
-        line for line in sent if line.startswith((b"UID COPY", b"UID STORE", b"UID EXPUNGE", b"EXPUNGE", b"CLOSE"))
+        line
+        for line in sent
+        if line.startswith((b"UID MOVE", b"UID COPY", b"UID STORE", b"UID EXPUNGE", b"EXPUNGE", b"CLOSE"))
     ]
-    assert changes == [
-        b'UID COPY 5 "Deleted Messages"',
-        b"UID STORE 5 +FLAGS.SILENT (\\Deleted)",
-        b"UID EXPUNGE 5",
-    ]
+    assert changes == (
+        [b'UID MOVE 5 "Deleted Messages"']
+        if move
+        else [b'UID COPY 5 "Deleted Messages"', b"UID STORE 5 +FLAGS.SILENT (\\Deleted)", b"UID EXPUNGE 5"]
+    )
 
 
 def test_read_only_folder_leaves_the_connection_open(server_for, authority, provider_for):

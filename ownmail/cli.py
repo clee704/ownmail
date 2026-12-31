@@ -700,7 +700,7 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
     if source.get("type") != "gmail_api":
         print("Error: Cleanup authorization requires a configured Gmail API source.")
         if source.get("type") == "imap":
-            print(f"  An IMAP source needs allow_cleanup: true in the config: '{source_name}'")
+            print(f"  An IMAP source other than Gmail needs allow_cleanup: true in the config: '{source_name}'")
         return False
     print(f"Cleanup authorization: {source['name']} ({source['account']})", flush=True)
     print(

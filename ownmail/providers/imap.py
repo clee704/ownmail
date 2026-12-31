@@ -282,7 +282,7 @@ class ImapProvider(EmailProvider):
         return live_imap.read_messages(self, message_ids)
 
     def read_saved_messages(self, provider_ids):
-        """Read messages by "folder:uid" IDs, which have no UIDVALIDITY of their own."""
+        """Read messages by the "folder:uid" and "folder:uid@uidvalidity" IDs of earlier versions."""
         return live_imap.read_saved_messages(self, provider_ids)
 
     incremental_live = True

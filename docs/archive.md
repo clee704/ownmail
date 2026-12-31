@@ -88,7 +88,7 @@ This option changes only labels on future captures, whether Active downloads are
 enabled or disabled. Message contents, eligibility, lifecycle checks, Active
 labels and tracking scope, and server cleanup remain unchanged, except that
 [`prepare-cleanup`](#confirming-older-messages) does not confirm a message while
-Gmail has a label that was omitted. This affects only messages without evidence
+the server has a label that was omitted. This affects only messages without evidence
 of a complete capture. The option does not make unknown Gmail states such as
 `CHAT` eligible, or bypass failed label lookups. Changing the list does not
 reset a cursor, rescan mail, or backfill existing captures. Unlike
@@ -311,10 +311,10 @@ remain held, even if their label list is empty, until `prepare-cleanup` confirms
 them. Cleanup does not replace local labels with server labels or modify owned
 files.
 
-An IMAP server can be cleaned up when it lists the MOVE or UIDPLUS extension,
-marks exactly one folder with the `\Trash` attribute, and has an Inbox and a Drafts
-folder that ownmail recognizes. A Gmail account needs a source of type `gmail_api`;
-cleanup refuses Gmail over IMAP.
+An IMAP server can be cleaned up when it lists the UIDPLUS extension, marks exactly
+one folder with the `\Trash` attribute, and has an Inbox and a Drafts folder that
+ownmail recognizes. A Gmail account needs a source of type `gmail_api`; cleanup
+refuses Gmail over IMAP.
 
 ### Confirming older messages
 
@@ -418,19 +418,25 @@ The single-attempt Gmail Trash request requires direct HTTPS access to
 the Gmail discovery client's proxy or custom certificate settings.
 
 On IMAP, apply opens the message's folder, checks UIDVALIDITY and the message
-flags once more, and moves that one UID:
+flags once more, and moves that one UID. With
+[UIDPLUS](https://www.rfc-editor.org/rfc/rfc4315.html), the server reports the UID of
+each message that it puts in Trash:
 
-- With the [MOVE extension](https://www.rfc-editor.org/rfc/rfc6851.html), it uses
+- If the server also lists the
+  [MOVE extension](https://www.rfc-editor.org/rfc/rfc6851.html), cleanup uses
   `UID MOVE`.
-- With only [UIDPLUS](https://www.rfc-editor.org/rfc/rfc4315.html), it copies the
-  message to Trash and requires the server to report the copy. It then marks the
-  original `\Deleted` and erases that one UID with `UID EXPUNGE`. A plain
-  `EXPUNGE`, which would also erase other messages marked as deleted, is never used.
+- Otherwise it copies the message to Trash and requires the server to report the
+  copy. It then marks the original `\Deleted` and erases that one UID with
+  `UID EXPUNGE`. A plain `EXPUNGE`, which would also erase other messages marked as
+  deleted, is never used.
 
-Afterward it checks that the UID is gone from the folder. A move that the server
-does not confirm is reported as uncertain. A lost connection stops the run, and so
-does a refusal after the copy, because each further message would leave another copy
-in Trash. If the copy method stops halfway, one of these can remain:
+Afterward it checks that the UID is gone from the folder. A move or copy that the
+server does not report counts as an error, also if the message did reach Trash.
+
+A lost connection or a command that the server rejects as invalid stops the run. So
+does a copy that the server does not report or an original that it does not remove,
+because each further message would leave another copy in Trash. If the copy method
+stops halfway, one of these can remain:
 
 - A copy in Trash with the original still in its folder. The next run copies the
   message again, so Trash holds it twice.
@@ -487,13 +493,17 @@ Provider limits:
   Archived messages complete the links, for example when a reply names only the
   message before it. Inbox and Drafts are listed again before every message. A
   failed or incomplete check keeps the message held, and so does an index in which
-  some messages have no [grouping inputs](#thread-grouping).
+  some messages have no [grouping inputs](#thread-grouping). If
+  `rebuild --threads-only` skips a message because its `.eml` file is missing or
+  unreadable, all IMAP messages stay held until the file is restored and the command
+  runs again, or until `ownmail verify --fix` removes a missing file from the index.
 
 The IMAP check misses a linked message in these cases:
 
 - The reply has none of these headers, or its mail program changed them.
-- The reply does not name the message, and a message between the two is not
-  archived or has a malformed identifier.
+- The reply does not name the message, and a message between the two has a
+  malformed identifier or is not in the archive index, for example because it was
+  never archived or a download was interrupted.
 - The reply is in another account, or in a folder other than Inbox and Drafts.
 - The message is unfinished but saved in an ordinary folder. Its `\Draft` and
   `$SubmitPending` flags count, but ordinary folders are searched for them at most
