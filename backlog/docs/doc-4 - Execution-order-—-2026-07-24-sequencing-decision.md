@@ -333,6 +333,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzr | TASK-235 | low | Found in the TASK-232 review: two overlapping writes to one sidecar can lose a label edit |
 | 23zzs | TASK-236 | high | The maintainer asked to clean up IMAP servers too and chose to hold mail linked to Inbox or Drafts; moves server mail and needs a PR |
 | 23zzt | TASK-237 | medium | Gmail mail downloaded over IMAP has no Gmail ID, so it stays held after a switch to the Gmail API |
+| 23zzu | TASK-238 | low | Found while checking TASK-236: a lock held for more than five seconds stops a download, and fails a test on a busy worker |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
