@@ -509,6 +509,45 @@ def test_imap_conflicting_folder_roles_preserve_active_precedence():
     assert provider.list_live_messages().messages[0].state == "discarded"
 
 
+@pytest.mark.parametrize(
+    ("folder", "attribute", "labels", "state", "found"),
+    [
+        ("INBOX", b"", b"", "active", ("\\Inbox",)),
+        ("[Gmail]/Drafts", b"\\Drafts", b"", "active", ("\\Draft",)),
+        ("[Gmail]/Trash", b"\\Trash", b"Work", "discarded", ("Work", "\\Trash")),
+        ("[Gmail]/Spam", b"\\Junk", b"\\Inbox", "discarded", ("\\Inbox", "\\Spam")),
+        ("Work", b"", b"\\Sent", "eligible", ("\\Sent", "Work")),
+        ("Work", b"", b"\\Inbox", "active", ("\\Inbox", "Work")),
+    ],
+)
+def test_gmail_imap_leaves_out_the_label_of_the_open_folder(folder, attribute, labels, state, found):
+    provider = imap(folder, gmail_labels=labels)
+    provider._conn.listing = ("OK", [b"(" + attribute + b') "/" "' + folder.encode() + b'"'])
+    snapshot = provider.list_live_messages()
+    assert snapshot.complete
+    message = snapshot.messages[0]
+    assert (message.state, message.labels) == (state, found)
+    fresh = provider.read_live_message(message.message_id)
+    assert (fresh.state, fresh.labels) == (state, found)
+
+
+def test_gmail_imap_unchanged_message_in_several_folders_is_complete():
+    provider = imap(gmail_labels=b"")
+    mailbox = provider._conn
+    mailbox.listing = ("OK", [b'() "/" "INBOX"', b'() "/" "Work"', b'(\\Important) "/" "Star"', b'(\\All) "/" "All"'])
+    every = {'"INBOX"': b"\\Inbox", '"Work"': b"Work", '"Star"': b"\\Important"}
+    select = mailbox.select
+
+    def open_folder(folder, readonly):
+        mailbox.gmail_labels = b" ".join(label for name, label in every.items() if name != folder)
+        return select(folder, readonly)
+
+    mailbox.select = open_folder
+    snapshot = provider.list_live_messages()
+    assert snapshot.complete
+    assert [(message.state, set(message.labels)) for message in snapshot.messages] == [("active", {"\\Inbox", "Work"})]
+
+
 def test_gmail_imap_selected_folder_does_not_override_current_labels():
     provider = imap("Sent", gmail_labels=b"Projects")
     message = provider.list_live_messages().messages[0]

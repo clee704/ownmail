@@ -22,6 +22,7 @@ _STRING = r'"(?:[^"\\]|\\.)*"|[^\s()"]+'
 _LIST = re.compile(r'^\(([^)]*)\) ("(?:[^"\\]|\\.)*"|NIL) (' + _STRING + r")$")
 _GMAIL_ROLES = {
     "\\Inbox": roles.INBOX,
+    "\\Draft": roles.DRAFTS,
     "\\Drafts": roles.DRAFTS,
     "\\Sent": roles.SENT,
     "\\Trash": roles.TRASH,
@@ -87,7 +88,7 @@ def _folders(provider):
         if attributes & roles.IMAP_STATUS_ATTRIBUTES:
             status_folders.add(name)
         current_roles = {roles.role_for_imap_folder("", flag, "") for flag in flags.split()} - {None}
-        if not current_roles:
+        if not current_roles and not provider._is_gmail():  # Gmail marks its own folders; the others are user labels
             role = roles.role_for_imap_folder(name, flags, "" if delimiter == "NIL" else _unquote(delimiter))
             current_roles = {role} if role else set()
         if name.upper() == "INBOX":
@@ -208,6 +209,10 @@ def _parse_message(provider, folder, validity, folder_state, entry, *, raw=False
         if " ".join(parts) != label_text:
             raise LiveLookupError("Gmail IMAP labels are malformed")
         labels = [_unquote(value) for value in parts]
+        if not (folder_state.unfinished or folder_state.uncertain or roles.ALL in folder_state.roles):
+            # Gmail leaves out the label of the folder that is open
+            own = (label for label, role in _GMAIL_ROLES.items() if role in folder_state.roles)
+            labels = list(dict.fromkeys([*labels, next(own, folder)]))
         current_roles.update(_GMAIL_ROLES[label] for label in labels if label in _GMAIL_ROLES)
         uncertain = uncertain or any(
             label.startswith("\\") and label not in _GMAIL_ROLES and label not in _GMAIL_NONSTATE for label in labels
