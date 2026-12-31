@@ -19,7 +19,7 @@ _RECENT = timedelta(minutes=1)
 _OPEN = timedelta(minutes=1)  # How long a list counts as open after its last request
 _CHECK_LIMIT = timedelta(seconds=10)  # How long a due download waits for a quick check
 _ANSWER_LIMIT = timedelta(minutes=1)  # How long the helper may take before it is replaced
-_RETRY = timedelta(minutes=5)  # How long changes wait after their download failed
+_RETRY = timedelta(minutes=5)  # How long changes wait after a download that did not capture them
 
 
 class DownloadManager:
@@ -228,8 +228,10 @@ class DownloadManager:
         """Record how a download ended. One source's success does not hide the failure of another."""
         self._finished_at = datetime.now(timezone.utc)
         self._progress["phase"] = "finished"
+        # A failed listing of Inbox leaves the refresh incomplete, even if the download reports no error
+        captured = state == "succeeded" and self._progress["active_complete"] is not False
         for name in list(self._changed) if self._source is None else [self._source]:
-            if state == "succeeded":
+            if captured:
                 self._changed.pop(name, None)
             elif name in self._changed:
                 self._changed[name] = self._finished_at + _RETRY
@@ -319,7 +321,8 @@ class DownloadManager:
             return
         if self._asked_at is not None and now - self._asked_at < _CHECK_LIMIT:
             return
-        self._launch(None if everything else next(name for name, at in self._changed.items() if at <= now))
+        # The longest wait goes first, so that a source that keeps failing holds back no other
+        self._launch(None if everything else min(self._changed, key=self._changed.get))
 
     def _is_due(self, now: datetime) -> bool:
         """Whether an opened list or a change asks for a download now."""
@@ -344,6 +347,8 @@ class DownloadManager:
             settings = (config.get("credential_store"), sources)
             if settings != self._helper_settings:
                 self._stop_helper()
+                names = {source["name"] for source in sources}
+                self._changed = {name: at for name, at in self._changed.items() if name in names}
                 if sources:
                     self._helper = inbox_checks.InboxHelper(self._config_path, self._checked)
                     self._helper_settings = settings
@@ -367,7 +372,8 @@ class DownloadManager:
                 self._asked_at = None
                 self._helper_failures = 0
                 self._next_check = now + timedelta(seconds=inbox_checks.INTERVAL)
-                self._changed.update(dict.fromkeys(changed, now))
+                for name in changed:
+                    self._changed[name] = min(now, self._changed.get(name, now))
             self._condition.notify_all()
 
     def _helper_failed(self, now: datetime) -> None:

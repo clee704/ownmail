@@ -274,7 +274,9 @@ def launched():
     return [command[-1].removeprefix("--source=") if "--source=" in command[-1] else None for command in commands]
 
 
-def finish(process, manager, returncode=0):
+def finish(process, manager, returncode=0, **progress):
+    if progress:
+        write_progress(manager, **progress)
     process.returncode = returncode
     manager.snapshot()
     process.returncode = None
@@ -351,9 +353,15 @@ def test_a_change_downloads_only_its_source_and_leaves_the_schedule(watched, pro
     assert watched.start_if_due()  # The other sources may have changed outside Inbox
 
 
-@pytest.mark.parametrize("returncode", [1, 75])
+@pytest.mark.parametrize(
+    "returncode, progress",
+    [(1, {}), (75, {}), (0, {"active_complete": False})],
+    ids=["failed", "busy", "Inbox not listed"],
+)
 @pytest.mark.parametrize("opened", [False, True], ids=["change", "opened list"])
-def test_changes_wait_five_minutes_after_their_download_failed(watched, process, clock, helpers, returncode, opened):
+def test_changes_wait_five_minutes_after_a_download_that_missed_them(
+    watched, process, clock, helpers, returncode, progress, opened
+):
     if opened:
         watched.start_if_due()
     else:
@@ -361,7 +369,7 @@ def test_changes_wait_five_minutes_after_their_download_failed(watched, process,
         tick(watched, clock, 30)
     helpers[0].answer("work")
     tick(watched, clock)
-    finish(process, watched, returncode)
+    finish(process, watched, returncode, **progress)
     before = launched()
     assert before[-1] == (None if opened else "work")
     assert not watched.snapshot()["queued"]
@@ -369,16 +377,46 @@ def test_changes_wait_five_minutes_after_their_download_failed(watched, process,
         watched.keep_checking()
         tick(watched, clock, 59)
         helpers[0].answer()
-    assert launched() == before
     watched.keep_checking()
-    tick(watched, clock, 5)
+    tick(watched, clock, 4)
+    assert launched() == before
+    tick(watched, clock, 1)
     assert launched() == [*before, "work"]
-    finish(process, watched)
+    finish(process, watched, active_complete=True)
     watched.keep_checking()
     tick(watched, clock, 60)
     helpers[0].answer()
     tick(watched, clock)
     assert launched() == [*before, "work"]
+
+
+def test_a_source_that_keeps_failing_and_changing_holds_back_no_other(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    tick(watched, clock, 30)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    watched.keep_checking()
+    clock.current += timedelta(seconds=40)
+    finish(process, watched, 1)
+    tick(watched, clock)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    assert launched() == [None, "work", "home"]
+
+
+def test_a_source_removed_from_the_config_is_not_tried_again(watched, process, clock, helpers, tmp_path):
+    open_list(watched, process, helpers)
+    tick(watched, clock, 30)
+    helpers[0].answer("work")
+    tick(watched, clock)
+    finish(process, watched, 1)
+    (tmp_path / "config.yaml").write_text(CONFIG.replace("name: work", "name: renamed"))
+    for _ in range(6):
+        watched.keep_checking()
+        tick(watched, clock, 59)
+        helpers[-1].answer()
+        tick(watched, clock)
+    assert launched() == [None, "work"]
 
 
 def test_a_failed_download_waits_for_the_schedule_when_no_list_is_open(watched, process, clock, helpers):

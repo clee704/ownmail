@@ -136,18 +136,23 @@ def _provider(source: dict, keychain):
 def answer_requests(sources: list[_Source], requests, answers) -> None:
     """Check all sources side by side for each request line.
 
-    A later answer carries the result of a source that takes too long for this one.
+    The next answer carries the result of a source that takes too long for this one.
     """
+    checks = {}
+
+    def finished() -> set[str]:
+        done = [source for source in checks if checks[source].done()]
+        return {source.name for source in done if checks.pop(source).result()}
+
     with ThreadPoolExecutor(max_workers=len(sources) or 1) as pool:
-        checks = {}
         for _ in requests:
+            changed = finished()
             for source in sources:
                 if source not in checks:
                     checks[source] = pool.submit(source.changed)
             wait(checks.values(), timeout=ANSWER_WAIT)
-            finished = [source for source in sources if checks[source].done()]
-            names = [source.name for source in finished if checks.pop(source).result()]
-            print(json.dumps(names), file=answers, flush=True)
+            print(json.dumps(sorted(changed | finished())), file=answers, flush=True)
+        wait(checks.values())  # A sign-out must not share the connection with a check
         list(pool.map(_Source.close, sources))
 
 

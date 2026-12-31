@@ -6,6 +6,7 @@ import queue
 import socket
 import sys
 import threading
+from concurrent import futures
 from unittest.mock import Mock
 from urllib.parse import parse_qs, urlsplit
 
@@ -158,23 +159,51 @@ def test_a_failing_source_waits_longer_each_time_and_keeps_its_position(monkeypa
 
 
 def test_a_stalled_source_holds_back_no_other_and_reports_later(monkeypatch):
-    monkeypatch.setattr(inbox_checks, "ANSWER_WAIT", 0.5)
     release = threading.Event()
     slow, quick = Mock(), Mock()
-    slow.check_inbox.side_effect = lambda position: (release.wait(timeout=10), "later")
+    slow.check_inbox.side_effect = lambda position: (release.wait(timeout=10) and position is None, "later")
     quick.check_inbox.side_effect = lambda position: (True, "now")
     sources = [inbox_checks._Source("slow", slow), inbox_checks._Source("quick", quick)]
     answers = io.StringIO()
+    asked = []
+
+    def wait(checks, timeout=None):
+        """Let the time run out once the quick source has answered."""
+        asked.append((list(checks), timeout))
+        until = futures.ALL_COMPLETED if release.is_set() else futures.FIRST_COMPLETED
+        return futures.wait(asked[-1][0], timeout=10, return_when=until)
+
+    monkeypatch.setattr(inbox_checks, "wait", wait)
 
     def requests():
         yield "\n"
         yield "\n"
         release.set()
+        futures.wait(asked[-1][0], timeout=10)
         yield "\n"
 
     inbox_checks.answer_requests(sources, requests(), answers)
-    assert [json.loads(line) for line in answers.getvalue().splitlines()] == [["quick"], ["quick"], ["slow", "quick"]]
-    assert (slow.check_inbox.call_count, quick.check_inbox.call_count) == (1, 3)
+    assert [json.loads(line) for line in answers.getvalue().splitlines()] == [["quick"], ["quick"], ["quick", "slow"]]
+    assert (slow.check_inbox.call_count, quick.check_inbox.call_count) == (2, 3)
+    assert [timeout for _, timeout in asked[:3]] == [inbox_checks.ANSWER_WAIT] * 3
+
+
+def test_a_source_signs_out_after_its_check_has_ended(monkeypatch):
+    monkeypatch.setattr(inbox_checks, "ANSWER_WAIT", 0)
+    release = threading.Event()
+    events = []
+    slow, quick = Mock(), Mock()
+    quick.check_inbox.return_value = (False, "position")
+    slow.check_inbox.side_effect = lambda position: (release.wait(timeout=10), events.append("checked"))
+    slow.close.side_effect = lambda: events.append("signed out")
+    sources = [inbox_checks._Source("slow", slow), inbox_checks._Source("quick", quick)]
+
+    def requests():
+        yield "\n"
+        threading.Timer(0.3, release.set).start()
+
+    inbox_checks.answer_requests(sources, requests(), io.StringIO())
+    assert events == ["checked", "signed out"]
 
 
 def test_the_helper_waits_ten_seconds_at_most_for_a_mail_server(monkeypatch, tmp_path):
@@ -185,10 +214,11 @@ def test_the_helper_waits_ten_seconds_at_most_for_a_mail_server(monkeypatch, tmp
     )
     ended = threading.Event()
     timeouts = []
+    signed_out = []
     provider = Mock()
     provider.authenticate_saved.side_effect = lambda: timeouts.append(socket.getdefaulttimeout())
     provider.check_inbox.return_value = (False, "position")
-    provider.close.side_effect = lambda: ended.wait(timeout=10)
+    provider.close.side_effect = lambda: signed_out.append(ended.wait(timeout=5))
     timer = Mock(side_effect=lambda delay, end, args: Mock(start=lambda: (timeouts.append(delay), end(*args))))
     monkeypatch.setattr(inbox_checks, "_provider", lambda source, keychain: provider)
     monkeypatch.setattr(inbox_checks.threading, "Timer", timer)
@@ -200,7 +230,7 @@ def test_the_helper_waits_ten_seconds_at_most_for_a_mail_server(monkeypatch, tmp
         inbox_checks.main()
     finally:
         socket.setdefaulttimeout(None)
-    assert ended.is_set()
+    assert signed_out == [True, True]  # The limit was set before
     assert timeouts == [10, 10, 10]  # Two sources and the end
 
 

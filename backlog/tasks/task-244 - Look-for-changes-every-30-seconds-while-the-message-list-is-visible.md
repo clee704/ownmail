@@ -69,13 +69,14 @@ Built on branch feat/quick-mail-checks. It goes through a PR because it changes 
 - Gmail: history.list with all four change types, filtered for Inbox here. The labelId parameter is not documented to report mail that leaves the label. IMAP: STATUS INBOX (MESSAGES UIDNEXT UIDVALIDITY).
 - The first check of a source has no position to compare with and counts as a change. The download for an opened list waits up to 10 seconds for that check, so mail that arrives during the download is still found.
 - An answer waits up to 5 seconds. The result of a slower source comes with a later answer, so one stalled server does not hold back the others.
-- A failing source is tried again after 60 seconds, then twice as long each time up to 15 minutes. A helper that ends or gives no answer for a minute is replaced with the same waits. When its input closes, it ends within 10 seconds even if a server does not answer the sign-out.
-- A change stays recorded until a download of its source succeeds. After a failed or busy download it is tried again after 5 minutes, or at once if the source changes again. When no list is open, it waits for the schedule.
+- A failing source is tried again after 60 seconds, then twice as long each time up to 15 minutes. A helper that ends or gives no answer for a minute is replaced with the same waits. When its input closes, it ends within about 15 seconds even if a server does not answer: up to 5 for the current answer and 10 for signing out.
+- A change stays recorded until a download captures it. If the download fails, is busy or could not list all of Inbox, the source is tried again after 5 minutes, or at once if it changes again. The source that waited longest goes first. When no list is open, the change waits for the schedule.
 - A download of one source leaves the schedule as it was.
 
 Known limits:
 - Read and starred state are not checked. IMAP mail that is only marked as deleted is not noticed either, because the counts stay the same until it is removed.
 - A new helper counts every source as changed, so each is downloaded once, even shortly after a scheduled download. Without this, mail that arrived between that download and the first check would be missed.
+- If a full download fails and the retries of the changed sources succeed, the list still shows the failure until the next full download. The report of a full download does not say which source failed, so the failure could belong to another one.
 - A check that takes longer than 5 seconds can still be running when a download starts. Criterion 4 said "a check never overlaps a download" and was reworded for this case: ending the check would end the helper, and every source would then be downloaded again.
 
 Measured on real accounts on 2026-12-31, with read-only requests:
@@ -84,6 +85,8 @@ Measured on real accounts on 2026-12-31, with read-only requests:
 - The helper with all sources: 0.2 seconds without a change, 1.6 seconds for the first check including its start, 86 MB of memory.
 
 Reviewed on 2026-12-31 by gpt-6.3-astra and Fable, which took no part in writing the change. Fixed: a stalled source held back all others; a failed download lost the change that started it; a late answer could start a download after the schedule was turned Off; mail of a finished download stayed hidden while the next one ran; signing in to IMAP failed where the system encoding has no check mark; mail that Gmail lists without labels was ignored; the helper had no time limit for signing out; a changed credential store was not noticed. The PR answers the remaining findings.
+
+The fixes were reviewed again by gpt-6.3-astra. Fixed: a download that could not list Inbox but reported no error lost the change; a source that kept failing and changing held back the others; a slow source was checked only every other time; the helper could sign out of a connection that a check still used; a source removed from config.yaml was tried again and again. Tests that depended on timing no longer do.
 
 In the Gmail history of real accounts, every deleted message still had its labels, and a few added ones had none. Both count as a possible change when labels are missing.
 <!-- SECTION:NOTES:END -->

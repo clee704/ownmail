@@ -142,8 +142,8 @@ full download, unless one is running or finished less than a minute ago. While t
 list stays visible, ownmail asks each source with
 [Active mail](#what-gets-archived) about every 30 seconds whether mail entered or
 left Inbox, and downloads only the sources where it did. The first of these checks
-always leads to a download. If a source cannot be downloaded, it is tried again
-after 5 minutes. Changes in other folders, to read or starred state, and to IMAP
+always leads to a download. If the download of a changed source fails, it is tried
+again after 5 minutes while a list stays visible. Changes in other folders, to read or starred state, and to IMAP
 mail that is only marked as deleted wait for the next full download.
 
 The saved list shows at once. When a download finishes, new, changed and removed
