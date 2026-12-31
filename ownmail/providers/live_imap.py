@@ -130,8 +130,12 @@ def _select(provider, folder, *, readonly=True):
     return data[0].decode("ascii")
 
 
-def _uids(provider, criterion="ALL"):
+def _uids(provider, criterion="ALL", *, complete=False):
+    """Search the open folder. With complete, a result that the server warns about is refused."""
     status, data = provider._conn.uid("search", None, criterion)
+    # imaplib clears earlier warnings before each command, and its response() never returns one
+    if complete and provider._conn.untagged_responses.get("NO"):
+        raise LiveLookupError("IMAP search is incomplete")
     # Some servers omit SEARCH data in mailboxes confirmed empty by SELECT.
     if status == "OK" and data == [None] and getattr(provider, "_live_selected_empty", False):
         return []
@@ -366,7 +370,7 @@ def _capture_cursor(provider, sync_state):
         return {}, frozenset()
 
 
-def _active_uids(provider, folder, folder_state):
+def _active_uids(provider, folder, folder_state, *, complete=False):
     """Search current unfinished state; None requires a complete metadata scan."""
     if provider._is_gmail() and (folder_state.unfinished or folder_state.uncertain):
         return None
@@ -386,8 +390,8 @@ def _active_uids(provider, folder, folder_state):
     except (AttributeError, TypeError, ValueError, UnicodeError):
         return None
     try:
-        selected = set(_uids(provider, "DRAFT"))
-        selected.update(_uids(provider, "KEYWORD $submitpending"))
+        selected = set(_uids(provider, "DRAFT", complete=complete))
+        selected.update(_uids(provider, "KEYWORD $submitpending", complete=complete))
         if provider._is_gmail():
             selected.update(_uids(provider, 'X-GM-RAW "in:inbox"'))
         return sorted(selected)

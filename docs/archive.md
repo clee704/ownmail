@@ -313,8 +313,8 @@ files.
 
 An IMAP server can be cleaned up when it lists the UIDPLUS extension, marks exactly
 one folder with the `\Trash` attribute, and has an Inbox and a Drafts folder that
-ownmail recognizes. [Gmail over IMAP](#gmail-over-imap) needs the same folders, and its
-own extensions in place of UIDPLUS.
+ownmail recognizes. [Gmail over IMAP](#gmail-over-imap) needs the same folders and All Mail,
+and the MOVE and X-GM-EXT-1 extensions instead of UIDPLUS.
 
 ### Confirming older messages
 
@@ -477,7 +477,7 @@ whether the message was moved, the run stops. Cleanup never marks a Gmail messag
 `\Deleted` and never expunges: the account's settings decide whether that archives,
 trashes or permanently deletes the message.
 
-Two kinds of messages stay on the server: those that ownmail saved from a label folder
+These messages also stay on the server: those that ownmail saved from a label folder
 because All Mail was not shown at the time, and those saved before Gmail gave All Mail
 a new UIDVALIDITY.
 

@@ -87,4 +87,6 @@ Findings of the second review that were not followed, with the reason:
 The second review also led to TASK-240.
 
 A third review, of those fixes only, found four cases where a server's warning or partial answer was not noticed: headers sent as NIL, mail erased during the Inbox search, a refused MOVE that reports a copy, and a final check that fails after a copy. The first two now hold the message and the last two stop the run.
+
+The Gemini review of TASK-241 found that the check for a server's warning after a search never worked on a real connection: imaplib's response("NO") always returns nothing, and the test server in memory did not behave like that. Every search that cleanup relies on now refuses a result with such a warning, and a test runs the check over a real connection. Downloads still accept the warning, because a server can send it for another reason, such as a nearly full account.
 <!-- SECTION:NOTES:END -->

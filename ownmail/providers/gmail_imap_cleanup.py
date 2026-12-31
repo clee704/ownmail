@@ -126,11 +126,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         return validity
 
     def _search(self, criterion):
-        found = live_imap._uids(self._provider, criterion)
-        # A search can succeed with a warning that it is incomplete
-        if self._provider._conn.response("NO")[1] != [None]:
-            raise LiveLookupError("IMAP search is incomplete")
-        return found
+        return live_imap._uids(self._provider, criterion, complete=True)
 
 
 def _all_mail(folders):

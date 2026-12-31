@@ -67,7 +67,8 @@ Checked read-only against a real Gmail account with a temporary archive:
 - Only EXAMINE, SEARCH and FETCH were sent. A preview took about 1.3 seconds per message.
 - X-GM-MSGID finds a message in Trash.
 
-Independent reviews by GPT-6.3 Astra and Claude Fable. Changed after them:
+Independent reviews by GPT-6.3 Astra, Claude Fable and Gemini 4 Neon. Changed after them:
+- A search result with a warning from the server is refused. The first version checked for the warning in a way that never worked on a real connection. The same fault was in the cleanup of other servers, see TASK-236.
 - A member in All Mail that is marked as deleted holds the conversation. Before, it was ignored, also when it had an unknown flag.
 - A limit size is accepted only when All Mail had the same size or one message more when it was last opened. Before, a limit that the owner turned on during a run could pass.
 - "Gmail did not move the message" is reported only if All Mail still has the original UID. A message that another client moved back stops the run.

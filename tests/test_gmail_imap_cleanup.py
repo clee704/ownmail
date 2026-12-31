@@ -16,7 +16,7 @@ from ownmail.providers.imap import ImapProvider
 from ownmail.providers.live_imap import _message_id
 from tests.test_cleanup import files
 from tests.test_cleanup_prepare import save_legacy
-from tests.test_imap_cleanup import Mailbox, mail
+from tests.test_imap_cleanup import Mailbox, mail, warned
 from tests.test_live_sync import sync
 
 ALL, TRASH, SENT, DRAFTS = "[Gmail]/All Mail", "[Gmail]/Trash", "[Gmail]/Sent Mail", "[Gmail]/Drafts"
@@ -261,9 +261,9 @@ def test_all_mail_can_stay_at_the_size_of_a_limit_after_a_move(archive, mailbox,
     mailbox.others = 1000
     provider = connect(mailbox)
     provider.verify_cleanup_account()
-    mailbox.others -= 1
-    for _ in range(2):
-        assert provider.check_thread_protection(_message_id(ALL, "10", filed)).allows_cleanup
+    for size, allowed in ((1000, True), (1000, True), (999, True), (1000, False)):
+        mailbox.others = size - 1
+        assert provider.check_thread_protection(_message_id(ALL, "10", filed)).allows_cleanup is allowed
 
 
 @pytest.mark.parametrize("before", [999, 1002])  # New mail came in, or a limit was turned on
@@ -326,8 +326,8 @@ def test_conversation_that_cannot_be_read_completely_is_held(mailbox, problem):
     def transform(command, answer):
         if command == "search":
             if problem == "warning":
-                mailbox.untagged["NO"] = b"Some messages could not be searched"
-            elif problem in found:
+                return warned(mailbox, answer)
+            if problem in found:
                 return "OK", [" ".join(map(str, found[problem])).encode()]
         return answer
 

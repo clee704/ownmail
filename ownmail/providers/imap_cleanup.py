@@ -65,7 +65,7 @@ class ImapCleanup:
         provider = self._provider
         validity = live_imap._select(provider, folder)
         if is_active(state):
-            uids = live_imap._uids(provider)
+            uids = live_imap._uids(provider, complete=True)
             # Mail can arrive during the search, so use the latest count. It proves nothing if
             # mail was also erased, because the list can then have a UID that is gone.
             count = provider._conn.response("EXISTS")[1][-1]
@@ -87,11 +87,12 @@ class ImapCleanup:
     def _flagged_uids(self, folder, validity, state):
         """Messages in an ordinary folder that their flags keep unfinished."""
         provider = self._provider
-        uids = live_imap._active_uids(provider, folder, state)
+        uids = live_imap._active_uids(provider, folder, state, complete=True)
         if uids is not None:
             return uids
         uids = []
-        for message in live_imap._folder_messages(provider, folder, state):
+        found = live_imap._uids(provider, complete=True)
+        for message in live_imap._metadata_messages(provider, folder, validity, state, found):
             if isinstance(message, Exception):
                 raise message
             if message.state not in {"eligible", "discarded"}:
@@ -180,12 +181,11 @@ class ImapCleanup:
 
     def _is_gone(self, folder, validity, uid):
         try:
-            if live_imap._select(self._provider, folder) != validity or live_imap._uids(self._provider, f"UID {uid}"):
+            if live_imap._select(self._provider, folder) != validity:
                 return False
+            return not live_imap._uids(self._provider, f"UID {uid}", complete=True)
         except LiveLookupError:
             return False
-        # A search can succeed with a warning that it is incomplete
-        return self._provider._conn.response("NO")[1] == [None]
 
     def _confirms(self, uid):
         """Whether the server reports a moved or copied message; a request for a vanished one also succeeds."""
