@@ -130,8 +130,12 @@ def _select(provider, folder, *, readonly=True):
     return data[0].decode("ascii")
 
 
-def _uids(provider, criterion="ALL"):
+def _uids(provider, criterion="ALL", *, complete=False):
+    """Search the open folder. With complete, a result that the server warns about is refused."""
     status, data = provider._conn.uid("search", None, criterion)
+    # imaplib clears earlier warnings before each command, and its response() never returns one
+    if complete and provider._conn.untagged_responses.get("NO"):
+        raise LiveLookupError("IMAP search is incomplete")
     # Some servers omit SEARCH data in mailboxes confirmed empty by SELECT.
     if status == "OK" and data == [None] and getattr(provider, "_live_selected_empty", False):
         return []
@@ -366,7 +370,7 @@ def _capture_cursor(provider, sync_state):
         return {}, frozenset()
 
 
-def _active_uids(provider, folder, folder_state):
+def _active_uids(provider, folder, folder_state, *, complete=False):
     """Search current unfinished state; None requires a complete metadata scan."""
     if provider._is_gmail() and (folder_state.unfinished or folder_state.uncertain):
         return None
@@ -386,8 +390,8 @@ def _active_uids(provider, folder, folder_state):
     except (AttributeError, TypeError, ValueError, UnicodeError):
         return None
     try:
-        selected = set(_uids(provider, "DRAFT"))
-        selected.update(_uids(provider, "KEYWORD $submitpending"))
+        selected = set(_uids(provider, "DRAFT", complete=complete))
+        selected.update(_uids(provider, "KEYWORD $submitpending", complete=complete))
         if provider._is_gmail():
             selected.update(_uids(provider, 'X-GM-RAW "in:inbox"'))
         return sorted(selected)
@@ -593,10 +597,19 @@ def names_saved(message_id, provider_id):
     return saved_locator(provider_id) in {(folder, validity, uid), (folder, None, uid)}
 
 
+def _with_folder_names(message, folders):
+    """Replace Gmail's system labels with folder names: \\Sent becomes, for example, [Gmail]/Sent Mail."""
+    names = {
+        label: name for label, role in _GMAIL_ROLES.items() for name, state in folders.items() if role in state.roles
+    }
+    return replace(message, labels=tuple(names.get(label, label) for label in message.labels))
+
+
 def read_saved_messages(provider, provider_ids):
     """Read the messages that saved IDs name now; the caller must compare their contents.
 
     A short ID has no UIDVALIDITY, so in a rebuilt folder it can name another message.
+    The versions that saved these IDs used folder names as labels, also for Gmail.
     """
     result, message_ids, current = {}, {}, {}
     try:
@@ -614,6 +627,9 @@ def read_saved_messages(provider, provider_ids):
         if folder not in folders:
             result[provider_id] = None
             continue
+        if provider._is_gmail() and roles.ALL not in folders[folder].roles:
+            result[provider_id] = IdentityLost("Saved from a label folder; cleanup needs the copy in All Mail")
+            continue
         try:
             if folder not in current:
                 current[folder] = _select(provider, folder)
@@ -621,6 +637,10 @@ def read_saved_messages(provider, provider_ids):
         except (LiveLookupError, imaplib.IMAP4.error) as error:
             result[provider_id] = error
     messages = read_messages(provider, list(message_ids.values())) if message_ids else {}
+    if provider._is_gmail():
+        for message_id, message in messages.items():
+            if isinstance(message, LiveMessage):
+                messages[message_id] = _with_folder_names(message, folders)
     return result | {provider_id: messages[message_id] for provider_id, message_id in message_ids.items()}
 
 

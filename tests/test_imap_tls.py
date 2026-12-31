@@ -341,15 +341,18 @@ def test_closes_the_socket_after_a_refused_login(server_for, authority, provider
     assert opened[0].sock.fileno() == -1
 
 
+@pytest.mark.parametrize(
+    "warning,status", [(b"", "trashed"), (b"* NO Some messages could not be searched\r\n", "denied")]
+)
 @pytest.mark.parametrize("move", [True, False])
-def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, move):
+def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, move, warning, status):
     server = server_for(_certificate("localhost", authority))
     erased = False
 
     def answer(command):
         nonlocal erased
         if command == b"UID SEARCH UID 5":
-            return b"* SEARCH%s\r\nTAG OK done\r\n" % (b"" if erased else b" 5")
+            return b"* SEARCH%s\r\n%sTAG OK done\r\n" % (b"" if erased else b" 5", warning)
         if command == b"UID EXPUNGE 5":
             erased = True
             return b"* 1 EXPUNGE\r\nTAG OK done\r\n"
@@ -374,7 +377,7 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
     provider = ImapProvider("alice@example.com", keychain, host="localhost", port=server.port, allow_cleanup=True)
     provider.authenticate()
     try:
-        assert provider.trash_message(_message_id("Archive", "10", 5), None).status == "trashed"
+        assert provider.trash_message(_message_id("Archive", "10", 5), None).status == status
     finally:
         provider.close()
     sent = [line.split(b" ", 1)[1].strip() for line in server.received]

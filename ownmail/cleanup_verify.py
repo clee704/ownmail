@@ -156,10 +156,11 @@ def confirmation(owned: VerifiedCopy) -> dict:
     }
 
 
-def located(owned: VerifiedCopy, live_id: str) -> VerifiedCopy:
-    """Add the UIDVALIDITY to an older IMAP copy whose ID has only a folder and UID."""
+def located(owned: VerifiedCopy, live_id: str, identity: str) -> VerifiedCopy:
+    """Add the UIDVALIDITY, and Gmail's message ID, to an older IMAP copy whose ID has only a folder and UID."""
     if live_imap.names_saved(live_id, owned.provider_id):
-        return replace(owned, provider_id=live_id, identity=live_id)
+        gmail = isinstance(identity, str) and re.fullmatch(r"gmail:[0-9a-f]+", identity)
+        return replace(owned, provider_id=live_id, identity=identity if gmail else live_id)
     return owned
 
 
@@ -192,7 +193,7 @@ def _legacy_copy(email_id, filename, source, provider_id, content_hash, metadata
     proof = metadata.get("confirmed")
     if not isinstance(proof, dict) or proof.get("labels_complete") is not True:
         raise UnconfirmedCopy(owned)
-    confirmed = located(owned, proof.get("provider_id")) if imap else owned
+    confirmed = located(owned, proof.get("provider_id"), proof.get("identity")) if imap else owned
     if imap and confirmed is owned:
         raise UnconfirmedCopy(owned)  # Without a UIDVALIDITY, the proof names no single message
     if {key: value for key, value in proof.items() if key != "confirmed_at"} != confirmation(confirmed):

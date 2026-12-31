@@ -701,7 +701,7 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
     if source.get("type") != "gmail_api":
         print("Error: Cleanup authorization requires a configured Gmail API source.")
         if source.get("type") == "imap":
-            print(f"  An IMAP source other than Gmail needs allow_cleanup: true in the config: '{source_name}'")
+            print(f"  An IMAP source needs allow_cleanup: true in the config: '{source_name}'")
         return False
     print(f"Cleanup authorization: {source['name']} ({source['account']})", flush=True)
     print(
@@ -726,12 +726,9 @@ def cmd_authorize_cleanup(config: dict, source_name: str) -> bool:
 
 def _connect_imap_for_cleanup(source: dict, *, apply: bool):
     """Sign in to an IMAP source that cleanup supports; print the reason on failure."""
-    from ownmail.providers.imap import GMAIL_IMAP_HOST, ImapProvider
+    from ownmail.providers.imap import ImapProvider
 
     allowed = source.get("allow_cleanup") is True
-    if source.get("host", GMAIL_IMAP_HOST) == GMAIL_IMAP_HOST:
-        print("Error: Cleanup of a Gmail account requires a source of type gmail_api.")
-        return None
     if apply and not allowed:
         print(f"Error: To let cleanup move mail of source '{source['name']}', set allow_cleanup: true in the config.")
         return None
@@ -1225,7 +1222,7 @@ Examples:
             "Read archived messages that have no record of a complete capture from the server again. "
             "When the contents match and no label is missing locally, record that beside the archived "
             "message so that cleanup can consider it. This changes no message, label or server "
-            "mail; for Gmail it uses the read-only login. A Gmail account needs a source of type gmail_api."
+            "mail; for the Gmail API it uses the read-only login."
         ),
     )
     prepare_cleanup_parser.add_argument("--source", required=True, help="Configured source name")
@@ -1236,7 +1233,7 @@ Examples:
         help="Preview optional server cleanup",
         description=(
             "Check archived copies and current server activity. Preview is the default; "
-            "--apply moves eligible messages to server Trash. For Gmail it uses the separate "
+            "--apply moves eligible messages to server Trash. For the Gmail API it uses the separate "
             "credential from authorize-cleanup and never opens consent automatically; an IMAP "
             "source needs allow_cleanup: true in the config."
         ),

@@ -64,11 +64,11 @@ Inbox and unfinished outgoing messages hold their thread's server copies in
 place; Trash and Spam do not. Uncertain thread state postpones cleanup. Eligible
 messages still enter the archive immediately.
 
-IMAP servers do not say which messages form a thread. There, a message stays in
-place while any message in Inbox or Drafts is linked to it by the Message-ID,
-In-Reply-To or References header. A reply that lost those headers is missed: the
-archive keeps the older message, and other mail programs show a gap in that
-conversation.
+IMAP servers other than Gmail do not say which messages form a thread. There, a
+message stays in place while any message in Inbox or Drafts is linked to it by the
+Message-ID, In-Reply-To or References header. A reply that lost those headers is
+missed: the archive keeps the older message, and other mail programs show a gap in
+that conversation.
 
 For example, a reply can be archived while the message it answers remains in
 Inbox. Both stay available in the mail client until the thread clears. A later
@@ -104,10 +104,10 @@ unadvertised state may be unavailable through either provider. See the
 requests moves to server Trash. Each run rechecks current evidence, including
 after an interruption. Legacy captures without complete durable metadata remain
 held until `ownmail prepare-cleanup --source NAME` confirms them against the
-server. Gmail accounts need the Gmail API; cleanup refuses Gmail over IMAP.
+server.
 
 An IMAP source is changed only if its configuration has `allow_cleanup: true`.
-Downloads and previews keep their read-only Gmail login. The explicit
+Downloads and previews keep their read-only Gmail API login. The explicit
 `authorize-cleanup --source NAME` command requests `gmail.modify` through Google
 consent and stores a separate cleanup credential. That scope includes broad
 mailbox and sending permissions; ownmail uses cleanup access to verify and move

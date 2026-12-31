@@ -239,16 +239,6 @@ def test_imap_apply_needs_the_setting_before_it_signs_in(imap_cli, monkeypatch, 
     imap_cli.runner.assert_not_called()
 
 
-@pytest.mark.parametrize("command", ["cleanup", "prepare-cleanup"])
-def test_gmail_over_imap_is_refused_before_it_signs_in(imap_cli, monkeypatch, capsys, command):
-    imap_cli.source.update(host="imap.gmail.com")
-    with pytest.raises(SystemExit) as error:
-        invoke(monkeypatch, command, "--source", "mail")
-    assert error.value.code == 1
-    assert "requires a source of type gmail_api" in capsys.readouterr().out
-    imap_cli.keychain.assert_not_called()
-
-
 @pytest.mark.parametrize("step", ["authenticate", "verify_cleanup_account"])
 @pytest.mark.parametrize(
     "error,text",

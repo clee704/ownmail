@@ -32,6 +32,12 @@ def mail(name, **headers):
     return ("\r\n".join(lines) + f"\r\n\r\nBody of {name}").encode()
 
 
+def warned(mailbox, answer):
+    """An answer to which the server adds a warning."""
+    mailbox.untagged_responses["NO"] = [b"Some messages could not be searched"]
+    return answer
+
+
 class Mailbox:
     """An IMAP server in memory, with hooks to interfere before or after a command."""
 
@@ -42,7 +48,7 @@ class Mailbox:
         self.validity = dict.fromkeys(self.attributes, "10")
         self.read_only = set()
         self.selected = self.copied = None
-        self.untagged = {}  # Responses that the server adds on its own
+        self.untagged_responses = {}  # As in imaplib: what the server adds on its own
         self.writable = False
         self.commands = []
         self.before = lambda command, args: None
@@ -75,7 +81,7 @@ class Mailbox:
         if not readonly and name in self.read_only:
             raise imaplib.IMAP4.readonly("not writable")
         self.selected, self.writable = name, not readonly
-        self.untagged.clear()
+        self.untagged_responses.clear()
         self.commands.append(("select", name))
         return "OK", [str(len(self.folders[name])).encode()]
 
@@ -85,15 +91,17 @@ class Mailbox:
             return code, [answer]
         if code == "EXISTS":
             return code, [str(len(self.folders[self.selected])).encode()]
-        if code in {"EXPUNGE", "NO"}:
-            return code, [self.untagged.pop(code, None)]
+        if code == "NO":
+            return code, [None]  # imaplib never returns a warning here
+        if code == "EXPUNGE":
+            return code, self.untagged_responses.pop(code, [None])
         if code == "FLAGS":
             return code, [rb"(\Seen \Answered \Flagged \Deleted \Draft)"]
         return code, [self.validity[self.selected].encode()]
 
     def uid(self, command, *args):
         self.commands.append((command, self.selected, *args))
-        self.untagged.pop("NO", None)
+        self.untagged_responses.pop("NO", None)
         self.before(command, args)
         assert self.writable or command not in CHANGES
         answer = self.transform(command, getattr(self, "_" + command)(*args))
@@ -402,7 +410,7 @@ def test_unread_inbox_headers_hold_everything(archive, damage):
     [(status, reason)] = clean(archive, mailbox)[1]
     assert status == "held"
     assert re.fullmatch(
-        "Inbox and Drafts could not be checked: IMAP "
+        "Unfinished mail could not be checked: IMAP "
         "(message headers are incomplete|fetch returned a duplicate identity)",
         reason,
     )
@@ -441,7 +449,23 @@ def test_inbox_search_that_omits_mail_holds_everything(archive, found):
     mailbox.transform = lambda command, answer: (
         ("OK", [found]) if command == "search" and mailbox.selected == "INBOX" else answer
     )
-    reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
+    reason = "Unfinished mail could not be checked: IMAP search is incomplete"
+    assert clean(archive, mailbox)[1] == [("held", reason)]
+    assert mailbox.changes() == []
+
+
+@pytest.mark.parametrize("folder", ["INBOX", "Archive"])
+@pytest.mark.parametrize("flags", [rb"(\Seen \Draft)", rb"(\Seen \Later)"])  # Searched for drafts, or read completely
+def test_search_that_the_server_warns_about_holds_the_message(archive, folder, flags):
+    mailbox = Mailbox()
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    ordinary = mailbox.response
+    mailbox.response = lambda code: (code, [flags]) if code == "FLAGS" else ordinary(code)
+    mailbox.transform = lambda command, answer: (
+        warned(mailbox, answer) if command == "search" and mailbox.selected == folder else answer
+    )
+    reason = "Unfinished mail could not be checked: IMAP search is incomplete"
     assert clean(archive, mailbox)[1] == [("held", reason)]
     assert mailbox.changes() == []
 
@@ -457,10 +481,10 @@ def test_mail_erased_during_the_inbox_search_does_not_hide_a_reply(archive):
         if command == "search" and mailbox.selected == "INBOX" and mailbox.changes():
             mailbox.folders["INBOX"].pop(known)
             mailbox.add("INBOX", mail("reply", in_reply_to="<two@example.test>"))
-            mailbox.untagged["EXPUNGE"] = b"1"
+            mailbox.untagged_responses["EXPUNGE"] = [b"1"]
 
     mailbox.after = replace_known
-    reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
+    reason = "Unfinished mail could not be checked: IMAP search is incomplete"
     assert clean(archive, mailbox)[1] == [("trashed", None), ("held", reason)]
 
 
@@ -655,7 +679,9 @@ def test_original_that_can_still_be_in_its_folder_stops_the_run(archive, command
         elif change == "failed search":
             mailbox._search = lambda *args: ("NO", [b"unavailable"])
         elif change == "search warning":
-            mailbox._search = lambda *args: (mailbox.untagged.update(NO=b"incomplete"), ("OK", [b""]))[1]
+            mailbox.transform = lambda command, answer: (
+                warned(mailbox, ("OK", [b""])) if command == "search" else answer
+            )
         return status, [None]
 
     setattr(mailbox, "_" + command, keep)
@@ -769,10 +795,10 @@ def test_source_without_permission_can_only_be_previewed(archive, mailbox):
     assert mailbox.changes() == []
 
 
-def test_gmail_over_imap_is_refused_under_any_host_name(mailbox):
+def test_gmail_under_another_host_name_is_refused(mailbox):
     mailbox.features += " X-GM-EXT-1"
     provider = connect(mailbox)
-    with pytest.raises(LiveLookupError, match="type gmail_api"):
+    with pytest.raises(LiveLookupError, match="needs host: imap.gmail.com"):
         provider.verify_cleanup_account()
     assert not provider.check_thread_protection(_message_id("Archive", "10", 1)).allows_cleanup
     assert provider.trash_message(_message_id("Archive", "10", 1), None).status == "held"

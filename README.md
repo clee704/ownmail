@@ -167,9 +167,9 @@ ownmail cleanup --source personal
 ```
 
 Cleanup verifies the owned contents and capture metadata, the account, and
-current message and thread activity. On IMAP, a message is held while any message
-in Inbox or Drafts is linked to it. Cleanup reports held messages and failures
-with reasons. Local contents and labels stay unchanged.
+current message and thread activity. On an IMAP server other than Gmail, a message
+is held while any message in Inbox or Drafts is linked to it. Cleanup reports held
+messages and failures with reasons. Local contents and labels stay unchanged.
 
 Messages saved by earlier versions, or with `active_downloads` off, have no record
 of a complete capture and are held until the server confirms them. This reads each
@@ -179,8 +179,9 @@ of them from the server again and changes nothing there:
 ownmail prepare-cleanup --source personal
 ```
 
-To enable apply for an IMAP source, set `allow_cleanup: true` on it in the
-configuration. A Gmail account needs a Gmail API source; authorize cleanup for it:
+To enable apply for an IMAP source, including Gmail over IMAP, set
+`allow_cleanup: true` on it in the configuration. For a Gmail API source, authorize
+cleanup:
 
 ```bash
 ownmail authorize-cleanup --source personal
@@ -197,7 +198,7 @@ Then explicitly request Trash moves:
 ownmail cleanup --source personal --apply
 ```
 
-For Gmail, apply uses the saved cleanup credential and never opens consent
+For the Gmail API, apply uses the saved cleanup credential and never opens consent
 automatically.
 See [cleanup checks, authorization, retry behavior, and provider limits](docs/archive.md#server-cleanup).
 

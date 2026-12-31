@@ -1,9 +1,10 @@
 ---
 id: TASK-241
 title: Clean up Gmail accounts over IMAP
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31 20:52'
+updated_date: '2026-12-31 21:20'
 labels:
   - gmail
   - imap
@@ -41,12 +42,44 @@ Not checked: a conversation with several members, the label Gmail reports for a 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The maintainer has chosen an option, and the choice is recorded here
+- [x] #1 The maintainer has chosen an option, and the choice is recorded here
 - [ ] #2 One approved message moved with UID MOVE to Gmail Trash is gone from All Mail and Inbox, is present in Trash with the same X-GM-MSGID, and the result is recorded without account details
 - [ ] #3 A message is held while any member of its Gmail conversation is in Inbox, is a draft, is scheduled or has an unknown label, and is released when only Sent and filed members remain
-- [ ] #4 Cleanup holds everything with a reason when All Mail is not shown in IMAP or its size equals a documented folder-size limit
-- [ ] #5 Gmail cleanup never sets the Deleted flag and never expunges
-- [ ] #6 Mail saved earlier under a label folder is matched to its All Mail copy by X-GM-MSGID and full contents, or stays held with a reason
-- [ ] #7 Preview changes nothing, and apply needs allow_cleanup on the source
-- [ ] #8 README, docs/archive.md and docs/philosophy.md no longer say that Gmail over IMAP is refused
+- [x] #4 Cleanup holds everything with a reason when All Mail is not shown in IMAP or its size equals a documented folder-size limit
+- [x] #5 Gmail cleanup never sets the Deleted flag and never expunges
+- [x] #6 Mail saved earlier under a label folder is matched to its All Mail copy by X-GM-MSGID and full contents, or stays held with a reason
+- [x] #7 Preview changes nothing, and apply needs allow_cleanup on the source
+- [x] #8 README, docs/archive.md and docs/philosophy.md no longer say that Gmail over IMAP is refused
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Decision: option 1. The maintainer asked for Gmail over IMAP to be supported and gave the go-ahead after the options were laid out with option 1 recommended (2026-12-31).
+
+How it works (ownmail/providers/gmail_imap_cleanup.py): only the All Mail copy is checked and moved. Before every message, all members of the X-GM-THRID conversation are read. The message is held if a member is Active, marked as deleted, or has an unknown label or flag, if Gmail's own search finds a member with in:inbox, in:drafts, in:scheduled or in:snoozed, or if Inbox, Drafts or a Scheduled folder shows one. The move is one UID MOVE, and the result is read back by X-GM-MSGID in Trash and All Mail.
+
+Decision for AC 6: a copy saved from a label folder stays held. Matching it to All Mail would need a new saved identity, and All Mail is shown by default.
+
+Checked read-only against a real Gmail account with a temporary archive:
+- prepare-cleanup confirmed all recent messages, and a preview found them eligible. New downloads needed no confirmation.
+- Every Inbox message that was tried was held, and so was an ID from a label folder.
+- Only EXAMINE, SEARCH and FETCH were sent. A preview took about 1.3 seconds per message.
+- X-GM-MSGID finds a message in Trash.
+
+Independent reviews by GPT-6.3 Astra, Claude Fable and Gemini 4 Neon. Changed after them:
+- A search result with a warning from the server is refused. The first version checked for the warning in a way that never worked on a real connection. The same fault was in the cleanup of other servers, see TASK-236.
+- A member in All Mail that is marked as deleted holds the conversation. Before, it was ignored, also when it had an unknown flag.
+- A limit size is accepted only when All Mail had the same size or one message more when it was last opened. Before, a limit that the owner turned on during a run could pass.
+- "Gmail did not move the message" is reported only if All Mail still has the original UID. A message that another client moved back stops the run.
+- The docs said that the message ID is compared again before the move, and that a run stops for a hidden All Mail or a limit size. The first is wrong, and the second is true only at the start; later messages are held.
+
+Not changed:
+- The message ID is not compared again just before the move. UIDVALIDITY is checked, and a UID names the same message for as long as it stays the same.
+- A flag update that arrives together with the last label check is not used. A change can always arrive between that check and the move.
+- A Gmail proof that was edited by hand into the sidecar of another server's message shows the message as ready in the preview, but it is then held.
+
+Open:
+- AC 2 needs approval to move one real message.
+- AC 3 is covered by tests, and the Inbox and filed cases were seen on the real account. The account had no draft, scheduled or Sent message, so what Gmail reports for those is unverified. A draft is caught by its flag, its label, Gmail's search or the Drafts folder. Scheduled mail is caught only by Gmail's search or a Scheduled folder.
+<!-- SECTION:NOTES:END -->
