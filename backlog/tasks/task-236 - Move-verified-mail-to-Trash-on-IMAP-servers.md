@@ -4,7 +4,7 @@ title: Move verified mail to Trash on IMAP servers
 status: In Progress
 assignee: []
 created_date: '2026-12-31 04:13'
-updated_date: '2026-12-31 04:52'
+updated_date: '2026-12-31 05:13'
 labels:
   - imap
   - cleanup
@@ -63,4 +63,15 @@ Apply is allowed per source with allow_cleanup: true. An IMAP password already a
 Tested against an in-memory IMAP server and a TLS test server. No mail on a real server was moved.
 
 Open: whether iCloud counts its 30 days from the message date (criterion 7). docs/archive.md says that this is unverified. Testing it moves one real message to Trash, which needs the maintainer's approval.
+
+Three model reviews found that the first version could report a move that did not happen, could fill Trash with copies when a server refuses the next step, and could miss links through mail that was not indexed yet. The server must now confirm each move, a refusal after a copy stops the run, and an incomplete index or folder list holds everything.
+
+Review findings that were not followed, with the reason:
+
+- Read the contents a second time in the writable session. A UID keeps naming the same message while the UIDVALIDITY is the same, the contents were compared moments earlier, and a gap before the move would remain.
+- Repeat the check of the archived file between opening the folder and the move, or the flags between copy and delete. This narrows the gap by one or two requests and cannot close it. docs/archive.md says that each check is an observation and not a lock.
+- Compare the UIDVALIDITY that downloads recorded for short IDs. prepare-cleanup compares the full contents, so a wrong UID cannot be confirmed.
+- Follow links through mail that is not archived. docs/archive.md lists this limit.
+
+The review also led to TASK-239.
 <!-- SECTION:NOTES:END -->
