@@ -7,9 +7,9 @@ from pathlib import Path
 
 from ownmail import roles
 from ownmail.cleanup_verify import CleanupHold, index_path, iter_candidate_ids, verify_local
-from ownmail.live import LiveLookupError
+from ownmail.live import IdentityLost, LiveLookupError
 from ownmail.providers.base import ConnectionLost
-from ownmail.threads import linked_identifiers, message_identifiers
+from ownmail.threads import inputs_version, linked_identifiers, message_identifiers
 
 
 def match_remote(owned, current):
@@ -34,17 +34,20 @@ class _ActiveLinks:
     def __init__(self, archive_root, db_path):
         self._archive_root = archive_root
         self._db_path = db_path
-        self._active = None
+        self._read = None  # What the links were computed from
         self._linked = frozenset()
 
     def require_none(self, active, raw):
-        if active != self._active:
-            try:
-                index = index_path(Path(self._archive_root).resolve(strict=True), self._db_path)
+        try:
+            index = index_path(Path(self._archive_root).resolve(strict=True), self._db_path)
+            current = (active, inputs_version(index))  # A download can add messages during the run
+            if current != self._read:
                 self._linked = linked_identifiers(index, active)
-            except (OSError, sqlite3.Error, ValueError, TypeError) as error:
-                raise CleanupHold("Conversation links could not be read from the archive index") from error
-            self._active = active
+                self._read = current
+        except LookupError as error:
+            raise CleanupHold("Conversation links are incomplete; run ownmail rebuild --threads-only") from error
+        except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+            raise CleanupHold("Conversation links could not be read from the archive index") from error
         if not self._linked.isdisjoint(message_identifiers(raw)):
             raise CleanupHold("Linked to a message in Inbox or Drafts")
 
@@ -153,7 +156,7 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
                     else:
                         summary["errors"] += 1
                         stop = status == "denied"
-            except CleanupHold as error:
+            except (CleanupHold, IdentityLost) as error:
                 summary["held"] += 1
                 status, reason = "held", str(error)
             except LiveLookupError:

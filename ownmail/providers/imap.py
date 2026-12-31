@@ -68,7 +68,10 @@ def _request(name: str):
         try:
             return method(self, *args, **kwargs)
         except imaplib.IMAP4.readonly:
-            raise  # A kind of abort, but the connection still works
+            # A kind of abort, but the connection still works. imaplib would refuse
+            # every command until the next select.
+            self.untagged_responses.pop("READ-ONLY", None)
+            raise
         except (OSError, imaplib.IMAP4.abort) as e:
             # The answer to a timed-out command can still arrive. The next command would
             # take it as its own, and a message could be saved under the ID of another.
@@ -340,10 +343,12 @@ class ImapProvider(EmailProvider):
         except (LiveLookupError, imaplib.IMAP4.error) as error:
             return replace(result, status="held", reason=str(error))
         try:
-            problem = self._cleanup.move(message_id)
-        except (LiveLookupError, imaplib.IMAP4.error):
-            problem = "IMAP cleanup outcome is unconfirmed; recheck before retrying"
-        return replace(result, reason=problem) if problem else replace(result, status="trashed")
+            status, reason = self._cleanup.move(message_id)
+        except imaplib.IMAP4.error:
+            status, reason = "denied", "The IMAP server rejected a cleanup command; recheck before retrying"
+        except LiveLookupError:
+            status, reason = "uncertain", "IMAP cleanup outcome is unconfirmed; recheck before retrying"
+        return replace(result, status=status, reason=reason)
 
     def authenticate(self) -> None:
         """Connect and authenticate with the IMAP server."""

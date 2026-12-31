@@ -1223,8 +1223,8 @@ Examples:
         description=(
             "Read archived messages that have no record of a complete capture from the server again. "
             "When the contents match and no label is missing locally, record that beside the archived "
-            "message so that cleanup can consider it. This uses the read-only login and changes no "
-            "message, label or server mail. A Gmail account needs a source of type gmail_api."
+            "message so that cleanup can consider it. This changes no message, label or server "
+            "mail; for Gmail it uses the read-only login. A Gmail account needs a source of type gmail_api."
         ),
     )
     prepare_cleanup_parser.add_argument("--source", required=True, help="Configured source name")

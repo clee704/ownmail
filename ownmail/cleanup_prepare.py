@@ -13,7 +13,7 @@ from ownmail.cleanup_verify import (
     located,
     verify_local,
 )
-from ownmail.live import LiveLookupError
+from ownmail.live import IdentityLost, LiveLookupError
 from ownmail.providers.base import ConnectionLost
 
 
@@ -66,10 +66,12 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
         settled = False
         for owned in batch:
             current = results.get(owned.provider_id, LiveLookupError("Live lookup failed"))
-            if isinstance(current, Exception):
+            if isinstance(current, Exception) and not isinstance(current, IdentityLost):
                 fail(owned.email_id, "The server could not return this message")
                 continue
             try:
+                if isinstance(current, IdentityLost):
+                    raise CleanupHold(str(current))
                 _confirm(archive_root, source, owned.email_id, current, db_path)
             except OSError as error:
                 fail(owned.email_id, f"The proof could not be saved: {error.strerror}")

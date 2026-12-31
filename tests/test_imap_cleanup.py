@@ -2,6 +2,8 @@
 
 import imaplib
 import re
+import sqlite3
+from contextlib import closing
 from unittest.mock import MagicMock
 
 import pytest
@@ -20,7 +22,7 @@ from tests.test_cleanup_prepare import save_legacy
 from tests.test_live_sync import owned_rows, sync
 
 CHANGES = {"move", "copy", "store", "expunge"}
-MOVE, UIDPLUS = "IMAP4rev1 MOVE", "IMAP4rev1 UIDPLUS"
+MOVE, UIDPLUS, BOTH = "IMAP4rev1 MOVE", "IMAP4rev1 UIDPLUS", "IMAP4rev1 MOVE UIDPLUS"
 
 
 def mail(name, **headers):
@@ -39,7 +41,7 @@ class Mailbox:
         self.folders = {name: {} for name in self.attributes}  # Folder -> {uid: (raw, flags)}
         self.validity = dict.fromkeys(self.attributes, "10")
         self.read_only = set()
-        self.selected = self.copied = None
+        self.selected = self.copied = self.erased = None
         self.writable = False
         self.commands = []
         self.before = lambda command, args: None
@@ -78,6 +80,9 @@ class Mailbox:
     def response(self, code):
         if code == "COPYUID":
             answer, self.copied = self.copied, None
+            return code, [answer]
+        if code == "EXPUNGE":
+            answer, self.erased = self.erased, None
             return code, [answer]
         if code == "FLAGS":
             return code, [rb"(\Seen \Answered \Flagged \Deleted \Draft)"]
@@ -128,7 +133,7 @@ class Mailbox:
     def _copy(self, uid, folder):
         if int(uid) in self.folders[self.selected]:
             new = self.add(folder[1:-1], self.folders[self.selected][int(uid)][0])
-            self.copied = f"10 {uid} {new}".encode()
+            self.copied = f"10 {uid} {new}".encode() if "UIDPLUS" in self.features else None
         return "OK", [None]
 
     def _store(self, uid, action, flags):
@@ -142,7 +147,8 @@ class Mailbox:
 
     def _move(self, uid, folder):
         self._copy(uid, folder)
-        del self.folders[self.selected][int(uid)]
+        if self.folders[self.selected].pop(int(uid), None):
+            self.erased = b"1"
         return "OK", [None]
 
 
@@ -179,7 +185,7 @@ def archive(tmp_path):
     return EmailArchive(tmp_path / "archive")
 
 
-@pytest.fixture(params=[MOVE, UIDPLUS])
+@pytest.fixture(params=[MOVE, UIDPLUS, BOTH])
 def mailbox(request):
     return Mailbox(request.param)
 
@@ -259,6 +265,39 @@ def test_reply_protects_older_mail_that_only_a_filed_message_connects(archive):
     assert mailbox.contents()["Trash"] == [mail("unrelated")]
 
 
+def test_message_archived_during_a_run_completes_the_links_of_the_next_one(archive):
+    mailbox = Mailbox()
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    capture(archive, mailbox)
+    mailbox.add("INBOX", mail("last", in_reply_to="<middle@example.test>"))
+
+    def download(command, args):
+        if command == "move":
+            mailbox.after = lambda command, args: None
+            [(left, _)] = mailbox.folders["Archive"].values()
+            name = "one" if left == mail("one") else "two"
+            uid = mailbox.add("Sent", mail("middle", in_reply_to=f"<{name}@example.test>"))
+            state = mailbox.selected, mailbox.writable
+            assert sync(archive, connect(mailbox))["error_count"] == 0
+            mailbox.selected, mailbox.writable = state
+            del mailbox.folders["Sent"][uid]
+
+    mailbox.after = download
+    assert [status for status, _ in clean(archive, mailbox)[1]][:2] == ["trashed", "held"]
+
+
+def test_incomplete_link_index_holds_everything(archive):
+    mailbox = Mailbox()
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    with closing(sqlite3.connect(archive.archive_dir / "ownmail.db")) as conn, conn:
+        conn.execute("DELETE FROM thread_inputs")
+    reason = "Conversation links are incomplete; run ownmail rebuild --threads-only"
+    assert clean(archive, mailbox)[1] == [("held", reason)]
+    assert mailbox.changes() == []
+
+
 @pytest.mark.parametrize("folder", ["INBOX", "Drafts"])
 def test_reply_that_arrives_during_a_run_protects_the_next_message(archive, folder):
     mailbox = Mailbox()
@@ -320,6 +359,7 @@ def test_ordinary_folders_are_searched_for_drafts_again_after_a_while(archive, m
         lambda rows: [(rows[0][0], rows[0][1][:-1]), *rows[1:]],
         lambda rows: [(rows[0][0].replace(b"UID ", b"ID "), rows[0][1]), *rows[1:]],
         lambda rows: [(rows[0][0].replace(b"UID 2", b"UID 9"), rows[0][1]), *rows[1:]],
+        lambda rows: [*rows, (rows[0][0][:-4] + b"{2}", b"\r\n"), b")"],
     ],
 )
 def test_unread_inbox_headers_hold_everything(archive, damage):
@@ -332,15 +372,57 @@ def test_unread_inbox_headers_hold_everything(archive, damage):
         (answer[0], damage(answer[1])) if command == "fetch" and mailbox.selected == "INBOX" else answer
     )
     [(status, reason)] = clean(archive, mailbox)[1]
-    assert (status, reason) == ("held", "Inbox and Drafts could not be checked: IMAP message headers are incomplete")
+    assert status == "held"
+    assert re.fullmatch(
+        "Inbox and Drafts could not be checked: IMAP "
+        "(message headers are incomplete|fetch returned a duplicate identity)",
+        reason,
+    )
     assert mailbox.changes() == []
+
+
+@pytest.mark.parametrize(
+    "row", [b'1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] "")', b'1 (BODY[HEADER.FIELDS ()] "" UID 2)']
+)
+def test_inbox_message_without_link_headers_can_be_answered_with_an_empty_string(archive, row):
+    mailbox = Mailbox()
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    assert mailbox.add("INBOX", mail("bare", message_id=None)) == 2
+    mailbox.transform = lambda command, answer: (
+        ("OK", [row]) if command == "fetch" and mailbox.selected == "INBOX" else answer
+    )
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
+def test_inbox_search_that_omits_mail_holds_everything(archive):
+    mailbox = Mailbox()
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.add("INBOX", mail("reply", in_reply_to="<filed@example.test>"))
+    mailbox.transform = lambda command, answer: (
+        ("OK", [b""]) if command == "search" and mailbox.selected == "INBOX" else answer
+    )
+    reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
+    assert clean(archive, mailbox)[1] == [("held", reason)]
+    assert mailbox.changes() == []
+
+
+@pytest.mark.parametrize("attribute", [r"\Sent", r"\Junk", r"\Trash"])
+def test_inbox_stays_active_when_the_server_marks_it_for_another_use(archive, attribute):
+    mailbox = Mailbox()
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.add("INBOX", mail("reply", in_reply_to="<filed@example.test>"))
+    mailbox.attributes["INBOX"] = attribute
+    assert clean(archive, mailbox)[1] == [("held", "Linked to a message in Inbox or Drafts")]
 
 
 def test_changed_uidvalidity_never_moves_the_message_that_has_the_uid_now(archive, mailbox):
     uid = mailbox.add("Archive", mail("filed"))
     capture(archive, mailbox)
     mailbox.validity["Archive"] = "11"
-    assert clean(archive, mailbox)[1][0][0] == "error"
+    assert clean(archive, mailbox)[1] == [("held", "IMAP UIDVALIDITY changed; prior identity is unverified")]
 
     # The folder can also be rebuilt between the checks and the move
     mailbox.validity["Archive"] = "10"
@@ -395,6 +477,20 @@ def test_copies_and_shared_message_ids_are_judged_one_by_one(archive, mailbox):
     assert sorted(mailbox.contents()["Trash"]) == sorted([copy, namesake])
 
 
+@pytest.mark.parametrize("command", ["capability", "list", "select", "search", "fetch"])
+def test_connection_lost_while_checking_stops_the_run(archive, command):
+    mailbox = Mailbox()
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    capture(archive, mailbox)
+
+    def lose(*args, **kwargs):
+        raise ConnectionLost("The connection to the mail server ended")
+
+    setattr(mailbox, "_" + command if command in {"search", "fetch"} else command, lose)
+    assert clean(archive, mailbox)[1] == [("error", "The connection to the mail server ended")]
+
+
 @pytest.mark.parametrize("command", ["copy", "store", "expunge"])
 @pytest.mark.parametrize("moment", ["before", "after"])
 def test_lost_connection_never_loses_the_message(archive, command, moment):
@@ -427,34 +523,76 @@ def test_lost_connection_never_loses_the_message(archive, command, moment):
 
 
 @pytest.mark.parametrize(
-    "command,answer,reason",
+    "command,status,reason",
     [
-        ("move", ("NO", [b"refused"]), "refused the move"),
-        ("copy", ("NO", [b"refused"]), "refused the copy"),
-        ("store", ("NO", [b"refused"]), "did not remove the original"),
-        ("expunge", ("NO", [b"refused"]), None),
+        ("move", "uncertain", "refused the move"),
+        ("copy", "uncertain", "refused the copy"),
+        ("store", "denied", "did not remove the original"),
+        ("expunge", "denied", "only marked as deleted"),
     ],
 )
-def test_refused_command_is_not_reported_as_a_move(archive, command, answer, reason):
+def test_refused_command_is_not_reported_as_a_move(archive, command, status, reason):
     mailbox = Mailbox(MOVE if command == "move" else UIDPLUS)
-    mailbox.add("Archive", mail("filed"))
+    messages = [mail("one"), mail("two")]
+    for raw in messages:
+        mailbox.add("Archive", raw)
     capture(archive, mailbox)
-    setattr(mailbox, "_" + command, lambda *args: answer)
-    result, [(status, detail)] = clean(archive, mailbox)
-    assert (status, result["trashed"], result["errors"]) == ("uncertain", 0, 1)
-    assert (reason or "can still be in its folder") in detail
-    assert mailbox.contents()["Archive"] == [mail("filed")]
+    setattr(mailbox, "_" + command, lambda *args: ("NO", [b"refused"]))
+    result, events = clean(archive, mailbox)
+    # Once a copy was made, going on would add a copy of every message to Trash
+    tried = 1 if status == "denied" else 2
+    assert (len(events), result["trashed"], result["errors"]) == (tried, 0, tried)
+    assert all(event[0] == status and reason in event[1] for event in events)
+    assert mailbox.contents()["Archive"] == messages
+    assert len(mailbox.contents()["Trash"]) == (1 if status == "denied" else 0)
     assert mailbox.changes()[-1][0] == command
 
 
-@pytest.mark.parametrize("copied", [None, b"10 7 8", b"10 1:2 8:9", b"malformed"])
+@pytest.mark.parametrize("command", ["move", "copy", "store", "expunge"])
+def test_rejected_command_stops_the_run(archive, command):
+    mailbox = Mailbox(MOVE if command == "move" else UIDPLUS)
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    capture(archive, mailbox)
+
+    def reject(*args):
+        raise imaplib.IMAP4.error("BAD command")
+
+    setattr(mailbox, "_" + command, reject)
+    reason = "The IMAP server rejected a cleanup command; recheck before retrying"
+    assert clean(archive, mailbox)[1] == [("denied", reason)]
+
+
+def test_message_that_vanishes_before_the_move_is_not_reported_as_moved(archive, mailbox):
+    uid = mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.copied, mailbox.erased = f"10 {uid} 9".encode(), b"1"  # Left from an earlier command
+
+    def vanish(command, args):
+        if command in CHANGES:
+            mailbox.folders["Archive"].pop(uid, None)
+
+    mailbox.before = vanish
+    result, [(status, reason)] = clean(archive, mailbox)
+    assert (status, result["trashed"], result["errors"]) in {("uncertain", 0, 1), ("denied", 0, 1)}
+    assert "did not confirm" in reason
+    assert mailbox.contents()["Trash"] == []
+
+
+@pytest.mark.parametrize("copied", [None, "10 7 8", "10 1:2 8:9", "0 {uid} 0", "malformed"])
 def test_original_stays_without_proof_of_the_copy(archive, copied):
     mailbox = Mailbox(UIDPLUS)
     mailbox.add("Archive", mail("filed"))
+    mailbox.add("Archive", mail("next"))
     capture(archive, mailbox)
-    mailbox.after = lambda command, args: command == "copy" and setattr(mailbox, "copied", copied)
+
+    def answer(command, args):
+        if command == "copy":
+            mailbox.copied = copied and copied.format(uid=args[0]).encode()
+
+    mailbox.after = answer
     [(status, reason)] = clean(archive, mailbox)[1]
-    assert status == "uncertain"
+    assert status == "denied"
     assert "did not confirm the copy" in reason
     assert [command[0] for command in mailbox.changes()] == ["copy"]
     assert mailbox.folders["Archive"][1] == (mail("filed"), set())
@@ -466,6 +604,9 @@ def test_original_stays_without_proof_of_the_copy(archive, copied):
         ({}, "IMAP4rev1", "lists neither MOVE nor UIDPLUS"),
         ({"Trash": ""}, MOVE, "it marks 0"),  # A folder that is only called Trash
         ({"Bin": r"\Trash"}, MOVE, "it marks 2"),
+        ({"Trash": r"\Trash \All"}, MOVE, "it marks 0"),
+        ({"Drafts": r"\Archive", "INBOX": r"\Noselect"}, MOVE, "shows no Inbox"),
+        ({"Drafts": r"\Noselect"}, MOVE, "shows no Drafts"),
     ],
 )
 def test_server_that_cannot_move_safely_stops_the_run(archive, attributes, features, reason):
@@ -529,9 +670,9 @@ def test_source_without_permission_can_only_be_previewed(archive, mailbox):
     assert mailbox.changes() == []
 
 
-def test_gmail_over_imap_is_refused(mailbox):
-    provider = ImapProvider("reader@example.test", MagicMock(), host="imap.gmail.com", allow_cleanup=True)
-    provider._conn = mailbox
+def test_gmail_over_imap_is_refused_under_any_host_name(mailbox):
+    mailbox.features += " X-GM-EXT-1"
+    provider = connect(mailbox)
     with pytest.raises(LiveLookupError, match="type gmail_api"):
         provider.verify_cleanup_account()
     assert not provider.check_thread_protection(_message_id("Archive", "10", 1)).allows_cleanup
@@ -583,12 +724,19 @@ def test_older_copy_is_confirmed_in_its_sidecar_and_then_moved(archive, mailbox,
 
 @pytest.mark.parametrize(
     "field,value",
-    [("source_name", "other"), ("content_hash", "0" * 64), ("provider_id", "Archive:1"), ("provider_id", None)],
+    [
+        ("source_name", "other"),
+        ("content_hash", "0" * 64),
+        ("provider_id", "Archive:1"),
+        ("provider_id", None),
+        ("both IDs", "Archive:1"),
+    ],
 )
 def test_wrong_confirmation_is_refused_and_can_be_replaced(archive, mailbox, older, field, value):
     assert prepare(archive, mailbox)[0]["confirmed"] == 1
     metadata = sidecar.read_metadata(older[1])
-    metadata["confirmed"][field] = value
+    for name in ("provider_id", "identity") if field == "both IDs" else (field,):
+        metadata["confirmed"][name] = value
     sidecar.write_metadata(older[1], metadata)
     assert clean(archive, mailbox)[1][0][0] == "held"
     assert prepare(archive, mailbox)[0]["confirmed"] == 1
@@ -598,7 +746,7 @@ def test_wrong_confirmation_is_refused_and_can_be_replaced(archive, mailbox, old
 def test_confirmation_is_not_valid_in_a_rebuilt_folder(archive, mailbox, older):
     assert prepare(archive, mailbox)[0]["confirmed"] == 1
     mailbox.validity["Archive"] = "11"
-    assert clean(archive, mailbox)[1][0][0] == "error"
+    assert clean(archive, mailbox)[1] == [("held", "IMAP UIDVALIDITY changed; prior identity is unverified")]
     assert mailbox.changes() == []
 
 
@@ -630,5 +778,29 @@ def test_saved_uidvalidity_must_still_be_current(archive, mailbox):
     mailbox.add("Archive", raw)
     for number, validity in enumerate(("10", "9")):
         save_legacy(archive, connect(mailbox), f"Archive:1@{validity}", labels=("Archive",), raw=raw + b" " * number)
+    result, events = prepare(archive, mailbox)
+    assert (result["confirmed"], result["held"], result["errors"]) == (1, 1, 0)
+    assert ("held", "IMAP UIDVALIDITY changed; prior identity is unverified") in events
+
+
+def test_copies_from_rebuilt_folders_do_not_stop_the_preparation(archive, mailbox, monkeypatch):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    raw = mail("older")
+    mailbox.add("Archive", raw)
+    for number, validity in enumerate(("8", "9", "10")):
+        save_legacy(archive, connect(mailbox), f"Archive:1@{validity}", labels=("Archive",), raw=raw + b" " * number)
     result, _ = prepare(archive, mailbox)
-    assert (result["confirmed"], result["errors"]) == (1, 1)
+    assert (result["checked"], result["errors"]) == (3, 0)
+
+
+@pytest.mark.parametrize("command", ["list", "select"])
+def test_command_that_the_server_rejects_is_reported_by_the_preparation(archive, mailbox, older, command):
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+
+    def reject(*args, **kwargs):
+        raise imaplib.IMAP4.error("BAD command")
+
+    provider.verify_cleanup_account = lambda: setattr(mailbox, command, reject)
+    result = prepare_cleanup(archive.archive_dir, source(provider), provider)
+    assert (result["confirmed"], result["errors"]) == (0, 1)

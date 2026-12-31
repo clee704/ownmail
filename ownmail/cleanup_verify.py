@@ -193,6 +193,8 @@ def _legacy_copy(email_id, filename, source, provider_id, content_hash, metadata
     if not isinstance(proof, dict) or proof.get("labels_complete") is not True:
         raise UnconfirmedCopy(owned)
     confirmed = located(owned, proof.get("provider_id")) if imap else owned
+    if imap and confirmed is owned:
+        raise UnconfirmedCopy(owned)  # Without a UIDVALIDITY, the proof names no single message
     if {key: value for key, value in proof.items() if key != "confirmed_at"} != confirmation(confirmed):
         raise UnconfirmedCopy(owned)
     return confirmed

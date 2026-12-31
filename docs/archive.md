@@ -311,9 +311,10 @@ remain held, even if their label list is empty, until `prepare-cleanup` confirms
 them. Cleanup does not replace local labels with server labels or modify owned
 files.
 
-An IMAP server can be cleaned up when it lists the MOVE or UIDPLUS extension and
-marks exactly one folder with the `\Trash` attribute. A Gmail account needs a
-source of type `gmail_api`; cleanup refuses Gmail over IMAP.
+An IMAP server can be cleaned up when it lists the MOVE or UIDPLUS extension,
+marks exactly one folder with the `\Trash` attribute, and has an Inbox and a Drafts
+folder that ownmail recognizes. A Gmail account needs a source of type `gmail_api`;
+cleanup refuses Gmail over IMAP.
 
 ### Confirming older messages
 
@@ -326,7 +327,8 @@ ownmail prepare-cleanup --source personal
 ```
 
 The command reads every message that has no evidence of a complete capture. For
-Gmail it uses the existing `gmail.readonly` login. It confirms a message when all
+Gmail it uses the existing `gmail.readonly` login; for IMAP, the password of the
+source. It confirms a message when all
 of these are true:
 
 - The server returns the same message ID and identical contents for the account.
@@ -352,8 +354,8 @@ then run the command again. Mail from `import`, and mail that `scan` added witho
 a capture record, has no server message ID and stays held.
 
 You can stop the command with Ctrl-C. The next run continues with the messages
-that are not confirmed yet. It stops when a full batch of 50 messages fails, for
-example without a network connection or free disk space.
+that are not confirmed yet. It stops when a full batch of messages fails (50 for
+Gmail, 25 for IMAP), for example without a network connection or free disk space.
 
 ### Authorizing cleanup
 
@@ -425,8 +427,10 @@ flags once more, and moves that one UID:
   original `\Deleted` and erases that one UID with `UID EXPUNGE`. A plain
   `EXPUNGE`, which would also erase other messages marked as deleted, is never used.
 
-Afterward it checks that the UID is gone from the folder. A lost connection stops
-the run. If it was lost during the copy method, one of these can remain:
+Afterward it checks that the UID is gone from the folder. A move that the server
+does not confirm is reported as uncertain. A lost connection stops the run, and so
+does a refusal after the copy, because each further message would leave another copy
+in Trash. If the copy method stops halfway, one of these can remain:
 
 - A copy in Trash with the original still in its folder. The next run copies the
   message again, so Trash holds it twice.
@@ -482,17 +486,20 @@ Provider limits:
   linked to it by the `Message-ID`, `In-Reply-To`, or `References` header.
   Archived messages complete the links, for example when a reply names only the
   message before it. Inbox and Drafts are listed again before every message. A
-  failed or incomplete check keeps the message held.
+  failed or incomplete check keeps the message held, and so does an index in which
+  some messages have no [grouping inputs](#thread-grouping).
 
 The IMAP check misses a linked message in these cases:
 
 - The reply has none of these headers, or its mail program changed them.
-- A message between the two is neither archived nor named in the reply.
+- The reply does not name the message, and a message between the two is not
+  archived or has a malformed identifier.
 - The reply is in another account, or in a folder other than Inbox and Drafts.
 - The message is unfinished but saved in an ordinary folder. Its `\Draft` and
   `$SubmitPending` flags count, but ordinary folders are searched for them at most
   every five minutes. [Special-use folder roles](https://www.rfc-editor.org/rfc/rfc6154.html#section-2)
-  are optional, so a server may not mark the folder where such mail is saved.
+  are optional, so a server may not mark the folder where such mail is saved. This
+  also applies to a second Drafts folder, for example one with a localized name.
 
 After a miss, the archive still has the moved message. Other mail programs show
 the conversation without it.

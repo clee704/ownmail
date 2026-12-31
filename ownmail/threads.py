@@ -149,10 +149,22 @@ def _read_inputs(conn: sqlite3.Connection) -> list[tuple]:
     return [(email_id, message_id, json.loads(refs), json.loads(irt)) for email_id, message_id, refs, irt in rows]
 
 
+def inputs_version(db_path) -> tuple:
+    """A value that changes when messages or their inputs are added to the index."""
+    with closing(sqlite3.connect(Path(db_path).as_uri() + "?mode=ro", uri=True)) as conn:
+        return conn.execute("SELECT (SELECT COUNT(*) FROM emails), COUNT(*), MAX(rowid) FROM thread_inputs").fetchone()
+
+
 def linked_identifiers(db_path, identifiers) -> frozenset[str]:
-    """Add every identifier that indexed messages connect to the given ones."""
+    """Add every identifier that indexed messages connect to the given ones.
+
+    Raises:
+        LookupError: Some messages have no inputs, so a connection can be missing
+    """
     by_identifier: dict[str, list[frozenset[str]]] = {}
     with closing(sqlite3.connect(Path(db_path).as_uri() + "?mode=ro", uri=True)) as conn:
+        if conn.execute("SELECT 1 FROM emails WHERE email_id NOT IN (SELECT email_id FROM thread_inputs)").fetchone():
+            raise LookupError("Messages without thread inputs")
         for _, message_id, references, in_reply_to in _read_inputs(conn):
             connected = frozenset([*([message_id] if message_id else []), *references, *in_reply_to])
             for identifier in connected:

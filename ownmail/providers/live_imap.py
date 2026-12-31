@@ -9,12 +9,13 @@ semantics.
 """
 
 import base64
+import imaplib
 import json
 import re
 from dataclasses import dataclass, replace
 
 from ownmail import capture, roles
-from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot, message_state
+from ownmail.live import IdentityLost, LiveLookupError, LiveMessage, LiveSnapshot, message_state
 from ownmail.providers.base import ConnectionLost
 
 _STRING = r'"(?:[^"\\]|\\.)*"|[^\s()"]+'
@@ -55,7 +56,7 @@ class _FolderState:
     roles: frozenset[str]
     unfinished: bool = False
     uncertain: bool = False
-    marked_trash: bool = False  # The server itself calls it Trash; the role can come from the name
+    marked_trash: bool = False  # The server itself calls it Trash and nothing else; the role can come from the name
 
 
 def _unquote(value):
@@ -87,6 +88,8 @@ def _folders(provider):
         if not current_roles:
             role = roles.role_for_imap_folder(name, flags, "" if delimiter == "NIL" else _unquote(delimiter))
             current_roles = {role} if role else set()
+        if name.upper() == "INBOX":
+            current_roles = {roles.INBOX}  # Also when the server marks it for another use
         unknown = {
             flag
             for flag in attributes
@@ -95,7 +98,10 @@ def _folders(provider):
             and roles.role_for_imap_folder("", flag, "") is None
         }
         found[name] = _FolderState(
-            frozenset(current_roles), "\\scheduled" in attributes, bool(unknown), "\\trash" in attributes
+            frozenset(current_roles),
+            "\\scheduled" in attributes,
+            bool(unknown),
+            "\\trash" in attributes and current_roles == {roles.TRASH},
         )
     if set(provider._active_exclude_folders) - found.keys():
         raise LiveLookupError("An Active exclusion names an unavailable IMAP folder")
@@ -110,7 +116,8 @@ def _quote(folder):
 
 def _select(provider, folder, *, readonly=True):
     status, count = provider._conn.select(_quote(folder), readonly=readonly)
-    provider._live_selected_empty = status == "OK" and count == [b"0"]
+    known = status == "OK" and count and isinstance(count[-1], bytes) and re.fullmatch(rb"[0-9]+", count[-1])
+    provider._live_selected_count = int(count[-1]) if known else None
     if status != "OK":
         raise LiveLookupError("IMAP folder selection failed")
     status, data = provider._conn.response("UIDVALIDITY")
@@ -124,7 +131,7 @@ def _select(provider, folder, *, readonly=True):
 def _uids(provider, criterion="ALL"):
     status, data = provider._conn.uid("search", None, criterion)
     # Some servers omit SEARCH data in mailboxes confirmed empty by SELECT.
-    if status == "OK" and data == [None] and getattr(provider, "_live_selected_empty", False):
+    if status == "OK" and data == [None] and getattr(provider, "_live_selected_count", None) == 0:
         return []
     if status != "OK" or not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], bytes):
         raise LiveLookupError("IMAP search is incomplete")
@@ -581,7 +588,12 @@ def read_saved_messages(provider, provider_ids):
     A short ID has no UIDVALIDITY, so in a rebuilt folder it can name another message.
     """
     result, message_ids, current = {}, {}, {}
-    folders = _folders(provider)
+    try:
+        folders = _folders(provider)
+    except ConnectionLost:
+        raise
+    except Exception as error:
+        raise LiveLookupError("IMAP folder listing failed") from error
     for provider_id in provider_ids:
         locator = saved_locator(provider_id)
         if locator is None:
@@ -595,7 +607,7 @@ def read_saved_messages(provider, provider_ids):
             if folder not in current:
                 current[folder] = _select(provider, folder)
             message_ids[provider_id] = _message_id(folder, validity or current[folder], uid)
-        except LiveLookupError as error:
+        except (LiveLookupError, imaplib.IMAP4.error) as error:
             result[provider_id] = error
     messages = read_messages(provider, list(message_ids.values())) if message_ids else {}
     return result | {provider_id: messages[message_id] for provider_id, message_id in message_ids.items()}
@@ -631,7 +643,7 @@ def read_messages(provider, message_ids):
                 result.update(dict.fromkeys(ids.values()))
                 continue
             if _select(provider, folder) != validity:
-                raise LiveLookupError("IMAP UIDVALIDITY changed; prior identity is unverified")
+                raise IdentityLost("IMAP UIDVALIDITY changed; prior identity is unverified")
             uids = list(ids)
             for offset in range(0, len(uids), FETCH_BODY_BATCH_SIZE):
                 batch = uids[offset : offset + FETCH_BODY_BATCH_SIZE]
@@ -703,7 +715,7 @@ def read_message(provider, message_id: str) -> LiveMessage | None:
         if isinstance(result, Exception):
             raise result
         return result
-    except LiveLookupError:
+    except (LiveLookupError, ConnectionLost):
         raise
     except Exception as error:
         raise LiveLookupError("IMAP live lookup failed") from error

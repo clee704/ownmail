@@ -354,7 +354,10 @@ def test_cleanup_moves_a_message_over_a_connection_without_move(server_for, auth
             return b"* 1 EXPUNGE\r\nTAG OK done\r\n"
         return {
             b"CAPABILITY": b"* CAPABILITY IMAP4rev1 UIDPLUS\r\nTAG OK done\r\n",
-            b'LIST "" *': b'* LIST () "/" Archive\r\n* LIST (\\Trash) "/" "Deleted Messages"\r\nTAG OK done\r\n',
+            b'LIST "" *': (
+                b'* LIST () "/" INBOX\r\n* LIST (\\Drafts) "/" Drafts\r\n* LIST () "/" Archive\r\n'
+                b'* LIST (\\Trash) "/" "Deleted Messages"\r\nTAG OK done\r\n'
+            ),
             b'SELECT "Archive"': b"* 1 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-WRITE] done\r\n",
             b'EXAMINE "Archive"': b"* 0 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-ONLY] done\r\n",
             b"UID FETCH 5 (UID FLAGS)": b"* 1 FETCH (UID 5 FLAGS (\\Seen))\r\nTAG OK done\r\n",
@@ -388,4 +391,4 @@ def test_read_only_folder_leaves_the_connection_open(server_for, authority, prov
     provider.authenticate()
     with pytest.raises(imaplib.IMAP4.readonly):
         provider._conn.select('"Archive"', readonly=False)
-    assert provider._conn.select('"Archive"', readonly=True)[0] == "OK"
+    assert provider._conn.list()[0] == "OK"
