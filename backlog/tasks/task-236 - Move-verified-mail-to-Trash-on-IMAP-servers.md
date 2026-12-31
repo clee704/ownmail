@@ -47,7 +47,7 @@ This moves server mail, so it lands through a PR.
 - [x] #2 A message is moved only after folder, UIDVALIDITY and UID still name it and its full contents match the owned copy
 - [x] #3 Older mail with only a folder and UID can be confirmed by prepare-cleanup, which reads the server and changes only sidecars
 - [x] #4 Mail in Inbox, Drafts, Trash or Spam, with an unknown state, or linked to such Inbox or Drafts mail under the chosen rule is held
-- [x] #5 The move uses UID MOVE, or UID COPY and UID EXPUNGE of the single message when only UIDPLUS is listed; with neither, or without one clear Trash folder, the source is held
+- [x] #5 The move uses UID MOVE, or UID COPY and UID EXPUNGE of the single message when the server does not list MOVE; without UIDPLUS, or without one clear Trash folder, the source is held
 - [x] #6 Tests cover a changed UIDVALIDITY, a reused UID, a message moved to another folder, duplicate Message-IDs, copies in several folders, and a connection lost between copy and expunge
 - [ ] #7 Trash retention is documented for iCloud and mailbox.org, including whether iCloud counts from the message date
 - [x] #8 Cleanup stays a preview by default and needs a separate opt-in for each IMAP source
@@ -64,7 +64,7 @@ Tested against an in-memory IMAP server and a TLS test server. No mail on a real
 
 Open: whether iCloud counts its 30 days from the message date (criterion 7). docs/archive.md says that this is unverified. Testing it moves one real message to Trash, which needs the maintainer's approval.
 
-Three model reviews found that the first version could report a move that did not happen, could fill Trash with copies when a server refuses the next step, and could miss links through mail that was not indexed yet. The server must now confirm each move, a refusal after a copy stops the run, and an incomplete index or folder list holds everything.
+Three model reviews found that the first version could report a move that did not happen, could fill Trash with copies when a server refuses the next step, and could miss links through mail that was not indexed yet. The server must now confirm each move, a refusal after a copy stops the run, an indexed message without thread inputs holds everything, and a folder list without Inbox or Drafts stops the run.
 
 Review findings that were not followed, with the reason:
 
@@ -74,4 +74,15 @@ Review findings that were not followed, with the reason:
 - Follow links through mail that is not archived. docs/archive.md lists this limit.
 
 The review also led to TASK-239.
+
+A second review of the fixes led to requiring UIDPLUS also when the server lists MOVE. Without it, the only proof of a move is an EXPUNGE response, which the server also sends when another client erases the message.
+
+Findings of the second review that were not followed, with the reason:
+
+- Accept weaker proof from a server that lists UIDPLUS but does not report where a message went. That would bring back reports of moves that did not happen. Such a move counts as an error, and docs/archive.md says so.
+- Handle servers with contradictory folder attributes, such as \Trash with \All, or \Drafts with \Junk. No such server is known.
+- Hold the message when the identical saved copy has a local ID. The contents must match byte for byte, so that copy replaces the server's.
+- Avoid the short hold when another client erases a message during the Inbox or Drafts search. The next candidate reads the folder again.
+
+The second review also led to TASK-240.
 <!-- SECTION:NOTES:END -->
