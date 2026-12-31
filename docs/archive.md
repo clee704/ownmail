@@ -478,8 +478,8 @@ whether the message was moved, the run stops. Cleanup never marks a Gmail messag
 trashes or permanently deletes the message.
 
 These messages also stay on the server: those that ownmail saved from a label folder
-because All Mail was not shown at the time, and those saved before Gmail gave All Mail
-a new UIDVALIDITY.
+because All Mail was not shown at the time, and those whose saved ID has an earlier
+UIDVALIDITY of All Mail.
 
 ### Thread protection for server cleanup
 

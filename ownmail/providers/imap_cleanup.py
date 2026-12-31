@@ -91,8 +91,7 @@ class ImapCleanup:
         if uids is not None:
             return uids
         uids = []
-        found = live_imap._uids(provider, complete=True)
-        for message in live_imap._metadata_messages(provider, folder, validity, state, found):
+        for message in live_imap._folder_messages(provider, folder, state, complete=True):
             if isinstance(message, Exception):
                 raise message
             if message.state not in {"eligible", "discarded"}:

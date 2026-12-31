@@ -454,18 +454,53 @@ def test_inbox_search_that_omits_mail_holds_everything(archive, found):
     assert mailbox.changes() == []
 
 
-@pytest.mark.parametrize("folder", ["INBOX", "Archive"])
-@pytest.mark.parametrize("flags", [rb"(\Seen \Draft)", rb"(\Seen \Later)"])  # Searched for drafts, or read completely
-def test_search_that_the_server_warns_about_holds_the_message(archive, folder, flags):
+@pytest.mark.parametrize("criterion,flag", [("DRAFT", r"\Draft"), ("KEYWORD $submitpending", "$SubmitPending")])
+def test_draft_that_a_search_misses_with_a_warning_is_found(archive, criterion, flag):
     mailbox = Mailbox()
     mailbox.add("Archive", mail("filed"))
     capture(archive, mailbox)
-    ordinary = mailbox.response
-    mailbox.response = lambda code: (code, [flags]) if code == "FLAGS" else ordinary(code)
+    mailbox.add("Archive", mail("reply", in_reply_to="<filed@example.test>"), flag)
+    ordinary = mailbox._search
+    mailbox._search = lambda _, searched: (
+        warned(mailbox, ("OK", [b""])) if searched == criterion else ordinary(_, searched)
+    )
+    assert clean(archive, mailbox)[1][0] == ("held", "Linked to a message in Inbox or Drafts")
+    assert mailbox.changes() == []
+
+
+def test_flag_update_during_a_search_is_not_a_second_row_of_the_message(archive):
+    mailbox = Mailbox()
+    uid = mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    updates = []  # imaplib keeps these until the next fetch, or until a folder is opened
+    ordinary = mailbox._search
+
+    def search(_, criterion):
+        if criterion != "DRAFT":
+            return ordinary(_, criterion)
+        updates.append(f"1 (UID {uid} FLAGS ())".encode())
+        return warned(mailbox, ordinary(_, criterion))
+
+    mailbox._search = search
+    mailbox.before = lambda command, _: updates.clear() if command == "select" else None
+    mailbox.transform = lambda command, answer: ("OK", updates + answer[1]) if command == "fetch" else answer
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
+@pytest.mark.parametrize("folder", ["INBOX", "Archive"])
+def test_complete_search_with_a_warning_holds_the_message(archive, folder):
+    mailbox = Mailbox()
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    ordinary = mailbox.response  # An unknown flag, so an ordinary folder is read completely
+    mailbox.response = lambda code: (code, [rb"(\Seen \Later)"]) if code == "FLAGS" else ordinary(code)
     mailbox.transform = lambda command, answer: (
         warned(mailbox, answer) if command == "search" and mailbox.selected == folder else answer
     )
-    reason = "Unfinished mail could not be checked: IMAP search is incomplete"
+    reason = (
+        "Unfinished mail could not be checked: "
+        "The IMAP server gave a warning with a search, so the result can be incomplete"
+    )
     assert clean(archive, mailbox)[1] == [("held", reason)]
     assert mailbox.changes() == []
 

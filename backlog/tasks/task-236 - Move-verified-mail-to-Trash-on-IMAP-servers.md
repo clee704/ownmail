@@ -89,4 +89,12 @@ The second review also led to TASK-240.
 A third review, of those fixes only, found four cases where a server's warning or partial answer was not noticed: headers sent as NIL, mail erased during the Inbox search, a refused MOVE that reports a copy, and a final check that fails after a copy. The first two now hold the message and the last two stop the run.
 
 The Gemini review of TASK-241 found that the check for a server's warning after a search never worked on a real connection: imaplib's response("NO") always returns nothing, and the test server in memory did not behave like that. Every search that cleanup relies on now refuses a result with such a warning, and a test runs the check over a real connection. Downloads still accept the warning, because a server can send it for another reason, such as a nearly full account.
+
+GPT-6.3 Astra reviewed that fix. Changed after it, on master:
+
+- The folder is opened again before the complete read that follows a refused search. Without this, a flag update that arrived during the search looked like a second row of the message, and the message was held for no reason.
+- The reason now says that the server gave a warning, so an owner can see that the cause may be something else, such as a nearly full account.
+- The tests now put a warning on each of the two draft searches separately. Before, one of them could lose its check without a failing test.
+
+Not changed: prepare-cleanup and the reading of the candidate itself still accept a search with a warning. A message that is missed there is reported as absent and stays on the server. On Gmail, a missed Scheduled folder can let prepare-cleanup confirm a scheduled message, but that only records that the contents match. Cleanup checks the conversation again, and refuses a search with a warning, before it moves anything.
 <!-- SECTION:NOTES:END -->

@@ -135,7 +135,7 @@ def _uids(provider, criterion="ALL", *, complete=False):
     status, data = provider._conn.uid("search", None, criterion)
     # imaplib clears earlier warnings before each command, and its response() never returns one
     if complete and provider._conn.untagged_responses.get("NO"):
-        raise LiveLookupError("IMAP search is incomplete")
+        raise LiveLookupError("The IMAP server gave a warning with a search, so the result can be incomplete")
     # Some servers omit SEARCH data in mailboxes confirmed empty by SELECT.
     if status == "OK" and data == [None] and getattr(provider, "_live_selected_empty", False):
         return []
@@ -308,9 +308,9 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     return {uid: found.get(uid, LiveLookupError("IMAP fetch is incomplete")) for uid in uids}
 
 
-def _folder_messages(provider, folder, folder_state, *, on_checked=None, criterion="ALL"):
+def _folder_messages(provider, folder, folder_state, *, on_checked=None, criterion="ALL", complete=False):
     validity = _select(provider, folder)
-    uids = _uids(provider, criterion)
+    uids = _uids(provider, criterion, complete=complete)
     yield from _metadata_messages(provider, folder, validity, folder_state, uids, on_checked=on_checked)
 
 
