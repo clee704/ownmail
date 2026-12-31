@@ -138,12 +138,17 @@ Keep `ownmail serve` running for scheduled downloads; the browser can be closed.
 The interval is stored as `web.download_interval_minutes` in `config.yaml`.
 
 While a schedule is on, opening a message list or returning to it also starts a
-download, unless one is running or finished less than a minute ago. The saved
-list shows at once. When a download finishes, new, changed and removed messages
-appear in the open list without a reload, and your place, selected messages and
-unsent search text stay as they are. A selected message is updated after you
-clear its selection. If a download fails, the server cannot be reached or you are
-signed out, the saved list stays and a line above it says so.
+download, unless one is running or finished less than a minute ago. While the
+list stays open, ownmail asks each source with
+[Active mail](#what-gets-archived) about every 30 seconds whether mail entered or
+left Inbox, and downloads only the sources where it did. Changes in other folders
+and to read or starred state wait for the next full download.
+
+The saved list shows at once. When a download finishes, new, changed and removed
+messages appear in the open list without a reload, and your place, selected
+messages and unsent search text stay as they are. A selected message is updated
+after you clear its selection. If a download fails, the server cannot be reached
+or you are signed out, the saved list stays and a line above it says so.
 
 ### What gets archived
 

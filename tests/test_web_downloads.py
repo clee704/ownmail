@@ -147,7 +147,7 @@ def test_spawn_failure_is_visible(configured_app):
     assert b"private path" not in response.data
 
 
-@pytest.mark.parametrize("endpoint", ["/downloads", "/downloads/check", "/downloads/schedule"])
+@pytest.mark.parametrize("endpoint", ["/downloads", "/downloads/check", "/downloads/watch", "/downloads/schedule"])
 def test_download_mutations_reject_forms(configured_app, endpoint):
     """Origins and tokens are covered for every route in test_web_csrf.py."""
     app, _ = configured_app

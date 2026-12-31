@@ -1,11 +1,14 @@
 """Tests for Gmail provider."""
 
 import base64
+from datetime import datetime
 from unittest.mock import MagicMock, patch
 
+import httplib2
 import pytest
 
 from ownmail import capture, roles
+from ownmail.live import LiveLookupError
 
 
 class TestGmailProviderInit:
@@ -773,6 +776,45 @@ class TestGmailAuthenticate(_GmailFixture):
 
             mock_flow.assert_called_once()
             assert "Token refresh failed: network down" in capsys.readouterr().out
+
+    @pytest.mark.parametrize("expired", [True, False])
+    def test_quick_checks_never_ask_for_consent_or_save_a_token(self, expired):
+        """A token that Google no longer accepts fails the check instead."""
+        from google.auth.exceptions import RefreshError
+        from google.oauth2.credentials import Credentials
+
+        from ownmail.providers.gmail import GmailProvider
+
+        creds = Credentials("access", "refresh", None, "https://token.test", "client", "secret")
+        creds.expiry = datetime(2020 if expired else 2100, 1, 1)
+        keychain = MagicMock()
+        keychain.load_gmail_token.return_value = creds
+        provider = GmailProvider(account="alice@gmail.com", keychain=keychain)
+        with (
+            patch.object(provider, "_run_oauth_flow") as consent,
+            patch("httplib2.Http.request", return_value=(httplib2.Response({"status": "401"}), b"{}")) as request,
+            patch.object(Credentials, "refresh", side_effect=RefreshError("revoked")) as refresh,
+        ):
+            provider.authenticate_saved()
+            request.assert_not_called()
+            refresh.assert_not_called()
+            with pytest.raises(RefreshError):
+                provider.check_inbox(None)
+        consent.assert_not_called()
+        keychain.save_gmail_token.assert_not_called()
+
+    def test_quick_checks_need_a_saved_token(self):
+        from ownmail.providers.gmail import GmailProvider
+
+        keychain = MagicMock()
+        keychain.load_gmail_token.return_value = None
+        provider = GmailProvider(account="alice@gmail.com", keychain=keychain)
+        with (
+            patch.object(provider, "_run_oauth_flow") as consent,
+            pytest.raises(LiveLookupError, match="No Gmail sign-in is saved"),
+        ):
+            provider.authenticate_saved()
+        consent.assert_not_called()
 
     def test_revoked_token_triggers_reauth(self, capsys):
         """A token Google has revoked should be detected and re-acquired."""

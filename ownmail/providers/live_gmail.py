@@ -321,3 +321,63 @@ def list_messages(provider, *, incremental=False, sync_state=None, is_owned=None
         return replace(result, reason=str(error))
     except Exception:
         return replace(result, reason="Gmail live enumeration failed")
+
+
+def _history_id(response) -> str:
+    history_id = response.get("historyId") if isinstance(response, dict) else None
+    if not isinstance(history_id, str) or not history_id:
+        raise LiveLookupError("Gmail history position is unavailable")
+    return history_id
+
+
+def _changes_inbox(record) -> bool:
+    """Whether a history record puts mail into Inbox or takes it out."""
+    return (
+        any("INBOX" in item["message"].get("labelIds", []) for item in record.get("messagesAdded", []))
+        # A deleted message without labels may have been in Inbox
+        or any("INBOX" in item["message"].get("labelIds", ["INBOX"]) for item in record.get("messagesDeleted", []))
+        or any(
+            "INBOX" in item.get("labelIds", [])
+            for key in ("labelsAdded", "labelsRemoved")
+            for item in record.get(key, [])
+        )
+    )
+
+
+def check_inbox(provider, position: str | None) -> tuple[bool, str]:
+    """Ask Gmail's history for Inbox changes since a history ID; read no message.
+
+    Without a usable position, the answer is that Inbox may have changed. The labelId
+    parameter is not documented to report mail that leaves Inbox, so the changes to all
+    mail are read and filtered here.
+    """
+    users = provider._service.users()
+    latest = page_token = None
+    while position is not None:
+        try:
+            response = (
+                users.history()
+                .list(
+                    userId="me",
+                    startHistoryId=position,
+                    historyTypes=["messageAdded", "messageDeleted", "labelAdded", "labelRemoved"],
+                    fields="historyId,nextPageToken,history(messagesAdded/message(id,labelIds),"
+                    "messagesDeleted/message(id,labelIds),labelsAdded(message/id,labelIds),"
+                    "labelsRemoved(message/id,labelIds))",
+                    maxResults=500,
+                    pageToken=page_token,
+                )
+                .execute()
+            )
+        except HttpError as error:
+            if error.resp.status != 404:
+                raise
+            break  # Gmail no longer has the history since then
+        # Changes made while the pages are read must be found by the next check
+        latest = latest or _history_id(response)
+        if any(_changes_inbox(record) for record in response.get("history", [])):
+            return True, latest
+        page_token = response.get("nextPageToken")
+        if not page_token:
+            return False, latest
+    return True, _history_id(users.getProfile(userId="me", fields="historyId").execute())

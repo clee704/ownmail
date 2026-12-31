@@ -1,6 +1,7 @@
 // Keep an open message list current. Opening the list, or returning to it, asks
-// the server to check for mail. When a download finishes, the rows are updated
-// in place around what the reader is viewing or has selected.
+// the server to check for mail, and later requests tell it that the list is still
+// open. When a download finishes, the rows are updated in place around what the
+// reader is viewing or has selected.
 (function() {
     var RUNNING_DELAY = 3000;
     var IDLE_DELAY = 15000;
@@ -138,18 +139,16 @@
         due = false;
         var delay = IDLE_DELAY;
         try {
-            var status = await (checking ?
-                window.ownmailRequest('/downloads/check', {
-                    method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
-                }, 'json') :
-                window.ownmailRequest('/downloads', {cache: 'no-store'}, 'json'));
+            var status = await window.ownmailRequest(checking ? '/downloads/check' : '/downloads/watch', {
+                method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'
+            }, 'json');
             checking = false;
             if (status.finished_at && status.finished_at !== shown) await refresh();
             misses = 0;
             if (status.state === 'failed') failure = 'Could not refresh all mail. ' + status.failure_reason;
             if (status.state === 'succeeded') failure = '';
             explain(failure);
-            if (status.running) delay = RUNNING_DELAY;
+            if (status.running || status.queued) delay = RUNNING_DELAY;
         } catch (error) {
             due = due || checking;
             checking = false;

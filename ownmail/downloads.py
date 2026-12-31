@@ -10,9 +10,15 @@ import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from ownmail import inbox_checks
+from ownmail.yaml_util import load_yaml
+
 _PROGRESS_PHASES = {"starting", "authenticating", "checking", "scanning", "downloading", "refreshing", "finished"}
 _MAX_PROGRESS_BYTES = 65536
 _RECENT = timedelta(minutes=1)
+_OPEN = timedelta(minutes=1)  # How long a list counts as open after its last request
+_CHECK_LIMIT = timedelta(seconds=10)  # How long a due download waits for a quick check
+_ANSWER_LIMIT = timedelta(minutes=1)  # How long the helper may take before it is replaced
 
 
 class DownloadManager:
@@ -32,6 +38,16 @@ class DownloadManager:
         self._progress_dir: tempfile.TemporaryDirectory | None = None
         self._progress_path: Path | None = None
         self._progress = self._empty_progress()
+        self._source: str | None = None  # What the latest download covers; None is every source
+        self._all_finished_at: datetime | None = None
+        self._failures: dict[str | None, str] = {}  # Reasons that no later download has cleared
+        self._queue: list[str | None] = []
+        self._list_seen_at: datetime | None = None
+        self._helper: inbox_checks.InboxHelper | None = None
+        self._helper_sources: list[dict] = []
+        self._asked_at: datetime | None = None  # While the helper is checking
+        self._next_check: datetime | None = None
+        self._helper_failures = 0
         self._interval = 0
         self.set_interval(interval_minutes)
 
@@ -47,17 +63,38 @@ class DownloadManager:
             self._reap()
             if self._stopped or not self._config_path or self._process is not None:
                 return False
-            started = self._launch()
+            started = self._launch(None)
             self._ensure_thread()
             self._condition.notify_all()
             return started
 
     def start_if_due(self) -> bool:
-        """Start a download for an opened message list, unless one finished in the last minute or the schedule is off."""
+        """Download for an opened message list, unless one finished in the last minute or the schedule is off.
+
+        Mail that arrives during the download must count as a change in the next quick
+        check, so a helper that has not checked yet does so before the download starts.
+        """
         with self._condition:
             self._reap()
-            recent = self._finished_at and datetime.now(timezone.utc) - self._finished_at <= _RECENT
-            return bool(self._interval) and not recent and self.start_download()
+            now = datetime.now(timezone.utc)
+            self._list_seen_at = now
+            recent = self._all_finished_at and now - self._all_finished_at <= _RECENT
+            running = self._process is not None and self._source is None
+            waiting = None in self._queue
+            due = bool(self._config_path and self._interval) and not (self._stopped or recent or running or waiting)
+            if due:
+                self._queue.append(None)
+            self._advance(now)
+            self._ensure_thread()
+            self._condition.notify_all()
+            return due
+
+    def keep_checking(self) -> None:
+        """Note that a message list is still open, which keeps the quick checks of Inbox going."""
+        with self._condition:
+            self._list_seen_at = datetime.now(timezone.utc)
+            self._ensure_thread()
+            self._condition.notify_all()
 
     def set_interval(self, minutes: int) -> None:
         """Change the interval; zero disables future scheduled downloads."""
@@ -65,6 +102,8 @@ class DownloadManager:
             raise ValueError("Download interval must be a nonnegative integer.")
         with self._condition:
             self._interval = minutes
+            if not minutes:
+                self._queue.clear()
             self._schedule(datetime.now(timezone.utc))
             self._condition.notify_all()
 
@@ -76,6 +115,7 @@ class DownloadManager:
             return {
                 "available": self._config_path is not None,
                 "running": self._process is not None,
+                "queued": bool(self._queue),
                 "state": self._state,
                 "interval_minutes": self._interval,
                 "started_at": self._started_at.isoformat() if self._started_at else None,
@@ -89,6 +129,8 @@ class DownloadManager:
         with self._condition:
             self._stopped = True
             self._next_run = None
+            self._queue.clear()
+            self._stop_helper()
             self._condition.notify_all()
             thread = self._thread
             process = self._process
@@ -125,10 +167,15 @@ class DownloadManager:
             else None
         )
 
-    def _launch(self) -> bool:
+    def _launch(self, source: str | None) -> bool:
+        if self._asked_at is not None:
+            self._stop_helper()
         self._started_at = datetime.now(timezone.utc)
         self._finished_at = None
-        self._next_run = None
+        self._source = source
+        if source is None:
+            self._next_run = None
+            self._queue.clear()
         self._progress = self._empty_progress()
         self._progress["phase"] = "starting"
         try:
@@ -147,18 +194,15 @@ class DownloadManager:
                     "download",
                     "--progress-file",
                     str(self._progress_path),
+                    *([] if source is None else [f"--source={source}"]),
                 ],
                 stdin=subprocess.DEVNULL,
                 # The server sends SIGINT on shutdown; avoid receiving it twice.
                 start_new_session=os.name != "nt",
             )
         except OSError:
-            self._state = "failed"
-            self._finished_at = datetime.now(timezone.utc)
-            self._progress["phase"] = "finished"
             self._progress["failure_reason"] = "Could not start the downloader. Restart ownmail serve and try again."
-            self._cleanup_progress()
-            self._schedule(self._finished_at)
+            self._finish("failed")
             return False
         self._state = "running"
         return True
@@ -171,17 +215,34 @@ class DownloadManager:
             return
         self._read_progress()
         self._process = None
-        self._state = {0: "succeeded", 75: "busy"}.get(returncode, "failed")
-        self._finished_at = datetime.now(timezone.utc)
-        self._progress["phase"] = "finished"
         if returncode and not self._progress["failure_reason"]:
             self._progress["failure_reason"] = (
                 "Another download is already running. Try again after it finishes."
                 if returncode == 75
                 else "The downloader stopped before it finished. Check the server console and try again."
             )
+        self._finish({0: "succeeded", 75: "busy"}.get(returncode, "failed"))
+
+    def _finish(self, state: str) -> None:
+        """Record how a download ended. One source's success does not hide the failure of another."""
+        self._finished_at = datetime.now(timezone.utc)
+        self._progress["phase"] = "finished"
+        if state != "busy":
+            if self._source is None:
+                self._failures.clear()
+            self._failures.pop(self._source, None)
+            if state == "failed":
+                self._failures[self._source] = self._progress["failure_reason"]
+            elif self._failures:
+                state = "failed"
+                self._progress["failure_reason"] = list(self._failures.values())[-1]
+        self._state = state
         self._cleanup_progress()
-        self._schedule(self._finished_at)
+        if self._source is None:
+            self._all_finished_at = self._finished_at
+        # A download of one source leaves the schedule as it was, unless an interval set meanwhile waits for it.
+        if self._source is None or self._next_run is None:
+            self._schedule(self._finished_at)
 
     @staticmethod
     def _empty_progress() -> dict:
@@ -238,15 +299,84 @@ class DownloadManager:
             self._progress_dir = None
             self._progress_path = None
 
+    def _has_open_list(self, now: datetime) -> bool:
+        seen = self._list_seen_at
+        return bool(self._interval) and not self._stopped and seen is not None and now - seen <= _OPEN
+
+    def _advance(self, now: datetime) -> None:
+        """Ask for a quick check and start a download, as far as either is due."""
+        self._update_helper(now)
+        if self._process is not None:
+            return
+        scheduled = self._next_run is not None and now >= self._next_run
+        if not scheduled and not self._queue:
+            return
+        if self._asked_at is not None and now - self._asked_at < _CHECK_LIMIT:
+            return
+        self._launch(None if scheduled or None in self._queue else self._queue.pop(0))
+
+    def _update_helper(self, now: datetime) -> None:
+        """Run the helper while a list is open, and ask it for a check when none was made for a while."""
+        if not self._config_path or not self._has_open_list(now):
+            self._stop_helper()
+            return
+        if self._asked_at is not None:
+            if now - self._asked_at > _ANSWER_LIMIT:
+                self._helper_failed(now)
+            return
+        if self._process is not None or (self._next_check is not None and now < self._next_check):
+            return
+        try:
+            sources = inbox_checks.checked_sources(load_yaml(self._config_path))
+            if sources != self._helper_sources:
+                self._stop_helper()
+                if sources:
+                    self._helper = inbox_checks.InboxHelper(self._config_path, self._checked)
+                    self._helper_sources = sources
+            if self._helper is None:
+                self._next_check = now + timedelta(seconds=inbox_checks.INTERVAL)
+                return
+            self._helper.ask()
+            self._asked_at = now
+        except Exception:  # Scheduled downloads go on without quick checks
+            self._helper_failed(now)
+
+    def _checked(self, helper: inbox_checks.InboxHelper, changed: list[str] | None) -> None:
+        """Take an answer from the helper's thread; None means that the helper has ended."""
+        with self._condition:
+            if helper is not self._helper:
+                return
+            now = datetime.now(timezone.utc)
+            if changed is None:
+                self._helper_failed(now)
+            else:
+                self._asked_at = None
+                self._helper_failures = 0
+                self._next_check = now + timedelta(seconds=inbox_checks.INTERVAL)
+                self._queue.extend(source for source in changed if source not in self._queue)
+            self._condition.notify_all()
+
+    def _helper_failed(self, now: datetime) -> None:
+        self._stop_helper()
+        self._helper_failures += 1
+        self._next_check = now + timedelta(seconds=inbox_checks.retry_delay(self._helper_failures))
+
+    def _stop_helper(self) -> None:
+        if self._helper is not None:
+            self._helper.stop(at_once=self._asked_at is not None)
+        self._helper = self._asked_at = self._next_check = None
+        self._helper_sources = []
+
     def _run(self) -> None:
         with self._condition:
             while not self._stopped:
                 self._reap()
                 now = datetime.now(timezone.utc)
-                if self._next_run is not None and now >= self._next_run:
-                    self._launch()
+                self._advance(now)
                 if self._process is not None:
                     timeout = 0.25
+                elif self._has_open_list(now):
+                    timeout = 1
                 elif self._next_run is not None:
                     timeout = max(0, (self._next_run - datetime.now(timezone.utc)).total_seconds())
                 else:

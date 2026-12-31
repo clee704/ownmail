@@ -1,9 +1,10 @@
 ---
 id: TASK-244
 title: Look for changes every 30 seconds while the message list is visible
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31 22:19'
+updated_date: '2026-12-31 23:27'
 labels:
   - web
   - downloads
@@ -58,4 +59,24 @@ Points to handle:
 - The Gmail history request now asks for messageAdded only, so it does not report mail that leaves Inbox. A check must also ask for label changes and deletions.
 - The saved capture position stays in place when a run is incomplete. A check that compares with it would report changes every time, so it needs its own position.
 - For IMAP, the message count and next UID of Inbox show most arrivals and removals. Not checked: which servers also report flag changes this way (CONDSTORE).
+
+Decided by the maintainer on 2026-12-31: one helper process that stays open while a list is visible. It reads the saved sign-ins as downloads do, never opens Google's consent page, and only reports which source changed. Reads on real accounts for timing are approved. No checks run while the schedule is Off (carried over from TASK-243).
+
+Review base: 3b013a7.
+
+Built on branch feat/quick-mail-checks. It goes through a PR because it changes how credentials are read.
+- ownmail/inbox_checks.py is the helper process. It signs in with the saved credentials to every source with active_downloads and checks them side by side. DownloadManager asks it for a check every 30 seconds while a list was requested in the last minute, never during a download, and replaces it when the sources in config.yaml change.
+- Gmail: history.list with all four change types, filtered for Inbox here. The labelId parameter is not documented to report mail that leaves the label. IMAP: STATUS INBOX (MESSAGES UIDNEXT UIDVALIDITY).
+- The first check of a source has no position to compare with and counts as a change. The download for an opened list waits up to 10 seconds for that check, so mail that arrives during the download is still found.
+- A failing source is tried again after 60 seconds, then twice as long each time up to 15 minutes. A helper that ends or gives no answer for a minute is replaced with the same waits.
+- A download of one source leaves the schedule as it was.
+
+Known limits:
+- If a command-line download is running when a change is found, the download for that change ends as busy, and the change waits for the next scheduled download.
+- Read and starred state are not checked.
+
+Measured on real accounts on 2026-12-31, with read-only requests:
+- Gmail API, no change: 0.1 to 0.2 seconds, 1 request (history.list, 2 quota units). First check: 0.4 to 0.5 seconds, 2 requests (token renewal and getProfile).
+- IMAP, no change: 0.04 to 0.16 seconds, 1 command (STATUS). First check: 0.4 to 1.1 seconds, 3 commands (CAPABILITY, LOGIN, STATUS).
+- The helper with all sources: 0.2 seconds without a change, 1.6 seconds for the first check including its start, 86 MB of memory.
 <!-- SECTION:NOTES:END -->

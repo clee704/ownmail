@@ -1,6 +1,7 @@
 """An open message list follows downloads in a real browser, over a real archive."""
 
 import subprocess
+import time
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ from tests.conftest import PassthroughSanitizer
 from tests.test_conversation_lists import HELPERS as ROWS
 from tests.test_conversations import archive_of, mail
 from tests.test_csrf_browser import run_browser
-from tests.test_downloads import Clock, make_process
+from tests.test_downloads import CONFIG, Clock, Helper, make_process
 from tests.test_live_sync import sync
 
 HELPERS = (
@@ -64,6 +65,7 @@ class Mailbox:
 
     def _start(self, *args, **kwargs):
         self.starts += 1
+        self.command = args[0]
         self.process = make_process()
         return self.process
 
@@ -185,6 +187,60 @@ def test_no_download_starts_while_the_schedule_is_off(browser_node, mailbox):
         """,
     )
     assert box.starts == 0
+
+
+def test_an_open_list_shows_mail_that_a_quick_check_found(browser_node, mailbox, monkeypatch):
+    box = mailbox(mail("solo", "dee", "Lunch", "02 Jan 2024"))
+    box.config.write_text(box.config.read_text() + CONFIG)
+    helpers = []
+    monkeypatch.setattr(Helper, "started", helpers)
+    monkeypatch.setattr(downloads.inbox_checks, "InboxHelper", Helper)
+
+    def wait_for(happened):
+        deadline = time.monotonic() + 5
+        while not happened():
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+
+    def answer(count, *changed):
+        wait_for(lambda: helpers and helpers[0].asked == count)
+        helpers[0].answer(*changed)
+        wait_for(lambda: box.starts == count)
+
+    def first():
+        answer(1, "work", "home")
+        box.finish()
+
+    def arrives():
+        box.clock.current += timedelta(seconds=30)
+        answer(2, "work")
+
+    box.browse(
+        browser_node,
+        """
+        const poll = async seconds => {
+            const answer = page.waitForResponse(response => response.url().endsWith('/downloads/watch'));
+            await page.clock.fastForward(seconds * 1000);
+            return (await answer).json();
+        };
+        await page.clock.install();
+        await openList();
+        await step('first');
+        assert.equal((await poll(3)).state, 'succeeded');
+        await step('arrives');
+        assert((await poll(15)).running);
+        await step('finish');
+        await poll(3);
+        await appears(single('Dinner'));
+        // The page asked for no download by itself.
+        assert.deepEqual(await requests(), [['POST', '/downloads/check', 200]]);
+        """,
+        first=first,
+        arrives=arrives,
+        finish=lambda: box.finish(mail("dinner", "ana", "Dinner", "03 Jan 2024")),
+    )
+    assert box.starts == 2
+    assert box.command[-1] == "--source=work"
 
 
 def test_an_update_leaves_the_reader_where_they_are(browser_node, mailbox):
@@ -317,7 +373,7 @@ def test_failures_keep_the_list_and_say_so_until_it_works_again(browser_node, ma
         await gone();
 
         let status = 0;
-        await page.route('**/downloads{,/check}', route => status ?
+        await page.route('**/downloads/*', route => status ?
             route.fulfill({status, contentType: 'application/json', body: '{"error": "refused"}'}) : route.abort());
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
         await page.waitForTimeout(200);
@@ -328,7 +384,7 @@ def test_failures_keep_the_list_and_say_so_until_it_works_again(browser_node, ma
         await page.evaluate(() => window.dispatchEvent(new Event('focus')));
         await says('Could not refresh this list. You are signed out. Reload the page to sign in.');
         assert.equal((await subjects()).length, 20);
-        await page.unroute('**/downloads{,/check}');
+        await page.unroute('**/downloads/*');
         await comeBack();
         await gone();
         """,

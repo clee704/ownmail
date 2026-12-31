@@ -83,6 +83,10 @@ class EmailProvider(ABC):
         """
         ...
 
+    def authenticate_saved(self) -> None:
+        """Sign in with what is saved, without asking the user for anything."""
+        self.authenticate()
+
     @abstractmethod
     def get_all_message_ids(self) -> list[str]:
         """Get all message IDs from the mailbox.

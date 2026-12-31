@@ -779,3 +779,16 @@ def read_message(provider, message_id: str) -> LiveMessage | None:
         raise
     except Exception as error:
         raise LiveLookupError("IMAP live lookup failed") from error
+
+
+def check_inbox(provider, position: dict | None) -> tuple[bool, dict]:
+    """Compare Inbox's counts with a position; read no message.
+
+    A new message raises the next UID, and one that leaves lowers the number of messages.
+    """
+    status, data = provider._conn.status("INBOX", "(MESSAGES UIDNEXT UIDVALIDITY)")
+    text = b" ".join(part for part in data if isinstance(part, bytes)).upper()
+    current = dict(re.findall(rb"\b(MESSAGES|UIDNEXT|UIDVALIDITY) ([0-9]+)", text)) if status == "OK" else {}
+    if len(current) != 3:
+        raise LiveLookupError("IMAP Inbox status is unavailable")
+    return current != position, current
