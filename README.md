@@ -166,19 +166,21 @@ Preview which archived messages could be moved to server Trash:
 ownmail cleanup --source personal
 ```
 
-Cleanup verifies the owned contents and capture metadata, the Gmail account,
-and current message and thread activity. It reports held messages and failures
-with reasons. Local contents and labels stay unchanged; IMAP cleanup remains held.
+Cleanup verifies the owned contents and capture metadata, the account, and
+current message and thread activity. On IMAP, a message is held while any message
+in Inbox or Drafts is linked to it. Cleanup reports held messages and failures
+with reasons. Local contents and labels stay unchanged.
 
 Messages saved by earlier versions, or with `active_downloads` off, have no record
-of a complete capture and are held until Gmail confirms them. This reads each of
-them from Gmail again with the read-only login:
+of a complete capture and are held until the server confirms them. This reads each
+of them from the server again and changes nothing there:
 
 ```bash
 ownmail prepare-cleanup --source personal
 ```
 
-To enable apply for an existing Gmail API source, explicitly authorize cleanup:
+To enable apply for an IMAP source, set `allow_cleanup: true` on it in the
+configuration. A Gmail account needs a Gmail API source; authorize cleanup for it:
 
 ```bash
 ownmail authorize-cleanup --source personal
@@ -195,7 +197,8 @@ Then explicitly request Trash moves:
 ownmail cleanup --source personal --apply
 ```
 
-Apply uses the saved cleanup credential and never opens consent automatically.
+For Gmail, apply uses the saved cleanup credential and never opens consent
+automatically.
 See [cleanup checks, authorization, retry behavior, and provider limits](docs/archive.md#server-cleanup).
 
 ## Search
@@ -601,8 +604,8 @@ ownmail keeps the Chromium sandbox enabled.
 |---|---|
 | `setup` | Connect a mail source, store credentials, and install web interface dependencies; `--web` installs only the dependencies |
 | `download` | Refresh Active mail and archive eligible filed and Sent mail |
-| `cleanup --source NAME` | Preview server cleanup; `--apply` requests eligible Gmail Trash moves |
-| `prepare-cleanup --source NAME` | Confirm older Gmail copies so that cleanup can consider them |
+| `cleanup --source NAME` | Preview server cleanup; `--apply` moves eligible messages to server Trash |
+| `prepare-cleanup --source NAME` | Confirm older copies so that cleanup can consider them |
 | `authorize-cleanup --source NAME` | Grant separate Gmail cleanup access through explicit browser consent |
 | `serve` | Open the web interface |
 | `search "query"` | Search from the terminal |

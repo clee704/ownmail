@@ -4,7 +4,7 @@ title: Move verified mail to Trash on IMAP servers
 status: In Progress
 assignee: []
 created_date: '2026-12-31 04:13'
-updated_date: '2026-12-31 04:30'
+updated_date: '2026-12-31 04:52'
 labels:
   - imap
   - cleanup
@@ -43,12 +43,24 @@ This moves server mail, so it lands through a PR.
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The conversation rule chosen by the maintainer is recorded here and in docs/philosophy.md and docs/archive.md
-- [ ] #2 A message is moved only after folder, UIDVALIDITY and UID still name it and its full contents match the owned copy
-- [ ] #3 Older mail with only a folder and UID can be confirmed by prepare-cleanup, which reads the server and changes only sidecars
-- [ ] #4 Mail in Inbox, Drafts, Trash or Spam, with an unknown state, or linked to such Inbox or Drafts mail under the chosen rule is held
-- [ ] #5 The move uses UID MOVE, or UID COPY and UID EXPUNGE of the single message when only UIDPLUS is listed; with neither, or without one clear Trash folder, the source is held
-- [ ] #6 Tests cover a changed UIDVALIDITY, a reused UID, a message moved to another folder, duplicate Message-IDs, copies in several folders, and a connection lost between copy and expunge
+- [x] #1 The conversation rule chosen by the maintainer is recorded here and in docs/philosophy.md and docs/archive.md
+- [x] #2 A message is moved only after folder, UIDVALIDITY and UID still name it and its full contents match the owned copy
+- [x] #3 Older mail with only a folder and UID can be confirmed by prepare-cleanup, which reads the server and changes only sidecars
+- [x] #4 Mail in Inbox, Drafts, Trash or Spam, with an unknown state, or linked to such Inbox or Drafts mail under the chosen rule is held
+- [x] #5 The move uses UID MOVE, or UID COPY and UID EXPUNGE of the single message when only UIDPLUS is listed; with neither, or without one clear Trash folder, the source is held
+- [x] #6 Tests cover a changed UIDVALIDITY, a reused UID, a message moved to another folder, duplicate Message-IDs, copies in several folders, and a connection lost between copy and expunge
 - [ ] #7 Trash retention is documented for iCloud and mailbox.org, including whether iCloud counts from the message date
-- [ ] #8 Cleanup stays a preview by default and needs a separate opt-in for each IMAP source
+- [x] #8 Cleanup stays a preview by default and needs a separate opt-in for each IMAP source
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The provider reports the identifiers of all Inbox and Drafts mail, and the archive index completes the links between them. The index can only add a hold.
+
+Apply is allowed per source with allow_cleanup: true. An IMAP password already allows changes, so a second credential would add nothing.
+
+Tested against an in-memory IMAP server and a TLS test server. No mail on a real server was moved.
+
+Open: whether iCloud counts its 30 days from the message date (criterion 7). docs/archive.md says that this is unverified. Testing it moves one real message to Trash, which needs the maintainer's approval.
+<!-- SECTION:NOTES:END -->
