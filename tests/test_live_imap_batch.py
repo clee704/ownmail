@@ -165,6 +165,46 @@ def test_malformed_or_foreign_fetch_cannot_supply_another_messages_body(rewrite)
     assert all(isinstance(value, LiveLookupError) for value in provider.read_live_messages(ids).values())
 
 
+UPDATES = [rb"5 (FLAGS (\Seen))", rb"5 (UID 9 FLAGS (\Seen))", rb"5 (FLAGS (\Seen) UID 9)"]
+
+
+@pytest.mark.parametrize("gmail", [False, True])
+@pytest.mark.parametrize("update", [*UPDATES, rb"1 (FLAGS (\Seen))"])
+@pytest.mark.parametrize("position", ["before", "between", "after"])
+def test_flag_update_from_another_mail_program_does_not_fail_a_read(gmail, update, position):
+    provider = provider_for({"Projects": [1, 2]}, gmail=gmail)
+    ids = [_message_id("Projects", "10", uid) for uid in [1, 2]]
+
+    def add(rows):
+        at = {"before": 0, "between": len(rows) // 2, "after": len(rows)}[position]
+        return rows[:at] + [update] + rows[at:]
+
+    provider._conn.transform = add
+    assert [message.raw[-6:] for message in provider.read_live_messages(ids).values()] == [b"Body 1", b"Body 2"]
+    snapshot = provider.list_live_messages()
+    assert snapshot.complete
+    assert [message.message_id for message in snapshot.messages] == ids
+
+
+@pytest.mark.parametrize("update", [*UPDATES, rb"1 (UID 1 FLAGS ())", rb"1 (FLAGS (\Seen) UID 1)"])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        lambda rows, update: [update, *rows[2:]],
+        lambda rows, update: [update, *rows, *rows[:2]],
+        lambda rows, update: [(rows[0][0], rows[0][1][:-1]), rows[1], update, *rows[2:]],
+        lambda rows, update: [rows[0], update, *rows[1:]],
+    ],
+)
+def test_flag_update_does_not_replace_a_missing_repeated_or_cut_off_body(update, damage):
+    provider = provider_for({"Projects": [1, 2]})
+    provider._conn.transform = lambda rows: damage(rows, update)
+    message_id = _message_id("Projects", "10", 1)
+    assert isinstance(
+        provider.read_live_messages([message_id, _message_id("Projects", "10", 2)])[message_id], LiveLookupError
+    )
+
+
 def test_uidvalidity_failure_is_scoped_to_its_folder():
     provider = provider_for({"Projects": [1], "INBOX": [2]})
     provider._conn.validity["Projects"] = "11"

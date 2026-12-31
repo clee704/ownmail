@@ -1,9 +1,10 @@
 ---
 id: TASK-240
 title: Read an IMAP message when the server also sends a flag update
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-31 05:42'
+updated_date: '2026-12-31 20:58'
 labels:
   - imap
   - downloads
@@ -25,7 +26,13 @@ Reproduced through read_saved_messages with a fake connection. It is not confirm
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A FETCH row that has flags and no contents does not make the read of another message fail
-- [ ] #2 A response with a missing, repeated or cut-off body for a requested message still fails
-- [ ] #3 Tests cover an update for a requested message and one for another message, in downloads and prepare-cleanup
+- [x] #1 A FETCH row that has flags and no contents does not make the read of another message fail
+- [x] #2 A response with a missing, repeated or cut-off body for a requested message still fails
+- [x] #3 Tests cover an update for a requested message and one for another message, in downloads and prepare-cleanup
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+live_imap._fetch_many skips a FETCH row that has only flags, or only flags and the UID of a message that was not requested. The flags in it are not used: every read is an observation, and cleanup reads the flags again before a move. The older download path and the header reads of cleanup already ignored such rows. Tested with fake connections only.
+<!-- SECTION:NOTES:END -->

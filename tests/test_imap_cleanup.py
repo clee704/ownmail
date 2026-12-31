@@ -810,6 +810,15 @@ def test_older_copy_is_confirmed_in_its_sidecar_and_then_moved(archive, mailbox,
     assert clean(archive, mailbox)[1] == [("trashed", None)]
 
 
+@pytest.mark.parametrize("update", [rb"1 (FLAGS (\Seen))", rb"2 (UID 9 FLAGS (\Seen))"])
+def test_flag_update_does_not_keep_an_older_copy_unconfirmed(archive, mailbox, older, update):
+    mailbox.transform = lambda command, answer: (
+        (answer[0], [update, *answer[1], update]) if command == "fetch" else answer
+    )
+    assert prepare(archive, mailbox)[1] == [("confirmed", None)]
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
 @pytest.mark.parametrize(
     "field,value",
     [

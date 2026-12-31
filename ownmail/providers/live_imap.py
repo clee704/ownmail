@@ -28,6 +28,8 @@ _GMAIL_ROLES = {
     "\\Spam": roles.SPAM,
     "\\All": roles.ALL,
 }
+# A server can report changed flags in any response, also those of messages that were not requested
+_FLAG_UPDATE = re.compile(rb"[1-9][0-9]* \((?:UID ([1-9][0-9]*) )?FLAGS \([^()]*\)(?: UID ([1-9][0-9]*))?\)")
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
 # \Archive marks a filing place, not a state; see roles.ROLES.
@@ -279,6 +281,11 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     index = 0
     while index < len(data):
         entry = data[index]
+        update = _FLAG_UPDATE.fullmatch(entry) if isinstance(entry, bytes) else None
+        # Without more fields, a requested row looks the same
+        if update and (fields != "UID FLAGS" or int(update[1] or update[2] or 0) not in uids):
+            index += 1
+            continue
         if raw:
             if index + 1 >= len(data) or data[index + 1] != b")":
                 raise LiveLookupError("IMAP literal framing is incomplete")
