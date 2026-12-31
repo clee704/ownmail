@@ -67,7 +67,7 @@
         announce('Loading labels…');
         close.focus();
         try {
-            var data = await window.ownmailRequest(url, undefined, true);
+            var data = await window.ownmailRequest(url, undefined, 'json');
             if (current !== attempt) return;
             if (!Array.isArray(data.labels) || !data.labels.every(function(label) { return typeof label === 'string'; })) {
                 throw new Error('Could not read the saved labels.');

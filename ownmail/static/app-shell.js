@@ -17,8 +17,8 @@ var sidebar = document.getElementById('ownmail-sidebar');
 var sidebarToggle = document.getElementById('ownmail-sidebar-toggle');
 sidebarToggle.addEventListener('click', toggleSidebar);
 document.getElementById('ownmail-nav-backdrop').addEventListener('click', closeMobileNavigation);
-sidebar.querySelectorAll('a[href]').forEach(function(link) {
-    link.addEventListener('click', showLoading);
+sidebar.addEventListener('click', function(event) {
+    if (event.target.closest('a[href]')) showLoading(event);
 });
 var navigationBreakpoint = window.matchMedia('(max-width: 900px)');
 function syncNavigation() {

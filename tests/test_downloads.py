@@ -170,16 +170,45 @@ def test_completion_records_cli_outcome(manager, process, clock, returncode, sta
     assert bool(status["failure_reason"]) == (returncode != 0)
 
 
-def test_concurrent_manual_requests_start_one_child(manager):
+@pytest.mark.parametrize("method", ["start_download", "start_if_due"])
+def test_concurrent_requests_start_one_child(manager, method):
+    manager.set_interval(5)
     barrier = threading.Barrier(2)
 
     def start():
         barrier.wait(timeout=2)
-        return manager.start_download()
+        return getattr(manager, method)()
 
     with ThreadPoolExecutor(max_workers=2) as executor:
         requests = [executor.submit(start) for _ in range(2)]
         assert sorted(request.result(timeout=2) for request in requests) == [False, True]
+    downloads.subprocess.Popen.assert_called_once()
+
+
+@pytest.mark.parametrize("returncode", [0, 1, 75])
+def test_opened_list_starts_a_download_a_minute_after_the_last_one(manager, process, clock, returncode):
+    manager.set_interval(5)
+    assert manager.start_if_due()
+    assert not manager.start_if_due()
+    process.returncode = returncode
+    clock.current += timedelta(minutes=2)
+    # The request that notices the end of a download counts its minute from then.
+    assert not manager.start_if_due()
+    clock.current += timedelta(minutes=1)
+    assert not manager.start_if_due()
+    clock.current += timedelta(seconds=1)
+    process.returncode = None
+    assert manager.start_if_due()
+    assert downloads.subprocess.Popen.call_count == 2
+
+
+def test_opened_list_starts_no_download_while_the_schedule_is_off(manager, process, clock):
+    assert not manager.start_if_due()
+    manager.start_download()
+    process.returncode = 0
+    manager.snapshot()
+    clock.current += timedelta(days=1)
+    assert not manager.start_if_due()
     downloads.subprocess.Popen.assert_called_once()
 
 

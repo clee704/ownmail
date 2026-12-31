@@ -84,14 +84,14 @@ def test_search_omits_active_freshness_and_preserves_archived_rows(active_app):
     active, archived = tree.xpath('//ul[@id="ownmail-email-list"]/li')
     assert "ownmail-email-row-active" in active.get("class")
     assert "Checked" not in active.text_content()
-    assert not active.xpath('.//*[@id="active-1"]')
+    assert not active.xpath('.//*[starts-with(@id, "active-")]')
     assert not active.xpath('.//span[contains(@class, "ownmail-label")]')
     assert active.xpath(".//input[@disabled]")
     assert archived.get("class") == "ownmail-email-row"
     assert not archived.xpath(".//input[@disabled]")
     assert "Checked" not in archived.text_content()
     link = active.xpath('.//a[@class="ownmail-email-row-link"]')[0]
-    assert link.get("aria-describedby").split() == ["attachment-1"]
+    assert link.get("aria-describedby").split() == ["attachment-active-message"]
     assert archived.xpath('.//a[@class="ownmail-email-row-link"]')[0].get("aria-describedby") is None
 
 

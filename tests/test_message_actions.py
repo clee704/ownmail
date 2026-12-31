@@ -174,7 +174,7 @@ def test_mutation_sends_the_page_token_and_reads_without_one(shell_browser):
         TOKEN_FETCH
         + """
 serve([respond(200, null, {labels: []}), respond(204, null)]);
-await window.ownmailRequest('/labels/message', undefined, true);
+await window.ownmailRequest('/labels/message', undefined, 'json');
 action.request.headers = {'Content-Type': 'application/x-www-form-urlencoded'};
 assert.equal(await window.ownmailMessageAction(action), true);
 assert.deepEqual(requests.map(request => [request.method, request.url, request.token, request.type]), [

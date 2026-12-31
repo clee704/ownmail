@@ -12,6 +12,7 @@ from pathlib import Path
 
 _PROGRESS_PHASES = {"starting", "authenticating", "checking", "scanning", "downloading", "refreshing", "finished"}
 _MAX_PROGRESS_BYTES = 65536
+_RECENT = timedelta(minutes=1)
 
 
 class DownloadManager:
@@ -50,6 +51,13 @@ class DownloadManager:
             self._ensure_thread()
             self._condition.notify_all()
             return started
+
+    def start_if_due(self) -> bool:
+        """Start a download for an opened message list, unless one finished in the last minute or the schedule is off."""
+        with self._condition:
+            self._reap()
+            recent = self._finished_at and datetime.now(timezone.utc) - self._finished_at <= _RECENT
+            return bool(self._interval) and not recent and self.start_download()
 
     def set_interval(self, minutes: int) -> None:
         """Change the interval; zero disables future scheduled downloads."""

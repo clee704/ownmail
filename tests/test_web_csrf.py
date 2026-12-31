@@ -19,6 +19,7 @@ EXPIRED = "This page expired, for example because the server restarted. Reload t
 KNOWN_MUTATIONS = {
     ("POST", "/delete-forever"),
     ("POST", "/downloads"),
+    ("POST", "/downloads/check"),
     ("POST", "/downloads/schedule"),
     ("POST", "/empty-trash"),
     ("POST", "/labels/<email_id>"),

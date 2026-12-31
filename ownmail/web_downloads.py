@@ -98,6 +98,13 @@ def register_downloads(app, archive, config_path):
             return status_response(202)
         return status_response(409 if manager.snapshot()["running"] else 503)
 
+    @app.post("/downloads/check")
+    def check_for_mail():
+        """Start a download if one is due, and report the status either way."""
+        require_json()
+        manager.start_if_due()
+        return status_response()
+
     @app.post("/downloads/schedule")
     @serialize_config_writes
     def save_download_schedule():

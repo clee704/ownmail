@@ -7,27 +7,13 @@
     function load(conversation) {
         if (isLoaded(conversation)) return Promise.resolve();
         if (loading.has(conversation)) return loading.get(conversation);
-        var row = conversation.querySelector('.ownmail-email-row');
-        var status = document.getElementById('ownmail-loading-status');
-        // Fast responses need no feedback.
-        var timer = setTimeout(function() {
-            row.classList.add('ownmail-loading');
-            status.textContent = 'Opening conversation';
-        }, 200);
-        var request = window.ownmailRequest(conversation.dataset.url).then(function(response) {
-            return response.text();
-        }).then(function(markup) {
+        var request = window.ownmailRequest(conversation.dataset.url, undefined, 'text').then(function(markup) {
             conversation.querySelector('.ownmail-conversation-panel').innerHTML = markup;
             if (conversation.querySelector('.ownmail-email-checkbox input').checked) {
                 messageCheckboxes(conversation).forEach(function(cb) { cb.checked = cb.hasAttribute('data-matches'); });
             }
             updateToolbar();
-        }).finally(function() {
-            clearTimeout(timer);
-            row.classList.remove('ownmail-loading');
-            status.textContent = '';
-            loading.delete(conversation);
-        });
+        }).finally(function() { loading.delete(conversation); });
         loading.set(conversation, request);
         return request;
     }
@@ -38,8 +24,19 @@
     }
 
     function expand(conversation) {
+        var row = conversation.querySelector('.ownmail-email-row');
+        var status = document.getElementById('ownmail-loading-status');
+        // Fast responses need no feedback.
+        var timer = setTimeout(function() {
+            row.classList.add('ownmail-loading');
+            status.textContent = 'Opening conversation';
+        }, 200);
         return load(conversation).then(function() { show(conversation, true); }, function() {
             window.ownmailConnectionError('Could not open this conversation. Check the server connection and retry.');
+        }).finally(function() {
+            clearTimeout(timer);
+            row.classList.remove('ownmail-loading');
+            status.textContent = '';
         });
     }
 
@@ -52,13 +49,19 @@
     });
 
     window.ownmailConversations = {
+        load: load,
+        show: show,
+        // A row still loading its messages is about to open.
+        isOpen: function(conversation) {
+            return loading.has(conversation) || conversation.matches(':has([aria-expanded="true"])');
+        },
         expanded: function() {
             return Array.from(list.querySelectorAll('.ownmail-conversation:has([aria-expanded="true"])')).map(
-                function(conversation) { return conversation.dataset.conversation; });
+                function(conversation) { return conversation.dataset.row; });
         },
         expand: function(ids) {
             return Promise.all(Array.from(list.querySelectorAll('.ownmail-conversation')).filter(function(conversation) {
-                return ids.includes(conversation.dataset.conversation);
+                return ids.includes(conversation.dataset.row);
             }).map(expand));
         }
     };

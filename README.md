@@ -137,6 +137,14 @@ Each interval starts after a download finishes or the server restarts.
 Keep `ownmail serve` running for scheduled downloads; the browser can be closed.
 The interval is stored as `web.download_interval_minutes` in `config.yaml`.
 
+While a schedule is on, opening a message list or returning to it also starts a
+download, unless one is running or finished less than a minute ago. The saved
+list shows at once. When a download finishes, new, changed and removed messages
+appear in the open list without a reload, and your place, selected messages and
+unsent search text stay as they are. A selected message is updated after you
+clear its selection. If a download fails, the server cannot be reached or you are
+signed out, the saved list stays and a line above it says so.
+
 ### What gets archived
 
 Downloads use the original incremental archiver by default. Inbox, Drafts, Trash,

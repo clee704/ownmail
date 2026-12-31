@@ -46,20 +46,21 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
         page.on('dialog', dialog => dialog.accept());
         // State-changing requests and token refreshes, with the rejection reason if any.
         const log = [];
-        context.on('response', async response => {
+        context.on('response', response => {
             const request = response.request();
             const path = new URL(request.url()).pathname;
             if (request.method() === 'GET' && path !== '/csrf-token') return;
             const entry = [request.method(), path, response.status()];
-            const reason = await response.headerValue('X-CSRF-Rejected');
+            const reason = response.headers()['x-csrf-rejected'];
             log.push(reason ? [...entry, reason] : entry);
         });
         const requests = async () => {
             await page.waitForTimeout(100);
             return log.splice(0);
         };
+        const step = async name => assert.equal((await fetch(input.base + '/__' + name)).status, 204);
         // Swap in a freshly created app, as a restarted server would be.
-        const restart = async () => assert.equal((await fetch(input.base + '/__restart')).status, 204);
+        const restart = () => step('restart');
         const openMenu = () => page.locator('.ownmail-email-menu summary').click();
         const navigate = async action => {
             await Promise.all([page.waitForNavigation(), action()]);
@@ -123,13 +124,19 @@ def config(tmp_path):
 
 
 @contextmanager
-def serve(build):
-    """Serve build(allowed_hosts); GET /__restart replaces the app with a new one."""
+def serve(build, steps=None):
+    """Serve build(allowed_hosts); GET /__restart replaces the app with a new one, and /__<name> runs that step."""
     current = {}
 
+    def restart():
+        current["app"] = build(current["hosts"])
+
+    steps = {"restart": restart, **(steps or {})}
+
     def dispatch(environ, start_response):
-        if environ["PATH_INFO"] == "/__restart":
-            current["app"] = build(current["hosts"])
+        step = steps.get(environ["PATH_INFO"].removeprefix("/__"))
+        if step:
+            step()
             start_response("204 No Content", [])
             return [b""]
         return current["app"](environ, start_response)
@@ -146,7 +153,7 @@ def serve(build):
         thread.join()
 
 
-def run_browser(node, archive, config, sanitizer, assertions, *, conversations=False):
+def run_browser(node, archive, config, sanitizer, assertions, *, conversations=False, steps=None):
     def build(hosts):
         return create_app(
             archive,
@@ -156,7 +163,7 @@ def run_browser(node, archive, config, sanitizer, assertions, *, conversations=F
             conversations=conversations,
         )
 
-    with serve(build) as base:
+    with serve(build, steps) as base:
         result = subprocess.run(
             [
                 node,
@@ -198,12 +205,14 @@ def test_reader_actions_work_and_recover_after_restart(browser_node, spacing_san
         await navigate(() => page.locator('#ownmail-label-save').click());
         assert.deepEqual(await requests(), [['POST', '/labels/msg1', 200]]);
 
+        // Moving a message to trash opens the list, which checks for mail by itself.
+        const actions = async () => (await requests()).filter(entry => entry[1] !== '/downloads/check');
         // The open page's token predates the restart: one refresh, then success.
         await restart();
         await openMenu();
         await navigate(() => page.locator('#ownmail-reader-actions [data-reader-action="trash"]').click());
         assert.equal(new URL(page.url()).pathname, '/search');
-        assert.deepEqual(await requests(), [
+        assert.deepEqual(await actions(), [
             ['POST', '/trash/msg1', 403, 'token'], ['GET', '/csrf-token', 200], ['POST', '/trash/msg1', 204]
         ]);
 
@@ -216,7 +225,7 @@ def test_reader_actions_work_and_recover_after_restart(browser_node, spacing_san
         await openMenu();
         await navigate(() => page.locator('#ownmail-reader-actions [data-reader-action="delete-forever"]').click());
         assert.equal(new URL(page.url()).pathname, '/trash');
-        assert.deepEqual(await requests(), [
+        assert.deepEqual(await actions(), [
             ['POST', '/restore/msg1', 204], ['POST', '/trash/msg1', 204], ['POST', '/delete-forever', 204]
         ]);
         """,

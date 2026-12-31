@@ -14,13 +14,15 @@
     {% if query == 'is:active' %}{% set location.name = 'Active' %}{% endif %}
     {% for entry in label_nav.system + label_nav.user %}{% if entry.active %}{% set location.name = entry.name %}{% endif %}{% endfor %}
     <h2 class="ownmail-sr-only">{{ location.name }}</h2>
-    {% set range_text %}
+    {% set pages %}
     <span class="ownmail-toolbar-range">{{ start_idx + 1 }}&ndash;{{ start_idx + results|length }}{% if has_more or has_prev %} of {% if conversation_count is not none %}{{ conversation_count }}{% elif query %}many{% else %}{{ stats.total_emails | default(0) | int }}{% endif %}{% endif %}{% if conversation_count is not none %}<span class="ownmail-toolbar-unit"> conversation{{ '' if conversation_count == 1 else 's' }}</span>{% endif %}</span>
+    {% if has_prev %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page - 1 }}" class="ownmail-toolbar-arrow" aria-label="Previous page" title="Previous page" onclick="showLoading(event)">{{ icon('chevron-left') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-left') }}</span>{% endif %}
+    {% if has_more %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page + 1 }}" class="ownmail-toolbar-arrow" aria-label="Next page" title="Next page" onclick="showLoading(event)">{{ icon('chevron-right') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-right') }}</span>{% endif %}
     {% endset %}
     <div class="ownmail-toolbar" id="ownmail-toolbar">
         <div class="ownmail-toolbar-left">
-            {% if results %}
-            <label class="ownmail-toolbar-checkbox"><input type="checkbox" id="ownmail-select-all" aria-label="Select all {% if conversation_count is not none %}matching {% endif %}messages" onchange="toggleSelectAll(this)"></label>
+            {% if not search_error %}
+            <label class="ownmail-toolbar-checkbox"{% if not results %} hidden{% endif %}><input type="checkbox" id="ownmail-select-all" aria-label="Select all {% if conversation_count is not none %}matching {% endif %}messages" onchange="toggleSelectAll(this)"></label>
             <button type="button" id="ownmail-refresh-results" onclick="location.reload()" class="ownmail-toolbar-btn" aria-label="Refresh results" title="Refresh results">{{ icon('refresh') }}</button>
             <span class="ownmail-selection-count" id="ownmail-selection-count" role="status" hidden><span id="ownmail-selected-count">0</span>{% if conversation_count is not none %} <span id="ownmail-selected-unit">messages</span>{% endif %} selected</span>
             {% endif %}
@@ -30,11 +32,7 @@
             <button type="button" data-message-action onclick="clearSelection()" class="ownmail-toolbar-btn" aria-label="Clear selection" title="Clear selection">{{ icon('close') }}</button>
         </div>
         <div class="ownmail-toolbar-right" id="ownmail-list-controls">
-            {% if results %}
-            {{ range_text }}
-            {% if has_prev %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page - 1 }}" class="ownmail-toolbar-arrow" aria-label="Previous page" title="Previous page" onclick="showLoading(event)">{{ icon('chevron-left') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-left') }}</span>{% endif %}
-            {% if has_more %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page + 1 }}" class="ownmail-toolbar-arrow" aria-label="Next page" title="Next page" onclick="showLoading(event)">{{ icon('chevron-right') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-right') }}</span>{% endif %}
-            {% endif %}
+            <div class="ownmail-toolbar-right" data-list-part="pages">{% if results %}{{ pages }}{% endif %}</div>
             <details class="ownmail-email-menu" id="ownmail-list-menu">
                 <summary class="ownmail-email-menu-btn" aria-label="List options" title="List options">{{ icon('more') }}</summary>
                 <div class="ownmail-email-menu-dropdown">
@@ -81,8 +79,16 @@
             {% if show_fts_hint %}<p>Try quoting phrases with special characters, e.g., <code>"tpc-ds"</code></p>{% endif %}
             <p><a href="/help">Search syntax</a></p>
         </div>
-    {% elif results %}
+    {% else %}
+            <p class="ownmail-index-notice" id="ownmail-list-notice" role="status" data-finished-at="{{ downloaded_at or '' }}" hidden></p>
             {% include '_email_list.html' %}
+            <div data-list-part="empty">
+                {% if not results and query %}
+                <div class="ownmail-no-results"><h3>No results found for "{{ query }}"</h3>{% if suggestion %}<p class="ownmail-suggestion">Did you mean: <a href="/search?q={{ suggestion | urlencode }}&amp;sort={{ sort }}" onclick="showLoading(event)">{{ suggestion }}</a></p>{% endif %}<p>Try fewer search terms or <a href="/help">check the search syntax</a>.</p><a class="ownmail-empty-action" href="/">Show all mail</a></div>
+                {% elif not results %}
+                <div class="ownmail-no-results"><h3>No archived mail yet</h3><p>Messages will appear here after you sync or import mail.</p><a class="ownmail-empty-action" href="https://github.com/clee704/ownmail#quick-start">Set up your archive</a></div>
+                {% endif %}
+            </div>
             <script>
             {% include '_list_selection.html' %}
             function trashSelected() {
@@ -108,19 +114,14 @@
             }
             </script>
             <script src="/static/conversations.js"></script>
-            {% if has_prev or has_more %}
-            <div class="ownmail-toolbar ownmail-toolbar-bottom">
-                <div></div>
-                <div class="ownmail-toolbar-right">
-                    {{ range_text }}
-                    {% if has_prev %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page - 1 }}" class="ownmail-toolbar-arrow" aria-label="Previous page" title="Previous page" onclick="showLoading(event)">{{ icon('chevron-left') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-left') }}</span>{% endif %}
-                    {% if has_more %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page + 1 }}" class="ownmail-toolbar-arrow" aria-label="Next page" title="Next page" onclick="showLoading(event)">{{ icon('chevron-right') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-right') }}</span>{% endif %}
+            <div data-list-part="more-pages">
+                {% if has_prev or has_more %}
+                <div class="ownmail-toolbar ownmail-toolbar-bottom">
+                    <div></div>
+                    <div class="ownmail-toolbar-right">{{ pages }}</div>
                 </div>
+                {% endif %}
             </div>
-            {% endif %}
-    {% elif query %}
-        <div class="ownmail-no-results"><h3>No results found for "{{ query }}"</h3>{% if suggestion %}<p class="ownmail-suggestion">Did you mean: <a href="/search?q={{ suggestion | urlencode }}&amp;sort={{ sort }}" onclick="showLoading(event)">{{ suggestion }}</a></p>{% endif %}<p>Try fewer search terms or <a href="/help">check the search syntax</a>.</p><a class="ownmail-empty-action" href="/">Show all mail</a></div>
-    {% else %}
-        <div class="ownmail-no-results"><h3>No archived mail yet</h3><p>Messages will appear here after you sync or import mail.</p><a class="ownmail-empty-action" href="https://github.com/clee704/ownmail#quick-start">Set up your archive</a></div>
+            <script src="/static/list-refresh.js"></script>
     {% endif %}
 {% endblock %}

@@ -1052,6 +1052,7 @@ def create_app(
         # Server mail has no local file to move, so selection leaves it out.
         selectable = [m.email_id for m, active in matching if not (active and active["cached_view"])]
         return row | {
+            "first_id": conversation.messages[0].email_id,
             "message_count": len(conversation.messages),
             "matching_count": len(matching),
             "selectable_ids": selectable,
@@ -1117,6 +1118,8 @@ def create_app(
         # message — it's a tokenizer over one short string, so it costs nothing.
         parse_error = parse_query(query, tz=app.config.get("timezone")).error
 
+        # Read before searching, so the page notices a download that finishes meanwhile
+        downloaded_at = downloads.snapshot()["finished_at"]
         # Read before searching, so results from an older index carry the notice
         index_outdated = archive.db.has_outdated_index()
 
@@ -1179,6 +1182,7 @@ def create_app(
             search_time=search_time,
             search_error=search_error,
             index_outdated=index_outdated,
+            downloaded_at=downloaded_at,
             # The quoting hint only helps with cryptic FTS5 errors. Parse errors
             # already say what's wrong, and the hint reads as a non-sequitur next
             # to one.

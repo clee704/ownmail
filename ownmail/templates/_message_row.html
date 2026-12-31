@@ -1,7 +1,7 @@
 {# One message as a list row. key makes the element IDs unique in the page. #}
 {% from '_icons.html' import icon %}
 {% macro message_row(result, key, list_url, in_conversation=False) %}
-    <li class="ownmail-email-row{% if result.active %} ownmail-email-row-active{% endif %}{% if in_conversation %} ownmail-conversation-message{% endif %}">
+    <li class="ownmail-email-row{% if result.active %} ownmail-email-row-active{% endif %}{% if in_conversation %} ownmail-conversation-message{% endif %}"{% if not in_conversation %} data-row="{{ key }}"{% endif %}>
         <label class="ownmail-email-checkbox" onclick="event.stopPropagation()">
             <input type="checkbox" aria-label="{% if result.active and result.active.cached_view %}Manage this Active message in your mail client{% else %}Select {{ result.subject or '(No subject)' }}{% if in_conversation %} from {{ result.sender_name or result.sender or '(Unknown)' }}, {{ result.date_short }}{% endif %}{% endif %}" value="{{ result.email_id }}"{% if in_conversation %} autocomplete="off"{% if result.matches %} data-matches{% endif %}{% endif %} onclick="onCheckboxChange(event, this)"{% if result.active and result.active.cached_view %} disabled{% endif %}>
         </label>

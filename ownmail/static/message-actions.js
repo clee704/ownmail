@@ -79,17 +79,21 @@
         return send();
     };
 
-    // Bound the entire response, including JSON decoding. A late response cannot
-    // announce success after the deadline, even when abort is slow to settle.
-    window.ownmailRequest = async function(url, options, json) {
+    // Bound the entire response, including reading its body as 'json' or 'text'. A late
+    // response cannot announce success after the deadline, even when abort is slow to settle.
+    window.ownmailRequest = async function(url, options, body) {
         var controller = new AbortController();
         var timer;
         try {
             return await Promise.race([
                 (async function() {
                     var response = await window.ownmailFetch(url, Object.assign({}, options, {signal: controller.signal}));
-                    var data = json ? await response.json() : response;
-                    if (!response.ok) throw new Error(json && data && data.error || 'HTTP ' + response.status);
+                    var data = body ? await response[body]() : response;
+                    if (!response.ok) {
+                        var failure = new Error(data && data.error || 'HTTP ' + response.status);
+                        failure.status = response.status;
+                        throw failure;
+                    }
                     return data;
                 })(),
                 new Promise(function(resolve, reject) {
@@ -112,7 +116,7 @@
         controls.forEach(function(control) { control.disabled = true; });
         announce(action.pending, 'pending');
         try {
-            var response = await window.ownmailRequest(action.url, action.request, action.json);
+            var response = await window.ownmailRequest(action.url, action.request, action.json && 'json');
             if (action.onSuccess) await action.onSuccess(response);
             announce(action.success, 'success');
             if (action.navigate) {

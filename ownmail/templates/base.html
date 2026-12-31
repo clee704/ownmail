@@ -42,7 +42,7 @@
     <div class="ownmail-nav-backdrop" id="ownmail-nav-backdrop" hidden></div>
     <div class="ownmail-layout">
         <nav class="ownmail-sidebar" id="ownmail-sidebar" aria-label="Mail navigation">
-            <div class="ownmail-sidebar-scroll">
+            <div class="ownmail-sidebar-scroll" data-list-part="navigation">
                 <ul class="ownmail-sidebar-nav">
                     {% set all_mail_active = request.path == '/' or (request.path.startswith('/search') and not request.args.get('q')) %}
                     <li><a href="/" class="{% if all_mail_active %}active{% endif %}"{% if all_mail_active %} aria-current="page"{% endif %} title="All Mail" aria-label="All Mail">{{ icon('mail') }}<span class="ownmail-sidebar-label">All Mail</span></a></li>

@@ -122,6 +122,22 @@ def test_manual_start_returns_before_child_finishes(configured_app):
         assert client.get("/downloads").json["state"] == "succeeded"
 
 
+def test_opened_list_reports_the_download_it_started(configured_app):
+    app, _ = configured_app
+    process = MagicMock()
+    process.poll.return_value = None
+    with patch("ownmail.downloads.subprocess.Popen", return_value=process) as spawn:
+        client = app.test_client()
+        assert client.post("/downloads/check", json={}).json["running"] is False
+        spawn.assert_not_called()
+        client.post("/downloads/schedule", json={"interval_minutes": 5})
+        for _ in range(2):
+            response = client.post("/downloads/check", json={})
+            assert (response.status_code, response.json["running"]) == (200, True)
+        spawn.assert_called_once()
+        process.poll.return_value = 0
+
+
 def test_spawn_failure_is_visible(configured_app):
     app, _ = configured_app
     with patch("ownmail.downloads.subprocess.Popen", side_effect=OSError("private path")):
@@ -131,7 +147,7 @@ def test_spawn_failure_is_visible(configured_app):
     assert b"private path" not in response.data
 
 
-@pytest.mark.parametrize("endpoint", ["/downloads", "/downloads/schedule"])
+@pytest.mark.parametrize("endpoint", ["/downloads", "/downloads/check", "/downloads/schedule"])
 def test_download_mutations_reject_forms(configured_app, endpoint):
     """Origins and tokens are covered for every route in test_web_csrf.py."""
     app, _ = configured_app

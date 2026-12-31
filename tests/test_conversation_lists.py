@@ -1,7 +1,5 @@
 """Conversation rows, their selection scope and both trash actions, through real routes."""
 
-import re
-
 import pytest
 from lxml import html
 
@@ -53,9 +51,8 @@ def test_a_single_message_keeps_the_row_it_has_in_the_message_list(archived):
     grouped = {text(row, "ownmail-email-subject"): row for row in rows_of(client_of(archived))}
     flat = {text(row, "ownmail-email-subject"): row for row in rows_of(client_of(archived, conversations=False))}
     for subject in ("Lunch", "Newsletter"):
-        # Element IDs count rows, so they differ when a row above is grouped.
-        markup = [re.sub(r"-\d+(?=[\" ])", "", html.tostring(r[subject], encoding="unicode")) for r in (grouped, flat)]
-        assert markup[0].split() == markup[1].split()
+        markup = [html.tostring(rows[subject], encoding="unicode").split() for rows in (grouped, flat)]
+        assert markup[0] == markup[1]
 
 
 def test_row_names_its_controls_and_state(archived):
