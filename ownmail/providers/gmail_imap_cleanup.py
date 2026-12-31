@@ -31,7 +31,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         """Require Gmail's extensions and an All Mail folder that shows every message."""
         if self._features is not None:
             return
-        features = imap_cleanup.server_features(self._provider)
+        features = live_imap.server_features(self._provider)
         missing = {"X-GM-EXT-1", "MOVE"} - features
         if missing:
             raise LiveLookupError(f"Gmail does not list the features that cleanup needs: {', '.join(sorted(missing))}")

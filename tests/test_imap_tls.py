@@ -342,17 +342,24 @@ def test_closes_the_socket_after_a_refused_login(server_for, authority, provider
 
 
 @pytest.mark.parametrize(
-    "warning,status", [(b"", "trashed"), (b"* NO Some messages could not be searched\r\n", "denied")]
+    "nothing,status",
+    [
+        (b"* SEARCH\r\n", "trashed"),
+        (b"* SEARCH\r\n* NO Some messages could not be searched\r\n", "denied"),
+        (b"", "trashed"),  # As iCloud answers; the count then shows that nothing was found
+    ],
 )
 @pytest.mark.parametrize("move", [True, False])
-def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, move, warning, status):
+def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, move, nothing, status):
     server = server_for(_certificate("localhost", authority))
     erased = False
 
     def answer(command):
         nonlocal erased
         if command == b"UID SEARCH UID 5":
-            return b"* SEARCH%s\r\n%sTAG OK done\r\n" % (b"" if erased else b" 5", warning)
+            return (nothing if erased else b"* SEARCH 5\r\n") + b"TAG OK done\r\n"
+        if command == b"UID SEARCH RETURN (COUNT) UID 5":
+            return b'* ESEARCH (tag "TAG") UID COUNT %d\r\nTAG OK done\r\n' % (not erased)
         if command == b"UID EXPUNGE 5":
             erased = True
             return b"* 1 EXPUNGE\r\nTAG OK done\r\n"
@@ -360,13 +367,13 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
             erased = True
             return b"* OK [COPYUID 20 5 9] moved\r\n* 1 EXPUNGE\r\nTAG OK done\r\n"
         return {
-            b"CAPABILITY": b"* CAPABILITY IMAP4rev1 UIDPLUS%s\r\nTAG OK done\r\n" % (b" MOVE" if move else b""),
+            b"CAPABILITY": b"* CAPABILITY IMAP4rev1 ESEARCH UIDPLUS%s\r\nTAG OK done\r\n" % (b" MOVE" if move else b""),
             b'LIST "" *': (
                 b'* LIST () "/" INBOX\r\n* LIST (\\Drafts) "/" Drafts\r\n* LIST () "/" Archive\r\n'
                 b'* LIST (\\Trash) "/" "Deleted Messages"\r\nTAG OK done\r\n'
             ),
             b'SELECT "Archive"': b"* 1 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-WRITE] done\r\n",
-            b'EXAMINE "Archive"': b"* 0 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-ONLY] done\r\n",
+            b'EXAMINE "Archive"': b"* 1 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-ONLY] done\r\n",
             b"UID FETCH 5 (UID FLAGS)": b"* 1 FETCH (UID 5 FLAGS (\\Seen))\r\nTAG OK done\r\n",
             b'UID COPY 5 "Deleted Messages"': b"TAG OK [COPYUID 20 5 9] done\r\n",
         }.get(command)

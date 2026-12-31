@@ -4,7 +4,7 @@ title: Clean up Gmail accounts over IMAP
 status: In Progress
 assignee: []
 created_date: '2026-12-31 20:52'
-updated_date: '2026-12-31 21:20'
+updated_date: '2026-12-31 23:04'
 labels:
   - gmail
   - imap
@@ -43,7 +43,7 @@ Not checked: a conversation with several members, the label Gmail reports for a 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 The maintainer has chosen an option, and the choice is recorded here
-- [ ] #2 One approved message moved with UID MOVE to Gmail Trash is gone from All Mail and Inbox, is present in Trash with the same X-GM-MSGID, and the result is recorded without account details
+- [x] #2 One approved message moved with UID MOVE to Gmail Trash is gone from All Mail and Inbox, is present in Trash with the same X-GM-MSGID, and the result is recorded without account details
 - [ ] #3 A message is held while any member of its Gmail conversation is in Inbox, is a draft, is scheduled or has an unknown label, and is released when only Sent and filed members remain
 - [x] #4 Cleanup holds everything with a reason when All Mail is not shown in IMAP or its size equals a documented folder-size limit
 - [x] #5 Gmail cleanup never sets the Deleted flag and never expunges
@@ -80,6 +80,7 @@ Not changed:
 - A Gmail proof that was edited by hand into the sidecar of another server's message shows the message as ready in the preview, but it is then held.
 
 Open:
-- AC 2 needs approval to move one real message.
 - AC 3 is covered by tests, and the Inbox and filed cases were seen on the real account. The account had no draft, scheduled or Sent message, so what Gmail reports for those is unverified. A draft is caught by its flag, its label, Gmail's search or the Drafts folder. Scheduled mail is caught only by Gmail's search or a Scheduled folder.
+
+AC 2, one message approved by the maintainer (2026-12-31): before the move it was in All Mail and in no other folder that was checked. After one UID MOVE it is gone from All Mail and is in Trash with the same X-GM-MSGID and contents. ownmail reported it as trashed. A separate read-only connection confirmed the result. The message kept its Important label in Trash. It had no owner label, so what happens to those is still unknown.
 <!-- SECTION:NOTES:END -->

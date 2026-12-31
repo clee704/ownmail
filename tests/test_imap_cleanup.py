@@ -47,8 +47,10 @@ class Mailbox:
         self.folders = {name: {} for name in self.attributes}  # Folder -> {uid: (raw, flags)}
         self.validity = dict.fromkeys(self.attributes, "10")
         self.read_only = set()
+        self.silent = False  # Send no result line when a search finds nothing, as iCloud does
         self.selected = self.copied = None
         self.untagged_responses = {}  # As in imaplib: what the server adds on its own
+        self.tagpre, self.tagnum = b"TEST", 0  # As in imaplib: the tag of the next command
         self.writable = False
         self.commands = []
         self.before = lambda command, args: None
@@ -93,7 +95,7 @@ class Mailbox:
             return code, [str(len(self.folders[self.selected])).encode()]
         if code == "NO":
             return code, [None]  # imaplib never returns a warning here
-        if code == "EXPUNGE":
+        if code in ("EXPUNGE", "ESEARCH"):
             return code, self.untagged_responses.pop(code, [None])
         if code == "FLAGS":
             return code, [rb"(\Seen \Answered \Flagged \Deleted \Draft)"]
@@ -102,13 +104,14 @@ class Mailbox:
     def uid(self, command, *args):
         self.commands.append((command, self.selected, *args))
         self.untagged_responses.pop("NO", None)
+        self.tagnum += 1
         self.before(command, args)
         assert self.writable or command not in CHANGES
         answer = self.transform(command, getattr(self, "_" + command)(*args))
         self.after(command, args)
         return answer
 
-    def _search(self, _, criterion):
+    def _search(self, options, criterion):
         messages = self.folders[self.selected]
         if criterion == "DRAFT":
             found = [uid for uid, (_, flags) in messages.items() if r"\Draft" in flags]
@@ -119,6 +122,12 @@ class Mailbox:
         else:
             assert criterion == "ALL"
             found = list(messages)
+        if options:
+            assert (options, "ESEARCH" in self.features) == ("RETURN (COUNT)", True)
+            self.untagged_responses["ESEARCH"] = [f'(TAG "TEST{self.tagnum - 1}") UID COUNT {len(found)}'.encode()]
+            return "OK", [None]
+        if self.silent and not found:
+            return "OK", [None]
         return "OK", [" ".join(map(str, found)).encode()]
 
     def _fetch(self, uids, fields):
@@ -485,6 +494,74 @@ def test_flag_update_during_a_search_is_not_a_second_row_of_the_message(archive)
     mailbox.before = lambda command, _: updates.clear() if command == "select" else None
     mailbox.transform = lambda command, answer: ("OK", updates + answer[1]) if command == "fetch" else answer
     assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
+@pytest.mark.parametrize("features", [MOVE, COPY])
+def test_server_that_sends_no_result_line_must_count_zero_matches(archive, features):
+    mailbox = Mailbox(features)
+    mailbox.silent = True
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.add("Archive", mail("other"))
+    before = mailbox.contents()
+    reason = "The message was copied to Trash, but it can still be in its folder"
+    assert clean(archive, mailbox)[1] == [("denied", reason)]
+
+    mailbox = Mailbox(features + " ESEARCH")
+    mailbox.silent = True
+    for folder, messages in before.items():
+        for raw in messages:
+            mailbox.add(folder, raw)
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+    assert mailbox.contents() == {**before, "Archive": [mail("other")], "Trash": [mail("filed")]}
+    assert not any(command[0] == "fetch" and command[1:3] == ("Archive", "1,2") for command in mailbox.commands)
+    assert clean(archive, mailbox)[1] == [("held", "Server copy is absent")]
+
+
+@pytest.mark.parametrize(
+    "status,data,counts",
+    [
+        ("OK", None, ['(TAG "{}") UID COUNT 1']),
+        ("OK", None, ['(TAG "{}") COUNT 0']),  # Not an answer to a UID search
+        ("OK", None, [None]),
+        ("NO", None, ['(TAG "{}") UID COUNT 0']),
+        ("OK", None, ['(TAG "TEST0") UID COUNT 0']),  # From an earlier search
+        ("OK", None, ["UID COUNT 0"]),
+        ("OK", None, ['(TAG "{}") UID COUNT 1', '(TAG "{}") UID COUNT 0']),
+        ("OK", b"1", ['(TAG "{}") UID COUNT 0']),
+    ],
+)
+def test_lost_search_result_is_not_taken_for_an_empty_one(archive, status, data, counts):
+    mailbox = Mailbox(MOVE + " ESEARCH")
+    uid = mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.add("Archive", mail("other"))
+    ordinary = mailbox._search
+
+    def search(options, criterion):
+        if criterion != f"UID {uid}" or uid in mailbox.folders["Archive"]:
+            return ordinary(options, criterion)
+        if not options:
+            return "OK", [None]
+        tag = f"TEST{mailbox.tagnum - 1}"
+        mailbox.untagged_responses["ESEARCH"] = [count and count.format(tag).encode() for count in counts]
+        return status, [data]
+
+    mailbox._search = search
+    assert [status for status, _ in clean(archive, mailbox)[1]] == ["denied"]
+
+
+def test_count_with_a_warning_is_not_taken_for_an_empty_result(archive):
+    mailbox = Mailbox(MOVE + " ESEARCH")
+    mailbox.silent = True
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.add("Archive", mail("other"))
+    ordinary = mailbox._search
+    mailbox._search = lambda options, criterion: (
+        warned(mailbox, ordinary(options, criterion)) if options else ordinary(options, criterion)
+    )
+    assert [status for status, _ in clean(archive, mailbox)[1]] == ["denied"]
 
 
 @pytest.mark.parametrize("folder", ["INBOX", "Archive"])

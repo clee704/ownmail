@@ -4,7 +4,7 @@ title: Move verified mail to Trash on IMAP servers
 status: In Progress
 assignee: []
 created_date: '2026-12-31 04:13'
-updated_date: '2026-12-31 05:13'
+updated_date: '2026-12-31 23:04'
 labels:
   - imap
   - cleanup
@@ -60,9 +60,9 @@ The provider reports the identifiers of all Inbox and Drafts mail, and the archi
 
 Apply is allowed per source with allow_cleanup: true. An IMAP password already allows changes, so a second credential would add nothing.
 
-Tested against an in-memory IMAP server and a TLS test server. No mail on a real server was moved.
+Tested against an in-memory IMAP server and a TLS test server before the merge. The first real move is described below.
 
-Open: whether iCloud counts its 30 days from the message date (criterion 7). docs/archive.md says that this is unverified. Testing it moves one real message to Trash, which needs the maintainer's approval.
+Open: whether iCloud counts its 30 days from the message date (criterion 7). docs/archive.md says that this is unverified. One message was moved on 2026-12-31 and must be looked at again later.
 
 Three model reviews found that the first version could report a move that did not happen, could fill Trash with copies when a server refuses the next step, and could miss links through mail that was not indexed yet. The server must now confirm each move, a refusal after a copy stops the run, an indexed message without thread inputs holds everything, and a folder list without Inbox or Drafts stops the run.
 
@@ -97,4 +97,14 @@ GPT-6.3 Astra reviewed that fix. Changed after it, on master:
 - The tests now put a warning on each of the two draft searches separately. Before, one of them could lose its check without a failing test.
 
 Not changed: prepare-cleanup and the reading of the candidate itself still accept a search with a warning. A message that is missed there is reported as absent and stays on the server. On Gmail, a missed Scheduled folder can let prepare-cleanup confirm a scheduled message, but that only records that the contents match. Cleanup checks the conversation again, and refuses a search with a warning, before it moves anything.
+
+First move on a real iCloud account, one message approved by the maintainer (2026-12-31): the message left its folder, and Trash has one copy with the same contents and the original date. The run still reported "it can still be in its folder" and stopped.
+
+Cause: iCloud sends no SEARCH line when a search finds nothing, and ownmail took that for a lost answer. Every run on such a server would have stopped after its first move, and a message that was gone was reported as an error. Now ownmail asks again for a count (ESEARCH, RFC 4731) and accepts only one answer that has the tag of that request and says zero. A server that sends neither still stops the run.
+
+Checked read-only against the real iCloud account after the fix: the moved message is reported as absent, its removal from the folder is confirmed, and messages that are still there are found. A full apply run with the fix has not been made on a real server.
+
+GPT-6.3 Astra reviewed the fix twice. After the first review, the count must carry the tag of its request and be the only answer. Not changed after the second: a folder that was empty when it was opened still needs no count. A message would have to arrive in the same moment in which the server also loses an answer. Older findings about the live view are in TASK-245.
+
+Criterion 7 is still open. The moved message is much older than 30 days, so if it is still in Trash some days after the move, iCloud does not count from the message date.
 <!-- SECTION:NOTES:END -->

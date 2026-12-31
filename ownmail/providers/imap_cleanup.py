@@ -27,7 +27,7 @@ class ImapCleanup:
         """Require a server that can move one message to a Trash folder without erasing another."""
         if self._features is not None:
             return
-        features = server_features(self._provider)
+        features = live_imap.server_features(self._provider)
         if "X-GM-EXT-1" in features:
             raise LiveLookupError("This is a Gmail account; cleanup needs host: imap.gmail.com in its source")
         if "UIDPLUS" not in features:
@@ -194,16 +194,6 @@ class ImapCleanup:
         # A set of one UID can be written as a range. imaplib reads up to the last bracket in the line.
         proof = re.match(rb"[1-9][0-9]* ([1-9][0-9]*)(?::\1)? ([1-9][0-9]*)(?::\2)?(?:\]|$)", copied)
         return proof is not None and int(proof[1]) == uid
-
-
-def server_features(provider):
-    """Return what the server lists as its features after the sign-in, when the list can be longer."""
-    if provider._conn is None:
-        raise LiveLookupError("The IMAP account is not connected")
-    status, data = provider._conn.capability()
-    if status != "OK" or not data or not isinstance(data[-1], bytes):
-        raise LiveLookupError("The IMAP server did not list its features")
-    return set(data[-1].decode("ascii", "replace").upper().split())
 
 
 def is_view(provider, folder):

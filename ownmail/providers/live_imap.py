@@ -130,15 +130,44 @@ def _select(provider, folder, *, readonly=True):
     return data[0].decode("ascii")
 
 
+def server_features(provider):
+    """Return what the server lists as its features after the sign-in, when the list can be longer."""
+    if provider._conn is None:
+        raise LiveLookupError("The IMAP account is not connected")
+    status, data = provider._conn.capability()
+    if status != "OK" or not data or not isinstance(data[-1], bytes):
+        raise LiveLookupError("The IMAP server did not list its features")
+    return set(data[-1].decode("ascii", "replace").upper().split())
+
+
+def _counts_none(provider, criterion):
+    """Whether the server states that a search of the open folder finds nothing."""
+    if "ESEARCH" not in server_features(provider):
+        return False
+    conn = provider._conn
+    tag = conn.tagpre + str(conn.tagnum).encode()  # imaplib gives this tag to the next command
+    status, data = conn.uid("search", "RETURN (COUNT)", criterion)
+    counts = conn.response("ESEARCH")[1]
+    return (
+        status == "OK"
+        and data == [None]
+        and not conn.untagged_responses.get("NO")
+        and len(counts) == 1
+        and isinstance(counts[0], bytes)
+        and counts[0].upper() == b'(TAG "%s") UID COUNT 0' % tag
+    )
+
+
 def _uids(provider, criterion="ALL", *, complete=False):
     """Search the open folder. With complete, a result that the server warns about is refused."""
     status, data = provider._conn.uid("search", None, criterion)
     # imaplib clears earlier warnings before each command, and its response() never returns one
     if complete and provider._conn.untagged_responses.get("NO"):
         raise LiveLookupError("The IMAP server gave a warning with a search, so the result can be incomplete")
-    # Some servers omit SEARCH data in mailboxes confirmed empty by SELECT.
-    if status == "OK" and data == [None] and getattr(provider, "_live_selected_empty", False):
-        return []
+    # Some servers, such as iCloud, omit SEARCH data when nothing matches. A lost answer looks the same.
+    if status == "OK" and data == [None]:
+        if getattr(provider, "_live_selected_empty", False) or _counts_none(provider, criterion):
+            return []
     if status != "OK" or not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], bytes):
         raise LiveLookupError("IMAP search is incomplete")
     if not re.fullmatch(rb"(?:[1-9][0-9]*(?: [1-9][0-9]*)*)?", data[0]):

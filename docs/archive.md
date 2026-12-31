@@ -429,8 +429,12 @@ each message that it puts in Trash:
   `UID EXPUNGE`. A plain `EXPUNGE`, which would also erase other messages marked as
   deleted, is never used.
 
-Afterward it checks that the UID is gone from the folder. A move or copy that the
-server does not report counts as an error, also if the message did reach Trash.
+Afterward it checks that the UID is gone from the folder. Some servers, such as iCloud,
+send no result when a search finds nothing. Cleanup then asks for a count and accepts
+only an explicit zero. This needs the
+[ESEARCH extension](https://www.rfc-editor.org/rfc/rfc4731.html); without it, the run
+stops after the first move. A move or copy that the server does not report counts as an
+error, also if the message did reach Trash.
 
 The run stops if the connection is lost or the server rejects one of these commands as
 invalid. It also stops if the server does not report a copy, or if cleanup cannot

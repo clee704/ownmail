@@ -236,6 +236,9 @@ class Mailbox:
         self.fetch = None
         self.commands = []
 
+    def capability(self):
+        return "OK", [b"IMAP4rev1"]
+
     def list(self):
         self.commands.append(("list",))
         return self.listing
