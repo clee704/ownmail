@@ -85,4 +85,6 @@ Findings of the second review that were not followed, with the reason:
 - Avoid the short hold when another client erases a message during the Inbox or Drafts search. The next candidate reads the folder again.
 
 The second review also led to TASK-240.
+
+A third review, of those fixes only, found four cases where a server's warning or partial answer was not noticed: headers sent as NIL, mail erased during the Inbox search, a refused MOVE that reports a copy, and a final check that fails after a copy. The first two now hold the message and the last two stop the run.
 <!-- SECTION:NOTES:END -->
