@@ -402,7 +402,7 @@ def test_unread_inbox_headers_hold_everything(archive, damage):
     [(status, reason)] = clean(archive, mailbox)[1]
     assert status == "held"
     assert re.fullmatch(
-        "Inbox and Drafts could not be checked: IMAP "
+        "Unfinished mail could not be checked: IMAP "
         "(message headers are incomplete|fetch returned a duplicate identity)",
         reason,
     )
@@ -441,7 +441,7 @@ def test_inbox_search_that_omits_mail_holds_everything(archive, found):
     mailbox.transform = lambda command, answer: (
         ("OK", [found]) if command == "search" and mailbox.selected == "INBOX" else answer
     )
-    reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
+    reason = "Unfinished mail could not be checked: IMAP search is incomplete"
     assert clean(archive, mailbox)[1] == [("held", reason)]
     assert mailbox.changes() == []
 
@@ -460,7 +460,7 @@ def test_mail_erased_during_the_inbox_search_does_not_hide_a_reply(archive):
             mailbox.untagged["EXPUNGE"] = b"1"
 
     mailbox.after = replace_known
-    reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
+    reason = "Unfinished mail could not be checked: IMAP search is incomplete"
     assert clean(archive, mailbox)[1] == [("trashed", None), ("held", reason)]
 
 
@@ -769,10 +769,10 @@ def test_source_without_permission_can_only_be_previewed(archive, mailbox):
     assert mailbox.changes() == []
 
 
-def test_gmail_over_imap_is_refused_under_any_host_name(mailbox):
+def test_gmail_under_another_host_name_is_refused(mailbox):
     mailbox.features += " X-GM-EXT-1"
     provider = connect(mailbox)
-    with pytest.raises(LiveLookupError, match="type gmail_api"):
+    with pytest.raises(LiveLookupError, match="needs host: imap.gmail.com"):
         provider.verify_cleanup_account()
     assert not provider.check_thread_protection(_message_id("Archive", "10", 1)).allows_cleanup
     assert provider.trash_message(_message_id("Archive", "10", 1), None).status == "held"

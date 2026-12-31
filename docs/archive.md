@@ -298,7 +298,7 @@ its reason and check time. It reads the existing index, including a configured
    that the required capture metadata was saved.
 2. A matching authenticated account and a fresh server message whose identity
    and raw contents correspond to the owned copy. On IMAP the identity is the
-   folder, its UIDVALIDITY, and the UID.
+   folder, its UIDVALIDITY, and the UID; Gmail's own message ID must also match.
 3. A current message state that is neither Active nor unrecognized, and a
    conversation that passes the [thread check](#thread-protection-for-server-cleanup).
    A candidate already in Trash or Spam stays held.
@@ -313,8 +313,8 @@ files.
 
 An IMAP server can be cleaned up when it lists the UIDPLUS extension, marks exactly
 one folder with the `\Trash` attribute, and has an Inbox and a Drafts folder that
-ownmail recognizes. A Gmail account needs a source of type `gmail_api`; cleanup
-refuses Gmail over IMAP.
+ownmail recognizes. [Gmail over IMAP](#gmail-over-imap) needs the same folders, and its
+own extensions in place of UIDPLUS.
 
 ### Confirming older messages
 
@@ -326,15 +326,14 @@ messages, compare them with the server:
 ownmail prepare-cleanup --source personal
 ```
 
-The command reads every message that has no evidence of a complete capture. For
-Gmail it uses the existing `gmail.readonly` login; for IMAP, the password of the
-source. It confirms a message when all
-of these are true:
+The command reads every message that has no evidence of a complete capture. For the
+Gmail API it uses the existing `gmail.readonly` login; for IMAP, the password of the
+source. It confirms a message when all of these are true:
 
 - The server returns the same message ID and identical contents for the account.
   An older IMAP copy records only its folder and UID, so the identical contents
   show that the UID still names the same message. The confirmation adds the
-  folder's UIDVALIDITY.
+  folder's UIDVALIDITY, and for Gmail its message ID.
 - The message is finished: not in Inbox, Drafts, Trash, or Spam, and without a
   system label that ownmail does not recognize.
 - Every label that the server reports is saved locally, also if `exclude_labels`
@@ -354,8 +353,8 @@ then run the command again. Mail from `import`, and mail that `scan` added witho
 a capture record, has no server message ID and stays held.
 
 You can stop the command with Ctrl-C. The next run continues with the messages
-that are not confirmed yet. It stops when a full batch of messages fails (50 for
-Gmail, 25 for IMAP), for example without a network connection or free disk space.
+that are not confirmed yet. It stops when a full batch of messages fails (50 for the
+Gmail API, 25 for IMAP), for example without a network connection or free disk space.
 
 ### Authorizing cleanup
 
@@ -370,7 +369,7 @@ sources:
     allow_cleanup: true
 ```
 
-For Gmail, downloads and cleanup previews use the existing `gmail.readonly` login.
+For the Gmail API, downloads and cleanup previews use the existing `gmail.readonly` login.
 To grant separate cleanup access for a configured Gmail API source, run:
 
 ```bash
@@ -397,9 +396,9 @@ After allowing cleanup for the source, explicitly request apply:
 ownmail cleanup --source personal --apply
 ```
 
-For Gmail, apply loads or refreshes the saved cleanup credential and never opens
-browser consent automatically. Missing, revoked, or insufficient authorization stops
-the run with guidance to use `authorize-cleanup` again. Connection failures are
+For the Gmail API, apply loads or refreshes the saved cleanup credential and never
+opens browser consent automatically. Missing, revoked, or insufficient authorization
+stops the run with guidance to use `authorize-cleanup` again. Connection failures are
 reported separately. Neither downloads nor previews request cleanup access.
 
 Apply moves eligible messages to server Trash and never hard-deletes.
@@ -413,12 +412,12 @@ are skipped. The Trash request has no automatic retry, and an unconfirmed
 response is not reported as a successful move. Preview results reflect their
 check time; a later apply rechecks all conditions.
 
-The single-attempt Gmail Trash request requires direct HTTPS access to
+The single-attempt Trash request of the Gmail API requires direct HTTPS access to
 `gmail.googleapis.com` using Python's default certificate trust. It does not use
 the Gmail discovery client's proxy or custom certificate settings.
 
-On IMAP, apply opens the message's folder, checks UIDVALIDITY and the message
-flags once more, and moves that one UID. With
+On an IMAP server other than Gmail, apply opens the message's folder, checks
+UIDVALIDITY and the message flags once more, and moves that one UID. With
 [UIDPLUS](https://www.rfc-editor.org/rfc/rfc4315.html), the server reports the UID of
 each message that it puts in Trash:
 
@@ -444,7 +443,7 @@ leave another copy in Trash. If the copy method stops halfway, one of these can 
   original as discarded; it goes away when a mail program erases deleted messages
   in that folder.
 
-These IMAP messages stay on the server:
+On these servers, the following messages stay:
 
 - A message moved to another folder after it was archived. Its folder and UID no
   longer name it.
@@ -454,15 +453,43 @@ These IMAP messages stay on the server:
 - Messages in a folder that only shows mail from other folders, such as one with
   the `\All` or `\Flagged` attribute, or in a folder without write access.
 
+### Gmail over IMAP
+
+A source with `host: imap.gmail.com` uses Gmail's
+[IMAP extensions](https://developers.google.com/workspace/gmail/imap/imap-extensions),
+which give each message and conversation an ID. Gmail shows a message in one folder
+per label, and All Mail has every message outside Spam and Trash. Cleanup therefore
+checks conversations in All Mail and moves only the copy there. It moves nothing while:
+
+- All Mail, Drafts or Trash is not shown in IMAP. Turn on **Show in IMAP** for it in
+  Gmail under **Settings > Labels**.
+- All Mail has exactly 1000, 2000, 5000 or 10000 messages. These are the
+  [folder size limits](https://developers.google.com/workspace/gmail/api/reference/rest/v1/ImapSettings)
+  that an account can set, so messages of a conversation could be hidden. Turn off
+  the limit under **Settings > Forwarding and POP/IMAP**. If it is already off, wait
+  until All Mail has another size. A run continues when its own moves bring All Mail
+  down to one of these sizes.
+
+Apply checks UIDVALIDITY and the message's conversation and labels once more, sends one
+`UID MOVE` to Trash, and then looks for the message ID in both folders. It reports a
+move only if the message is in Trash and gone from All Mail. If the folders do not show
+whether the message was moved, the run stops. Cleanup never marks a Gmail message as
+`\Deleted` and never expunges: the account's settings decide whether that archives,
+trashes or permanently deletes the message.
+
+Two kinds of messages stay on the server: those that ownmail saved from a label folder
+because All Mail was not shown at the time, and those saved before Gmail gave All Mail
+a new UIDVALIDITY.
+
 ### Thread protection for server cleanup
 
 Eligible messages enter the archive immediately, including replies in an ongoing
 conversation. The provider's read-only thread check is separate from capture.
 It holds cleanup eligibility while the candidate or another thread member is in
-Inbox or unfinished outgoing state. On IMAP, linked messages take the place of
-thread members, as described below. Trash and Spam members do not hold the
-thread. An active thread has no expiry or age override. A later reply protects
-copies still present; the check never restores removed copies or updates an
+Inbox or unfinished outgoing state. On IMAP servers other than Gmail, linked
+messages take the place of thread members, as described below. Trash and Spam members
+do not hold the thread. An active thread has no expiry or age override. A later reply
+protects copies still present; the check never restores removed copies or updates an
 archived message's contents or labels.
 
 The thread check supplies current identity, roles, observation time,
@@ -480,11 +507,12 @@ Provider limits:
   Scheduled API observation limit above also applies to thread checks. See
   Google's [label behavior](https://developers.google.com/workspace/gmail/api/guides/labels)
   and [Scheduled mail](https://support.google.com/mail/answer/9214606?hl=en).
-- **Gmail over IMAP:** cleanup is refused. Native thread identifiers establish
-  grouping, but configurable folder-size limits can hide members. A successful
-  visible-folder scan cannot prove an inactive account-wide thread. See the
-  [IMAP extensions](https://developers.google.com/workspace/gmail/imap/imap-extensions)
-  and [visibility settings](https://developers.google.com/workspace/gmail/api/reference/rest/v1/ImapSettings).
+- **Gmail over IMAP:** before every message, search All Mail for the conversation ID
+  and read the labels and flags of each member. Members in Inbox, drafts, and members
+  that are marked as deleted or have an unknown system label or flag keep the message
+  held. So does a member that only the Inbox, Drafts or a `\Scheduled` folder shows, or
+  that Gmail finds with `in:scheduled` or `in:snoozed`. Google does not document how
+  scheduled and snoozed mail appears in IMAP, so a hold for these is not certain.
 - **Other IMAP servers, including iCloud and mailbox.org:** IMAP has no
   account-wide conversation ID; the
   [THREAD extension](https://www.rfc-editor.org/rfc/rfc5256.html) covers one
@@ -498,7 +526,7 @@ Provider limits:
   unreadable, all IMAP messages stay held until the file is restored and the command
   runs again, or until `ownmail verify --fix` removes a missing file from the index.
 
-The IMAP check misses a linked message in these cases:
+On these other servers, the check misses a linked message in these cases:
 
 - The reply has none of these headers, or its mail program changed them.
 - The reply does not name the message, and a message between the two has a
@@ -509,7 +537,7 @@ The IMAP check misses a linked message in these cases:
   `$SubmitPending` flags count, but ordinary folders are searched for them at most
   every five minutes. [Special-use folder roles](https://www.rfc-editor.org/rfc/rfc6154.html#section-2)
   are optional, so a server may not mark the folder where such mail is saved. This
-  also applies to a second Drafts folder, for example one with a localized name.
+  also applies to a second Drafts folder whose name ownmail does not recognize.
 
 After a miss, the archive still has the moved message. Other mail programs show
 the conversation without it.
@@ -542,10 +570,7 @@ removal, and after the provider empties Trash only the archived copy is left.
 
 An IMAP UID names a message only within its account, folder, and UIDVALIDITY
 ([IMAP identity](https://www.rfc-editor.org/rfc/rfc9051.html#section-2.3.1.1)), so
-cleanup requires all of them and identical contents before a move. Over Gmail's
-IMAP, the account's [settings](https://developers.google.com/workspace/gmail/api/reference/rest/v1/ImapSettings)
-decide whether expunging the last visible copy archives, trashes, or permanently
-deletes it. This is another reason that cleanup refuses Gmail over IMAP.
+cleanup requires all of them and identical contents before a move.
 
 ## Reconciling existing mail
 

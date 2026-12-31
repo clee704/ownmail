@@ -71,11 +71,12 @@ def _remote_copy(provider, owned, links):
         protection.source_name != owned.source_name
         or protection.account != owned.account
         or protection.message_id != owned.provider_id
-        or protection.thread_id != current.thread_id
     ):
         raise CleanupHold("Thread observation does not match this source, account, and message")
     if not protection.allows_cleanup:
         raise CleanupHold(protection.reason or "Thread activity is present or unconfirmed")
+    if protection.thread_id != current.thread_id:
+        raise CleanupHold("Thread observation is of another conversation")
     if (
         not isinstance(protection.checked_at, datetime)
         or protection.checked_at.tzinfo is None

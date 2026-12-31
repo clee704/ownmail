@@ -19,7 +19,7 @@ from pathlib import Path
 
 from ownmail import capture, roles
 from ownmail.live import LiveLookupError
-from ownmail.providers import imap_cleanup, live_imap
+from ownmail.providers import gmail_imap_cleanup, imap_cleanup, live_imap
 from ownmail.providers.base import ConnectionLost, EmailProvider, TrashResult
 from ownmail.same_message import SENDER_HEADERS, sender_headers
 from ownmail.terminal import printable
@@ -254,7 +254,8 @@ class ImapProvider(EmailProvider):
         self._scan_used_all_mail = False
         self._excluded_ids: frozenset[str] = frozenset()
         self._allow_cleanup = allow_cleanup
-        self._cleanup = imap_cleanup.ImapCleanup(self)
+        cleanup = gmail_imap_cleanup.GmailImapCleanup if self._is_gmail() else imap_cleanup.ImapCleanup
+        self._cleanup = cleanup(self)
 
     @property
     def name(self) -> str:
@@ -311,21 +312,17 @@ class ImapProvider(EmailProvider):
         self._cleanup.verify()
 
     def check_thread_protection(self, message_id: str) -> ThreadProtection:
-        """Report what Inbox and Drafts refer to; IMAP has no conversation ID to check instead."""
+        """Report the state of the Gmail conversation, or on other servers what Inbox and Drafts refer to."""
         result = ThreadProtection(self.source_name, self.account, message_id)
         try:
             self._cleanup.verify()
-            identifiers = self._cleanup.active_identifiers()
-            folder, _, _ = live_imap._locator(message_id)
-            if imap_cleanup.is_view(self, folder):
-                return replace(result, reason="The folder shows messages of other folders")
-            return replace(result, active_identifiers=identifiers, complete=True, reason=None)
+            return self._cleanup.check(result)
         except ConnectionLost:
             raise
         except LiveLookupError as error:
-            return replace(result, reason=f"Inbox and Drafts could not be checked: {error}")
+            return replace(result, reason=f"Unfinished mail could not be checked: {error}")
         except Exception:
-            return replace(result, reason="Inbox and Drafts could not be checked")
+            return replace(result, reason="Unfinished mail could not be checked")
 
     def trash_message(self, message_id: str, thread_id: str | None) -> TrashResult:
         """Move one freshly verified candidate to the server's Trash folder.
@@ -339,11 +336,13 @@ class ImapProvider(EmailProvider):
             return replace(result, status="denied", reason="Cleanup is not allowed for this source")
         try:
             self._cleanup.verify()
-            self._cleanup.select_for_move(message_id)
+            message = self._cleanup.select_for_move(message_id)
+            if message.thread_id != thread_id:
+                raise LiveLookupError("The message belongs to another conversation now")
         except (LiveLookupError, imaplib.IMAP4.error) as error:
             return replace(result, status="held", reason=str(error))
         try:
-            status, reason = self._cleanup.move(message_id)
+            status, reason = self._cleanup.move(message)
         except imaplib.IMAP4.error:
             status, reason = "denied", "The IMAP server rejected a cleanup command; recheck before retrying"
         return replace(result, status=status, reason=reason)

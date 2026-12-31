@@ -26,7 +26,7 @@ def _confirm(archive_root, source, email_id, current, db_path):
     else:
         return
     if current is not None:
-        owned = located(owned, current.message_id)
+        owned = located(owned, current.message_id, current.identity_token)
     match_remote(owned, current)
     # The owned labels are the user's, so a difference is reported and never merged.
     missing = set(current.labels) - set(owned.labels)
