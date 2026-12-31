@@ -336,6 +336,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzu | TASK-238 | low | Found while checking TASK-236: a lock held for more than five seconds stops a download, and fails a test on a busy worker |
 | 23zzv | TASK-239 | medium | Found in the TASK-236 review: an IMAP folder name with a non-ASCII letter never gets its role |
 | 23zzw | TASK-240 | low | Found in the TASK-236 review: a flag update from another mail program makes an IMAP read fail until the next run |
+| 23zzx | TASK-241 | high | The maintainer asked for Gmail over IMAP to be cleaned up like other sources; needs a choice of option, one approved test message and a PR |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |
