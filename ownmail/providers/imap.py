@@ -346,8 +346,6 @@ class ImapProvider(EmailProvider):
             status, reason = self._cleanup.move(message_id)
         except imaplib.IMAP4.error:
             status, reason = "denied", "The IMAP server rejected a cleanup command; recheck before retrying"
-        except LiveLookupError:
-            status, reason = "uncertain", "IMAP cleanup outcome is unconfirmed; recheck before retrying"
         return replace(result, status=status, reason=reason)
 
     def authenticate(self) -> None:

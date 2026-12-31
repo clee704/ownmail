@@ -433,10 +433,10 @@ each message that it puts in Trash:
 Afterward it checks that the UID is gone from the folder. A move or copy that the
 server does not report counts as an error, also if the message did reach Trash.
 
-A lost connection or a command that the server rejects as invalid stops the run. So
-does a copy that the server does not report or an original that it does not remove,
-because each further message would leave another copy in Trash. If the copy method
-stops halfway, one of these can remain:
+The run stops if the connection is lost or the server rejects one of these commands as
+invalid. It also stops if the server does not report a copy, or if cleanup cannot
+confirm after a copy that the original is gone, because each further message would
+leave another copy in Trash. If the copy method stops halfway, one of these can remain:
 
 - A copy in Trash with the original still in its folder. The next run copies the
   message again, so Trash holds it twice.

@@ -66,9 +66,11 @@ class ImapCleanup:
         validity = live_imap._select(provider, folder)
         if _is_active(state):
             uids = live_imap._uids(provider)
-            # The latest count, because mail can arrive while the folder is being listed
+            # Mail can arrive during the search, so use the latest count. It proves nothing if
+            # mail was also erased, because the list can then have a UID that is gone.
             count = provider._conn.response("EXISTS")[1][-1]
-            if not isinstance(count, bytes) or len(uids) < int(count):
+            erased = provider._conn.response("EXPUNGE")[1] != [None]
+            if erased or not isinstance(count, bytes) or len(uids) < int(count):
                 raise LiveLookupError("IMAP search is incomplete")
         else:
             uids = self._flagged_uids(folder, validity, state)
@@ -110,7 +112,7 @@ class ImapCleanup:
             for index, item in enumerate(data):
                 # A server may send the UID after the headers instead
                 rest = data[index + 1] if index + 1 < len(data) and isinstance(data[index + 1], bytes) else b""
-                if isinstance(item, bytes) and re.search(rb"\bBODY\[HEADER\.FIELDS [^\]]*\] (?:\"\"|NIL)", item):
+                if isinstance(item, bytes) and re.search(rb"\bBODY\[HEADER\.FIELDS [^\]]*\] \"\"", item):
                     item, rest = (item + b" {0}", b""), b""  # None of the headers, and no literal
                 if not isinstance(item, tuple):
                     continue
@@ -150,9 +152,11 @@ class ImapCleanup:
         trash = live_imap._quote(_check_folders(provider._live_folders))
         conn.response("COPYUID")  # Discard what an earlier command left
         if "MOVE" in self._features:
-            if conn.uid("move", str(uid), trash)[0] != "OK":
-                return "uncertain", "The IMAP server refused the move"
+            refused = conn.uid("move", str(uid), trash)[0] != "OK"
+            # A move that fails halfway can still report a copy. The last check then decides.
             if not self._confirms(uid):
+                if refused:
+                    return "uncertain", "The IMAP server refused the move"
                 return "uncertain", "The IMAP server did not confirm the move; recheck before retrying"
         else:
             if conn.uid("copy", str(uid), trash)[0] != "OK":
@@ -169,9 +173,18 @@ class ImapCleanup:
             # Without a UID, EXPUNGE erases every message that has the Deleted flag
             if conn.uid("expunge", str(uid))[0] != "OK":
                 return "denied", "The message was copied to Trash, but the original is only marked as deleted"
-        if live_imap._select(provider, folder) != validity or live_imap._uids(provider, f"UID {uid}"):
+        if not self._is_gone(folder, validity, uid):
             return "denied", "The message was copied to Trash, but it can still be in its folder"
         return "trashed", None
+
+    def _is_gone(self, folder, validity, uid):
+        try:
+            if live_imap._select(self._provider, folder) != validity or live_imap._uids(self._provider, f"UID {uid}"):
+                return False
+        except LiveLookupError:
+            return False
+        # A search can succeed with a warning that it is incomplete
+        return self._provider._conn.response("NO")[1] == [None]
 
     def _confirms(self, uid):
         """Whether the server reports a moved or copied message; a request for a vanished one also succeeds."""

@@ -42,6 +42,7 @@ class Mailbox:
         self.validity = dict.fromkeys(self.attributes, "10")
         self.read_only = set()
         self.selected = self.copied = None
+        self.untagged = {}  # Responses that the server adds on its own
         self.writable = False
         self.commands = []
         self.before = lambda command, args: None
@@ -74,6 +75,7 @@ class Mailbox:
         if not readonly and name in self.read_only:
             raise imaplib.IMAP4.readonly("not writable")
         self.selected, self.writable = name, not readonly
+        self.untagged.clear()
         self.commands.append(("select", name))
         return "OK", [str(len(self.folders[name])).encode()]
 
@@ -83,12 +85,15 @@ class Mailbox:
             return code, [answer]
         if code == "EXISTS":
             return code, [str(len(self.folders[self.selected])).encode()]
+        if code in {"EXPUNGE", "NO"}:
+            return code, [self.untagged.pop(code, None)]
         if code == "FLAGS":
             return code, [rb"(\Seen \Answered \Flagged \Deleted \Draft)"]
         return code, [self.validity[self.selected].encode()]
 
     def uid(self, command, *args):
         self.commands.append((command, self.selected, *args))
+        self.untagged.pop("NO", None)
         self.before(command, args)
         assert self.writable or command not in CHANGES
         answer = self.transform(command, getattr(self, "_" + command)(*args))
@@ -371,6 +376,7 @@ def test_ordinary_folders_are_searched_for_drafts_again_after_a_while(archive, m
         lambda rows: [(rows[0][0].replace(b"UID 2", b"UID 9"), rows[0][1]), *rows[1:]],
         lambda rows: [*rows, (rows[0][0][:-4] + b"{2}", b"\r\n"), b")"],
         lambda rows: [b'1 (BODY[HEADER.FIELDS (REFERENCES)] "")', b"2 (UID 2 FLAGS ())", *rows[2:]],
+        lambda rows: [b"1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] NIL)", *rows[2:]],
     ],
 )
 def test_unread_inbox_headers_hold_everything(archive, damage):
@@ -397,7 +403,6 @@ def test_unread_inbox_headers_hold_everything(archive, damage):
     [
         b'1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] "")',
         b'1 (BODY[HEADER.FIELDS ()] "" UID 2)',
-        b"1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] NIL)",
     ],
 )
 def test_inbox_message_without_link_headers_can_be_answered_with_an_empty_string(archive, row):
@@ -428,6 +433,24 @@ def test_inbox_search_that_omits_mail_holds_everything(archive, found):
     reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
     assert clean(archive, mailbox)[1] == [("held", reason)]
     assert mailbox.changes() == []
+
+
+def test_mail_erased_during_the_inbox_search_does_not_hide_a_reply(archive):
+    mailbox = Mailbox()
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    known = mailbox.add("INBOX", mail("other"))
+    capture(archive, mailbox)
+
+    def replace_known(command, args):  # The search answer still has the UID of the erased message
+        if command == "search" and mailbox.selected == "INBOX" and mailbox.changes():
+            mailbox.folders["INBOX"].pop(known)
+            mailbox.add("INBOX", mail("reply", in_reply_to="<two@example.test>"))
+            mailbox.untagged["EXPUNGE"] = b"1"
+
+    mailbox.after = replace_known
+    reason = "Inbox and Drafts could not be checked: IMAP search is incomplete"
+    assert clean(archive, mailbox)[1] == [("trashed", None), ("held", reason)]
 
 
 @pytest.mark.parametrize("attribute", [r"\Sent", r"\Junk", r"\Trash"])
@@ -601,9 +624,9 @@ def test_message_that_vanishes_before_the_move_is_not_reported_as_moved(archive,
     assert mailbox.contents()["Trash"] == []
 
 
-@pytest.mark.parametrize("command", ["move", "expunge"])
-@pytest.mark.parametrize("change", ["message", "folder"])
-def test_original_that_the_server_does_not_remove_stops_the_run(archive, command, change):
+@pytest.mark.parametrize("command,status", [("move", "OK"), ("move", "NO"), ("expunge", "OK")])
+@pytest.mark.parametrize("change", [None, "rebuilt folder", "failed select", "failed search", "search warning"])
+def test_original_that_can_still_be_in_its_folder_stops_the_run(archive, command, status, change):
     mailbox = Mailbox(MOVE if command == "move" else COPY)
     messages = [mail("one"), mail("two")]
     for raw in messages:
@@ -613,10 +636,16 @@ def test_original_that_the_server_does_not_remove_stops_the_run(archive, command
     def keep(uid, *folder):
         if folder:
             mailbox._copy(uid, *folder)
-        if change == "folder":  # Rebuilt, so the UID proves nothing
+        if change == "rebuilt folder":  # The UID proves nothing
             mailbox.folders["Archive"].pop(int(uid))
             mailbox.validity["Archive"] = "11"
-        return "OK", [None]
+        elif change == "failed select":
+            mailbox.select = lambda folder, readonly: ("NO", [b"unavailable"])
+        elif change == "failed search":
+            mailbox._search = lambda *args: ("NO", [b"unavailable"])
+        elif change == "search warning":
+            mailbox._search = lambda *args: (mailbox.untagged.update(NO=b"incomplete"), ("OK", [b""]))[1]
+        return status, [None]
 
     setattr(mailbox, "_" + command, keep)
     result, events = clean(archive, mailbox)
