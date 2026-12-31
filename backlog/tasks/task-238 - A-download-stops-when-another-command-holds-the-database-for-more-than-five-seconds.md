@@ -3,9 +3,10 @@ id: TASK-238
 title: >-
   A download stops when another command holds the database for more than five
   seconds
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-31 05:01'
+updated_date: '2026-12-31 21:02'
 labels:
   - storage
 dependencies: []
@@ -24,6 +25,12 @@ In real use, a download stops with this error if another command holds the write
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A download that meets a longer lock waits, or stops with a message that says what to do
-- [ ] #2 The test passes when the other thread holds the lock for six seconds
+- [x] #1 A download that meets a longer lock waits, or stops with a message that says what to do
+- [x] #2 The test passes when the other thread holds the lock for six seconds
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+A download, including a live capture, now waits 30 seconds for the write lock. A longer wait would also delay Ctrl-C, because SQLite does not return to Python while it waits. After that the command stops with a message that tells the user to run it again when the other command has finished, and the web page shows the same reason. The other commands keep the five-second wait and show the same message. Checked with the original test holding the lock for six seconds: it passes with the new wait and fails with a five-second one.
+<!-- SECTION:NOTES:END -->

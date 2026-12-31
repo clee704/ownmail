@@ -28,7 +28,7 @@ from typing import Any
 from ownmail import capture, roles, same_message, sidecar
 from ownmail.attachment_text import AttachmentReader, CommitFailed, reader_or_new
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
-from ownmail.database import ArchiveDatabase, interruptible_batch
+from ownmail.database import DOWNLOAD_LOCK_SECONDS, ArchiveDatabase, interruptible_batch
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
@@ -604,7 +604,7 @@ class EmailArchive:
         original_handler = signal.signal(signal.SIGINT, signal_handler)
         try:
             # Use shared connection for batching
-            self._batch_conn = sqlite3.connect(self.db.db_path)
+            self._batch_conn = sqlite3.connect(self.db.db_path, timeout=DOWNLOAD_LOCK_SECONDS)
             self._batch_conn.execute("PRAGMA journal_mode = WAL")
             self._batch_conn.execute("PRAGMA synchronous = NORMAL")
 

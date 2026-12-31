@@ -11,6 +11,8 @@ from pathlib import Path
 
 from keyring.errors import KeyringError, KeyringLocked
 
+from ownmail.database import is_locked
+
 FAILURE_REASONS = {
     "config": "Could not load a valid configuration. Check the config file.",
     "setup": "Mail source setup is incomplete. Run ownmail setup.",
@@ -25,6 +27,7 @@ FAILURE_REASONS = {
     "checking": "Could not check for new mail. Check the server console.",
     "download": "Some messages could not be downloaded. Check the server console.",
     "storage": "Could not write to the archive. Check permissions and free space.",
+    "locked": "Another command was writing to the archive. Try again when it has finished.",
     "index": "Could not update the archive index. Check the server console.",
     "message_index": "Mail was saved but could not be indexed. Check the server console.",
     "active_refresh": "Some live mail could not be refreshed or captured. Saved copies remain available.",
@@ -101,6 +104,8 @@ class DownloadProgress:
             reason = "keychain"
         elif context == "config":
             reason = "config"
+        elif is_locked(error):
+            reason = "locked"
         elif isinstance(error, sqlite3.Error):
             reason = "index"
         elif isinstance(error, PermissionError) or (

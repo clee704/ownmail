@@ -4,6 +4,7 @@ import errno
 import json
 import sqlite3
 import sys
+from contextlib import closing
 from unittest.mock import MagicMock, call, patch
 
 import pytest
@@ -161,6 +162,7 @@ def test_progress_io_failures_do_not_raise(tmp_path, operation):
         (OSError(errno.ENOSPC, PRIVATE_DETAIL), "downloading", "storage"),
         (OSError(PRIVATE_DETAIL), "archive", "storage"),
         (sqlite3.OperationalError(PRIVATE_DETAIL), "archive", "index"),
+        (sqlite3.OperationalError("database is locked"), "archive", "locked"),
         (TimeoutError(PRIVATE_DETAIL), "authenticating", "timeout"),
         (ConnectionError(PRIVATE_DETAIL), "checking", "network"),
         (ConnectionLost(PRIVATE_DETAIL), "downloading", "network"),
@@ -351,6 +353,34 @@ def test_index_failure_is_not_counted_as_a_completed_download(cli_download, tmp_
     assert final["errors"] == 1
     assert final["failure_reason"] == FAILURE_REASONS["index"]
     assert len(list((tmp_path / "archive").rglob("*.eml"))) == 1
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_download_that_finds_the_database_locked_says_what_to_do(cli_download, tmp_path, monkeypatch, capsys, active):
+    config, path = cli_download
+    config.write_text(config.read_text().replace("active_downloads: true", f"active_downloads: {str(active).lower()}"))
+    monkeypatch.setattr("ownmail.archive.DOWNLOAD_LOCK_SECONDS", 0.05)
+    monkeypatch.setattr("ownmail.live_sync.DOWNLOAD_LOCK_SECONDS", 0.05)
+    monkeypatch.setattr(EmailArchive, "refresh_threads", lambda self: None)  # It would wait for five seconds
+    EmailArchive(tmp_path / "archive", {})
+    mail = provider(["waiting"])
+    downloaded = mail.download_message.return_value
+    with closing(sqlite3.connect(tmp_path / "archive" / "ownmail.db", isolation_level=None)) as other:
+
+        def lock_and_download(*args):
+            if not other.in_transaction:
+                other.execute("BEGIN IMMEDIATE")
+            return downloaded
+
+        mail.download_message.side_effect = lock_and_download
+        with patch("ownmail.providers.imap.ImapProvider", return_value=mail):
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+    assert exc_info.value.code == 1
+    assert snapshot(path)["failure_reason"] == FAILURE_REASONS["locked"]
+    output = capsys.readouterr().out
+    assert "when the other one has finished" in output or FAILURE_REASONS["locked"] in output
+    assert "database is locked" not in output
 
 
 @pytest.mark.parametrize("error", [PermissionError(PRIVATE_DETAIL), OSError(errno.EIO, PRIVATE_DETAIL)])

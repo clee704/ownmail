@@ -17,6 +17,14 @@ from ownmail.query import parse_query
 from ownmail.search_text import EXACT_FORMATS, INDEX_FORMAT, index_text
 from ownmail.threads import set_thread_inputs, thread_member_ids
 
+# How long a download waits for another command's write. Ctrl-C has no effect meanwhile.
+DOWNLOAD_LOCK_SECONDS = 30
+
+
+def is_locked(error: BaseException) -> bool:
+    """Whether another connection held the database for longer than this one waits."""
+    return isinstance(error, sqlite3.OperationalError) and str(error) == "database is locked"
+
 
 def set_db_labels(conn: sqlite3.Connection, rowid: int, labels: list[str], email_date) -> None:
     """Replace an email's derived label rows."""

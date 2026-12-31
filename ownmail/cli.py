@@ -22,6 +22,7 @@ from ownmail.config import (
     validate_credential_store,
 )
 from ownmail.credential_file import STORE_ERRORS, use_credential_file
+from ownmail.database import is_locked
 from ownmail.download_lock import DownloadInProgress, DownloadLock
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
@@ -1818,7 +1819,11 @@ Examples:
             raise
         if progress:
             progress.fail_exception(e, context=operation)
-        print(f"\n❌ Error: {printable(e, multiline=True)}")
+        if is_locked(e):
+            print("\n❌ Error: Another command is writing to the archive database.")
+            print("   Run this command again when the other one has finished.")
+        else:
+            print(f"\n❌ Error: {printable(e, multiline=True)}")
         if args.verbose:
             raise
         sys.exit(1)
