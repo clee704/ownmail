@@ -16,7 +16,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
 from ownmail.config import get_sources, validate_config
@@ -24,7 +24,8 @@ from ownmail.yaml_util import load_yaml
 
 INTERVAL = 30  # Seconds between checks
 MAX_DELAY = 15 * 60  # Seconds between tries that keep failing
-TIMEOUT = 10  # Seconds without any data from a mail server
+TIMEOUT = 10  # Seconds without any data from a mail server, and for signing out at the end
+ANSWER_WAIT = 5  # Seconds before an answer leaves out the sources that are still being checked
 
 
 def retry_delay(failures: int) -> int:
@@ -133,13 +134,29 @@ def _provider(source: dict, keychain):
 
 
 def answer_requests(sources: list[_Source], requests, answers) -> None:
-    """Check all sources for each request line, side by side so that a slow one delays no other."""
+    """Check all sources side by side for each request line.
+
+    A later answer carries the result of a source that takes too long for this one.
+    """
     with ThreadPoolExecutor(max_workers=len(sources) or 1) as pool:
+        checks = {}
         for _ in requests:
-            changed = list(pool.map(_Source.changed, sources))
-            names = [source.name for source, new in zip(sources, changed, strict=True) if new]
+            for source in sources:
+                if source not in checks:
+                    checks[source] = pool.submit(source.changed)
+            wait(checks.values(), timeout=ANSWER_WAIT)
+            finished = [source for source in sources if checks[source].done()]
+            names = [source.name for source in finished if checks.pop(source).result()]
             print(json.dumps(names), file=answers, flush=True)
         list(pool.map(_Source.close, sources))
+
+
+def _requests():
+    """Read the requests, then let no mail server hold up the end of the process for long."""
+    yield from sys.stdin
+    limit = threading.Timer(TIMEOUT, os._exit, (0,))
+    limit.daemon = True
+    limit.start()
 
 
 def main() -> None:
@@ -153,8 +170,8 @@ def main() -> None:
     keychain = KeychainStorage()
     sources = [_Source(source["name"], _provider(source, keychain)) for source in checked_sources(config)]
     # The output carries answers only; signing in prints to it otherwise
-    with open(os.devnull, "w") as nothing, contextlib.redirect_stdout(nothing):
-        answer_requests(sources, sys.stdin, sys.__stdout__)
+    with open(os.devnull, "w", encoding="utf-8") as nothing, contextlib.redirect_stdout(nothing):
+        answer_requests(sources, _requests(), sys.__stdout__)
 
 
 if __name__ == "__main__":

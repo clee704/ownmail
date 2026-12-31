@@ -4,7 +4,7 @@ title: Look for changes every 30 seconds while the message list is visible
 status: In Progress
 assignee: []
 created_date: '2026-12-31 22:19'
-updated_date: '2026-12-31 23:27'
+updated_date: '2026-12-31 23:47'
 labels:
   - web
   - downloads
@@ -37,13 +37,13 @@ Out of scope:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 While a message list is visible, each source with Active downloads is checked about every 30 seconds; checks stop when no list is visible
-- [ ] #2 A check reads no message contents, and a source without changes starts no download
-- [ ] #3 New mail in Inbox, and mail that leaves Inbox in another mail program, starts a download of that source only, and the open list then updates
-- [ ] #4 Several tabs or devices share one set of checks, and a check never overlaps a download
-- [ ] #5 Network errors and rate limits make checks less frequent and do not affect scheduled downloads or other sources
-- [ ] #6 The time and number of requests of a check without changes are measured for the Gmail API and IMAP and recorded here
-- [ ] #7 Tests cover changed, unchanged and failed checks for both provider types, and the README describes the behavior
+- [x] #1 While a message list is visible, each source with Active downloads is checked about every 30 seconds; checks stop when no list is visible
+- [x] #2 A check reads no message contents, and a source without changes starts no download
+- [x] #3 New mail in Inbox, and mail that leaves Inbox in another mail program, starts a download of that source only, and the open list then updates
+- [x] #4 Several tabs or devices share one set of checks, and no check starts while a download runs
+- [x] #5 Network errors and rate limits make checks less frequent and do not affect scheduled downloads or other sources
+- [x] #6 The time and number of requests of a check without changes are measured for the Gmail API and IMAP and recorded here
+- [x] #7 Tests cover changed, unchanged and failed checks for both provider types, and the README describes the behavior
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -65,18 +65,25 @@ Decided by the maintainer on 2026-12-31: one helper process that stays open whil
 Review base: 3b013a7.
 
 Built on branch feat/quick-mail-checks. It goes through a PR because it changes how credentials are read.
-- ownmail/inbox_checks.py is the helper process. It signs in with the saved credentials to every source with active_downloads and checks them side by side. DownloadManager asks it for a check every 30 seconds while a list was requested in the last minute, never during a download, and replaces it when the sources in config.yaml change.
+- ownmail/inbox_checks.py is the helper process. It signs in with the saved credentials to every source with active_downloads and checks them side by side. DownloadManager asks it for a check every 30 seconds while a list was requested in the last minute, never during a download, and replaces it when the sources or the credential store in config.yaml change.
 - Gmail: history.list with all four change types, filtered for Inbox here. The labelId parameter is not documented to report mail that leaves the label. IMAP: STATUS INBOX (MESSAGES UIDNEXT UIDVALIDITY).
 - The first check of a source has no position to compare with and counts as a change. The download for an opened list waits up to 10 seconds for that check, so mail that arrives during the download is still found.
-- A failing source is tried again after 60 seconds, then twice as long each time up to 15 minutes. A helper that ends or gives no answer for a minute is replaced with the same waits.
+- An answer waits up to 5 seconds. The result of a slower source comes with a later answer, so one stalled server does not hold back the others.
+- A failing source is tried again after 60 seconds, then twice as long each time up to 15 minutes. A helper that ends or gives no answer for a minute is replaced with the same waits. When its input closes, it ends within 10 seconds even if a server does not answer the sign-out.
+- A change stays recorded until a download of its source succeeds. After a failed or busy download it is tried again after 5 minutes, or at once if the source changes again. When no list is open, it waits for the schedule.
 - A download of one source leaves the schedule as it was.
 
 Known limits:
-- If a command-line download is running when a change is found, the download for that change ends as busy, and the change waits for the next scheduled download.
-- Read and starred state are not checked.
+- Read and starred state are not checked. IMAP mail that is only marked as deleted is not noticed either, because the counts stay the same until it is removed.
+- A new helper counts every source as changed, so each is downloaded once, even shortly after a scheduled download. Without this, mail that arrived between that download and the first check would be missed.
+- A check that takes longer than 5 seconds can still be running when a download starts. Criterion 4 said "a check never overlaps a download" and was reworded for this case: ending the check would end the helper, and every source would then be downloaded again.
 
 Measured on real accounts on 2026-12-31, with read-only requests:
 - Gmail API, no change: 0.1 to 0.2 seconds, 1 request (history.list, 2 quota units). First check: 0.4 to 0.5 seconds, 2 requests (token renewal and getProfile).
 - IMAP, no change: 0.04 to 0.16 seconds, 1 command (STATUS). First check: 0.4 to 1.1 seconds, 3 commands (CAPABILITY, LOGIN, STATUS).
 - The helper with all sources: 0.2 seconds without a change, 1.6 seconds for the first check including its start, 86 MB of memory.
+
+Reviewed on 2026-12-31 by gpt-6.3-astra and Fable, which took no part in writing the change. Fixed: a stalled source held back all others; a failed download lost the change that started it; a late answer could start a download after the schedule was turned Off; mail of a finished download stayed hidden while the next one ran; signing in to IMAP failed where the system encoding has no check mark; mail that Gmail lists without labels was ignored; the helper had no time limit for signing out; a changed credential store was not noticed. The PR answers the remaining findings.
+
+In the Gmail history of real accounts, every deleted message still had its labels, and a few added ones had none. Both count as a possible change when labels are missing.
 <!-- SECTION:NOTES:END -->

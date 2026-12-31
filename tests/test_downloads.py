@@ -335,17 +335,64 @@ def test_a_change_downloads_only_its_source_and_leaves_the_schedule(watched, pro
     tick(watched, clock)
     assert helpers[0].asked == 3  # None while a download runs
     finish(process, watched)
+    finished = watched.snapshot()["finished_at"]
     tick(watched, clock)
     # The other source follows, once the check that came due has its answer
     assert launched() == [None, "work"]
     helpers[0].answer("home")
     tick(watched, clock)
     assert launched() == [None, "work", "home"]
+    status = watched.snapshot()
+    assert (status["running"], status["finished_at"]) == (True, finished)  # Lists show the first one's mail now
     finish(process, watched)
     status = watched.snapshot()
     assert (status["next_run"], status["queued"]) == (scheduled, False)
     assert len(helpers) == 1
     assert watched.start_if_due()  # The other sources may have changed outside Inbox
+
+
+@pytest.mark.parametrize("returncode", [1, 75])
+@pytest.mark.parametrize("opened", [False, True], ids=["change", "opened list"])
+def test_changes_wait_five_minutes_after_their_download_failed(watched, process, clock, helpers, returncode, opened):
+    if opened:
+        watched.start_if_due()
+    else:
+        open_list(watched, process, helpers)
+        tick(watched, clock, 30)
+    helpers[0].answer("work")
+    tick(watched, clock)
+    finish(process, watched, returncode)
+    before = launched()
+    assert before[-1] == (None if opened else "work")
+    assert not watched.snapshot()["queued"]
+    for _ in range(5):
+        watched.keep_checking()
+        tick(watched, clock, 59)
+        helpers[0].answer()
+    assert launched() == before
+    watched.keep_checking()
+    tick(watched, clock, 5)
+    assert launched() == [*before, "work"]
+    finish(process, watched)
+    watched.keep_checking()
+    tick(watched, clock, 60)
+    helpers[0].answer()
+    tick(watched, clock)
+    assert launched() == [*before, "work"]
+
+
+def test_a_failed_download_waits_for_the_schedule_when_no_list_is_open(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    tick(watched, clock, 30)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    finish(process, watched, 1)
+    tick(watched, clock, 61)
+    assert launched() == [None, "work", "home"]  # Found while the list was open
+    finish(process, watched, 1)
+    tick(watched, clock)
+    tick(watched, clock, 6 * 60)
+    assert launched() == [None, "work", "home"]
 
 
 def test_the_download_for_an_opened_list_covers_the_changes_found_before(watched, process, clock, helpers):
@@ -396,19 +443,22 @@ def test_checks_stop_a_minute_after_the_last_list_closes(watched, process, clock
     assert (len(helpers), helpers[1].asked) == (2, 1)
 
 
+@pytest.mark.parametrize("late", [False, True])
 @pytest.mark.parametrize("off", [lambda manager: manager.set_interval(0), DownloadManager.stop])
-def test_no_check_or_download_follows_when_downloads_are_turned_off(watched, process, clock, helpers, off):
+def test_no_check_or_download_follows_when_downloads_are_turned_off(watched, process, clock, helpers, off, late):
     open_list(watched, process, helpers)
     watched.keep_checking()
     tick(watched, clock, 30)
-    helpers[0].answer("work")
+    if not late:
+        helpers[0].answer("work")
     off(watched)
+    helpers[0].answer("work")
     clock.current += timedelta(minutes=2)
     watched.keep_checking()
     assert not watched.start_if_due()
     tick(watched, clock, 30)
     assert launched() == [None]
-    assert (len(helpers), helpers[0].stopped) == (1, "after signing out")
+    assert (len(helpers), helpers[0].stopped) == (1, "at once" if late else "after signing out")
 
 
 def test_a_config_change_replaces_the_helper(watched, process, clock, helpers, tmp_path):
@@ -417,9 +467,13 @@ def test_a_config_change_replaces_the_helper(watched, process, clock, helpers, t
     tick(watched, clock, 30)
     assert (len(helpers), helpers[0].stopped, helpers[1].asked) == (2, "after signing out", 1)
     helpers[1].answer()
+    (tmp_path / "config.yaml").write_text("credential_store: file" + CONFIG.replace("true}", "false}", 1))
+    tick(watched, clock, 30)
+    assert (len(helpers), helpers[1].stopped, helpers[2].asked) == (3, "after signing out", 1)
+    helpers[2].answer()
     (tmp_path / "config.yaml").write_text(CONFIG.replace("true}", "false}"))
     tick(watched, clock, 30)
-    assert (len(helpers), helpers[1].stopped) == (2, "after signing out")
+    assert (len(helpers), helpers[2].stopped) == (3, "after signing out")
 
 
 @pytest.mark.parametrize("failure", ["ends", "stays silent", "cannot be asked"])

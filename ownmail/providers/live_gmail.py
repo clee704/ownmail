@@ -332,15 +332,13 @@ def _history_id(response) -> str:
 
 def _changes_inbox(record) -> bool:
     """Whether a history record puts mail into Inbox or takes it out."""
-    return (
-        any("INBOX" in item["message"].get("labelIds", []) for item in record.get("messagesAdded", []))
-        # A deleted message without labels may have been in Inbox
-        or any("INBOX" in item["message"].get("labelIds", ["INBOX"]) for item in record.get("messagesDeleted", []))
-        or any(
-            "INBOX" in item.get("labelIds", [])
-            for key in ("labelsAdded", "labelsRemoved")
-            for item in record.get(key, [])
-        )
+    return any(
+        # Without labels in the record, the message may be in Inbox
+        "INBOX" in item["message"].get("labelIds", ["INBOX"])
+        for key in ("messagesAdded", "messagesDeleted")
+        for item in record.get(key, [])
+    ) or any(
+        "INBOX" in item.get("labelIds", []) for key in ("labelsAdded", "labelsRemoved") for item in record.get(key, [])
     )
 
 

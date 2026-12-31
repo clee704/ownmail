@@ -133,16 +133,18 @@ Command-line and web downloads cannot overlap for the same archive.
 For automatic downloads, choose an interval and **Save schedule**. Available
 intervals are 5, 15, and 30 minutes, 1 hour, 6 hours, and 1 day; **Off** disables
 the schedule. The default is Off, and the saved interval survives server restarts.
-Each interval starts after a download finishes or the server restarts.
+Each interval starts after a full download finishes or the server restarts.
 Keep `ownmail serve` running for scheduled downloads; the browser can be closed.
 The interval is stored as `web.download_interval_minutes` in `config.yaml`.
 
 While a schedule is on, opening a message list or returning to it also starts a
-download, unless one is running or finished less than a minute ago. While the
-list stays open, ownmail asks each source with
+full download, unless one is running or finished less than a minute ago. While the
+list stays visible, ownmail asks each source with
 [Active mail](#what-gets-archived) about every 30 seconds whether mail entered or
-left Inbox, and downloads only the sources where it did. Changes in other folders
-and to read or starred state wait for the next full download.
+left Inbox, and downloads only the sources where it did. The first of these checks
+always leads to a download. If a source cannot be downloaded, it is tried again
+after 5 minutes. Changes in other folders, to read or starred state, and to IMAP
+mail that is only marked as deleted wait for the next full download.
 
 The saved list shows at once. When a download finishes, new, changed and removed
 messages appear in the open list without a reload, and your place, selected
