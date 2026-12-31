@@ -13,6 +13,9 @@ order below.
 
 from __future__ import annotations
 
+import base64
+import re
+
 # The closed role set. Every member has a consumer; nothing speculative.
 INBOX = "inbox"
 SENT = "sent"
@@ -267,6 +270,19 @@ def role_for_gmail_label(label_id: str) -> str | None:
     return _GMAIL_LABEL_IDS.get(label_id)
 
 
+def _decode_folder_name(name: str) -> str:
+    """Read the modified UTF-7 of IMAP folder names (RFC 3501 section 5.1.3), or return an invalid name as it is."""
+
+    def decode(match):
+        text = match[1].replace(",", "/")
+        return base64.b64decode(text + "=" * (-len(text) % 4), validate=True).decode("utf-16-be") if text else "&"
+
+    try:
+        return re.sub("&([^-]*)-", decode, name)
+    except ValueError:
+        return name
+
+
 def role_for_imap_folder(name: str, flags: str = "", delimiter: str = "/") -> str | None:
     """Resolve an IMAP folder to a canonical role.
 
@@ -292,7 +308,7 @@ def role_for_imap_folder(name: str, flags: str = "", delimiter: str = "/") -> st
         return INBOX
 
     leaf = name.rsplit(delimiter, 1)[-1] if delimiter else name
-    return _NAME_TO_ROLE.get(leaf.strip().lower())
+    return _NAME_TO_ROLE.get(_decode_folder_name(leaf).strip().lower())
 
 
 def role_for_label(label: str, *, gmail: bool) -> str | None:

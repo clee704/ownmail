@@ -100,6 +100,25 @@ class TestImapNameFallback:
         assert roles.role_for_imap_folder("DELETED ITEMS") == roles.TRASH
 
     @pytest.mark.parametrize(
+        "name,expected",
+        [
+            ("Entw&APw-rfe", roles.DRAFTS),
+            ("ENTW&ANw-RFE", roles.DRAFTS),
+            ("INBOX/&j,dg0TDhMPww6w-", roles.SPAM),
+            ("&x4TC3Lz0rQDVaA-", roles.DRAFTS),
+            ("&vPStANVo-", None),
+            ("R&-D", None),
+        ],
+    )
+    def test_names_are_decoded_from_the_form_that_servers_send(self, name, expected):
+        assert roles.role_for_imap_folder(name) == expected
+        assert roles.role_for_label(name, gmail=False) == expected
+
+    @pytest.mark.parametrize("name", ["Entw&APw", "Entw&AP-rfe", "Entw&A-rfe", "Entw&!!!-rfe", "Entw&2AA-rfe", "&ü-"])
+    def test_invalid_encoding_has_no_role(self, name):
+        assert roles.role_for_imap_folder(name) is None
+
+    @pytest.mark.parametrize(
         "name,delimiter",
         [
             ("[Gmail]/Trash", "/"),

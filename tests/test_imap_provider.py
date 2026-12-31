@@ -298,6 +298,7 @@ class TestImapRoleExclusion:
             b'(\\HasNoChildren) "/" "Trash"',
             b'(\\HasNoChildren) "/" "Deleted Items"',
             b'(\\HasNoChildren) "." "INBOX.Trash"',
+            b'(\\HasNoChildren) "/" "Gel&APY-scht"',
         ],
     )
     def test_named_trash_excluded_without_special_use(self, folder):

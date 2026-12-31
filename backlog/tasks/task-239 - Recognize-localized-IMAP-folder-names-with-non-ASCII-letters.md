@@ -1,9 +1,10 @@
 ---
 id: TASK-239
 title: Recognize localized IMAP folder names with non-ASCII letters
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-31 05:13'
+updated_date: '2026-12-31 20:59'
 labels:
   - imap
   - roles
@@ -25,7 +26,13 @@ Reproduced with role_for_imap_folder('Entw&APw-rfe'), which returns None. Found 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A folder whose decoded name is in the table gets its role in downloads, the Active view and server cleanup
-- [ ] #2 Commands to the server and saved message IDs keep the name as the server sent it
-- [ ] #3 A name that is not valid modified UTF-7 is compared as it is
+- [x] #1 A folder whose decoded name is in the table gets its role in downloads, the Active view and server cleanup
+- [x] #2 Commands to the server and saved message IDs keep the name as the server sent it
+- [x] #3 A name that is not valid modified UTF-7 is compared as it is
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+roles.role_for_imap_folder decodes the last level of the name before it looks in the table. Stored labels use the same function, so role: searches, the sidebar and reconcile also recognize mail archived earlier from such a folder. reconcile can therefore report mail from a localized Spam or Trash folder, and moves it only with --apply. Only the lookup decodes the name; server commands, message IDs and labels keep it as the server sent it. The Active view and cleanup test uses a second Drafts folder with an encoded name.
+<!-- SECTION:NOTES:END -->

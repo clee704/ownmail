@@ -254,6 +254,17 @@ def test_linked_mail_is_held_until_the_conversation_is_finished(archive, filed, 
     assert clean(archive, mailbox)[1] == [("trashed", None)]
 
 
+def test_reply_in_a_second_drafts_folder_with_an_encoded_name_holds_the_message(archive):
+    mailbox = Mailbox()
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    uid = mailbox.add("Entw&APw-rfe", mail("reply", in_reply_to="<filed@example.test>"))
+    assert clean(archive, mailbox)[1] == [("held", "Linked to a message in Inbox or Drafts")]
+    (draft,) = [message for message in connect(mailbox).list_live_messages().messages if message.state == "active"]
+    assert draft.message_id == _message_id("Entw&APw-rfe", "10", uid)
+    assert ("select", "Entw&APw-rfe") in mailbox.commands
+
+
 def test_reply_protects_older_mail_that_only_a_filed_message_connects(archive):
     mailbox = Mailbox()
     mailbox.add("Archive", mail("first"))
