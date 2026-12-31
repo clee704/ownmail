@@ -10,7 +10,7 @@ labels:
   - cleanup
 dependencies:
   - TASK-232
-priority: medium
+priority: low
 type: enhancement
 ordinal: 207000
 ---
@@ -34,3 +34,11 @@ Found by reading ownmail/cleanup_verify.py and ownmail/archive.py while answerin
 - [ ] #3 Mail with no match, several matches or different contents stays held with a reason
 - [ ] #4 The documentation says how to switch a Gmail account from IMAP to the Gmail API without archiving its mail twice
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Open question before starting: is this still needed? TASK-241 lets a Gmail account stay on IMAP and be cleaned up there. This task then helps only someone who switches the account to the Gmail API anyway.
+
+AC 1 needs one account that is signed in both ways, because the comparison reads the same messages through the Gmail API and IMAP.
+<!-- SECTION:NOTES:END -->
