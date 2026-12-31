@@ -13,6 +13,10 @@ class ThreadProtection:
     ``complete`` requires known membership and interpretable reported state
     for every relevant member. A revision is evidence of the observed state,
     not a guarantee that it remains unchanged after this check.
+
+    A server without conversation IDs reports ``active_identifiers`` in place
+    of ``thread_id``: the header identifiers of all its Active mail. The caller
+    must also hold a message that is linked to one of them.
     """
 
     source_name: str
@@ -24,6 +28,7 @@ class ThreadProtection:
     revision: str | None = None
     complete: bool = False
     active: bool = False
+    active_identifiers: frozenset[str] | None = None
     reason: str | None = "Thread state is unavailable"
 
     @property

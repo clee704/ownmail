@@ -24,8 +24,9 @@ reply only leaves an extra row.
 
 Scope is storage and membership lookup for owned and Active messages. TASK-6.2
 owns list presentation, search-result grouping, visibility rules and
-thread-level actions. Grouping supplies no evidence for server cleanup, whose
-fresh provider checks remain authoritative. The design changes no sidecar,
+thread-level actions. Grouping never clears a message for server cleanup, whose
+fresh provider checks remain authoritative. For IMAP, the stored identifiers can
+only add a hold (TASK-236). The design changes no sidecar,
 Active JSON or capture format, adds no runtime dependency and contacts no
 provider.
 

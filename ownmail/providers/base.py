@@ -10,7 +10,10 @@ from ownmail.thread_protection import ThreadProtection
 
 @dataclass(frozen=True)
 class TrashResult:
-    """A scoped outcome: trashed, uncertain, or denied; never permanent deletion."""
+    """A scoped outcome: trashed, uncertain, held, or denied; never permanent deletion.
+
+    Held means that this message was not moved, and denied that no other can be.
+    """
 
     source_name: str
     account: str
@@ -139,6 +142,9 @@ class EmailProvider(ABC):
         """
         ...
 
+    def close(self) -> None:  # noqa: B027 - most providers keep no connection
+        """End the connection to the server."""
+
     def list_live_messages(self, *, on_progress: Callable[[int], None] | None = None) -> LiveSnapshot | None:
         """Return current observations, reporting cumulative metadata checks.
 
@@ -159,6 +165,10 @@ class EmailProvider(ABC):
                 results[message_id] = error
         return results
 
+    def read_saved_messages(self, provider_ids: list[str]) -> dict[str, LiveMessage | None | Exception]:
+        """Read messages by the IDs that owned copies have in the index."""
+        return self.read_live_messages(provider_ids)
+
     def read_live_message(self, message_id: str) -> LiveMessage | None:
         """Read current state and content; None means confirmed absence."""
         raise LiveLookupError("Provider does not support live message lookup")
@@ -167,7 +177,7 @@ class EmailProvider(ABC):
         """Require a provider to establish the authenticated cleanup account."""
         raise LiveLookupError("Provider cannot verify an account for server cleanup")
 
-    def trash_message(self, message_id: str, thread_id: str) -> TrashResult:
+    def trash_message(self, message_id: str, thread_id: str | None) -> TrashResult:
         """Deny mutation unless the provider has a verified Trash operation."""
         return TrashResult(
             self.source_name,

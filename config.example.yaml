@@ -92,6 +92,11 @@ sources:
   #     secret_ref: keychain:imap-password/you@company.com
   #
   #   active_downloads: true
+  #
+  #   # Let "ownmail cleanup --apply" move verified messages of this account
+  #   # to the server's Trash (default: false). Not for Gmail accounts.
+  #   # allow_cleanup: true
+  #
   #   # Exact captured folder/label names, with the same omission limits above.
   #   exclude_labels: []
   #
@@ -107,13 +112,14 @@ sources:
 #
 # Cleanup is a separate manual command; downloads never run it.
 # Preview a configured source: ownmail cleanup --source personal
-# --apply explicitly requests eligible Gmail messages be moved to server Trash.
-# Explicitly grant cleanup access: ownmail authorize-cleanup --source personal
+# --apply explicitly requests eligible messages be moved to server Trash.
+# An IMAP source needs allow_cleanup: true for it.
+# For Gmail, grant cleanup access: ownmail authorize-cleanup --source personal
 # This opens Google consent for gmail.modify, which permits reading, modifying,
 # and sending mail. Ownmail uses it to verify and move eligible copies to Trash.
 # The cleanup credential is separate; keep auth.secret_ref on the existing
 # read-only token used for downloads and previews. --apply loads or refreshes
-# saved cleanup access and never opens consent automatically. IMAP stays held.
+# saved cleanup access and never opens consent automatically.
 # Cleanup verifies owned contents, complete capture metadata, account identity,
 # and current message/thread activity. Local labels and files stay unchanged.
 # Legacy metadata without evidence of a complete capture remains held.

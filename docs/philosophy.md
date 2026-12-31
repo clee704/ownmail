@@ -12,7 +12,7 @@ discarded before archival stay out.
 The Active view and automatic capture of eligible filed and Sent mail are
 available. Capture follows the current state reported by the provider; unknown
 or failed checks keep affected messages server-owned. Cleanup previews and
-separately authorized Gmail Trash moves are available.
+separately allowed moves to server Trash are available.
 See [current download behavior](archive.md#download-filters) and
 [cleanup limits](archive.md#server-cleanup).
 
@@ -55,14 +55,20 @@ downloads. Discarding a cached Inbox message does not make it a permanent archiv
 ## Removing server copies
 
 Server cleanup is optional and previews by default. An explicit apply request
-can move a Gmail server copy to Trash after verifying its owned contents,
-capture metadata, account identity, and current message and thread activity.
+can move a server copy to Trash after verifying its owned contents, capture
+metadata, account identity, and current message and thread activity.
 Local labels stay unchanged. Whether and when Trash is permanently emptied
 depends on the provider's retention settings; ownmail never hard-deletes server mail.
 
 Inbox and unfinished outgoing messages hold their thread's server copies in
 place; Trash and Spam do not. Uncertain thread state postpones cleanup. Eligible
 messages still enter the archive immediately.
+
+IMAP servers do not say which messages form a thread. There, a message stays in
+place while any message in Inbox or Drafts is linked to it by the Message-ID,
+In-Reply-To or References header. A reply that lost those headers is missed: the
+archive keeps the older message, and other mail programs show a gap in that
+conversation.
 
 For example, a reply can be archived while the message it answers remains in
 Inbox. Both stay available in the mail client until the thread clears. A later
@@ -95,11 +101,12 @@ unadvertised state may be unavailable through either provider. See the
 [provider details](archive.md#download-filters).
 
 `ownmail cleanup --source NAME` verifies and previews; `--apply` explicitly
-requests Gmail Trash moves. Each run rechecks current evidence, including after
-an interruption. Legacy captures without complete durable metadata remain held
-until `ownmail prepare-cleanup --source NAME` confirms them against Gmail.
-IMAP cleanup remains held because account-wide thread visibility is unavailable.
+requests moves to server Trash. Each run rechecks current evidence, including
+after an interruption. Legacy captures without complete durable metadata remain
+held until `ownmail prepare-cleanup --source NAME` confirms them against the
+server. Gmail accounts need the Gmail API; cleanup refuses Gmail over IMAP.
 
+An IMAP source is changed only if its configuration has `allow_cleanup: true`.
 Downloads and previews keep their read-only Gmail login. The explicit
 `authorize-cleanup --source NAME` command requests `gmail.modify` through Google
 consent and stores a separate cleanup credential. That scope includes broad

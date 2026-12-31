@@ -331,8 +331,11 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzp | TASK-233 | low | Found in TASK-232, which it depends on: a lost database loses the Gmail ID of older messages |
 | 23zzq | TASK-234 | medium | Found in the TASK-232 review: a sidecar that cannot be read is replaced, and the user's labels are lost |
 | 23zzr | TASK-235 | low | Found in the TASK-232 review: two overlapping writes to one sidecar can lose a label edit |
-| 23zzs | TASK-236 | high | The maintainer asked to clean up IMAP servers too; waits for their choice of conversation rule, moves server mail and needs a PR |
+| 23zzs | TASK-236 | high | The maintainer asked to clean up IMAP servers too and chose to hold mail linked to Inbox or Drafts; moves server mail and needs a PR |
 | 23zzt | TASK-237 | medium | Gmail mail downloaded over IMAP has no Gmail ID, so it stays held after a switch to the Gmail API |
+| 23zzu | TASK-238 | low | Found while checking TASK-236: a lock held for more than five seconds stops a download, and fails a test on a busy worker |
+| 23zzv | TASK-239 | medium | Found in the TASK-236 review: an IMAP folder name with a non-ASCII letter never gets its role |
+| 23zzw | TASK-240 | low | Found in the TASK-236 review: a flag update from another mail program makes an IMAP read fail until the next run |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

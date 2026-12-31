@@ -1,0 +1,217 @@
+"""Protect unfinished conversations and move single finished messages to Trash over IMAP."""
+
+import imaplib
+import re
+import time
+
+from ownmail import roles
+from ownmail.live import LiveLookupError
+from ownmail.providers import live_imap
+from ownmail.threads import message_identifiers
+
+FLAG_CHECK_SECONDS = 300  # Between searches of ordinary folders for messages flagged as drafts
+_HEADERS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)])"
+
+
+class ImapCleanup:
+    """Cleanup requests over one connection, and what they already learned about the server."""
+
+    def __init__(self, provider):
+        self._provider = provider
+        self._features = None
+        self._identifiers = {}  # Folder -> (UIDVALIDITY, {uid: identifiers}) of its Active mail
+        self._checked = {}  # Ordinary folder -> when its flags were last searched
+
+    def verify(self):
+        """Require a server that can move one message to a Trash folder without erasing another."""
+        if self._features is not None:
+            return
+        provider = self._provider
+        if provider._conn is None:
+            raise LiveLookupError("The IMAP account is not connected")
+        # The list from before the sign-in can be shorter
+        status, data = provider._conn.capability()
+        if status != "OK" or not data or not isinstance(data[-1], bytes):
+            raise LiveLookupError("The IMAP server did not list its features")
+        features = set(data[-1].decode("ascii", "replace").upper().split())
+        # Gmail has several host names
+        if "X-GM-EXT-1" in features:
+            raise LiveLookupError("Cleanup of a Gmail account requires a source of type gmail_api")
+        if "UIDPLUS" not in features:
+            raise LiveLookupError("The IMAP server cannot confirm a move to Trash: it does not list UIDPLUS")
+        _check_folders(live_imap._folders(provider))
+        self._features = features
+
+    def active_identifiers(self):
+        """Return the identifiers in the headers of all Active mail.
+
+        Inbox and Drafts are listed again on every call. A message keeps its
+        contents as long as its UID, so only headers of new messages are read.
+        """
+        found = set()
+        folders = live_imap._folders(self._provider)
+        _check_folders(folders)
+        for folder, state in folders.items():
+            if state.roles & {roles.TRASH, roles.SPAM}:
+                continue
+            if not _is_active(state):
+                if time.monotonic() - self._checked.get(folder, float("-inf")) < FLAG_CHECK_SECONDS:
+                    found.update(*self._identifiers[folder][1].values())
+                    continue
+            found.update(*self._read_folder(folder, state).values())
+        return frozenset(found)
+
+    def _read_folder(self, folder, state):
+        provider = self._provider
+        validity = live_imap._select(provider, folder)
+        if _is_active(state):
+            uids = live_imap._uids(provider)
+            # Mail can arrive during the search, so use the latest count. It proves nothing if
+            # mail was also erased, because the list can then have a UID that is gone.
+            count = provider._conn.response("EXISTS")[1][-1]
+            erased = provider._conn.response("EXPUNGE")[1] != [None]
+            if erased or not isinstance(count, bytes) or len(uids) < int(count):
+                raise LiveLookupError("IMAP search is incomplete")
+        else:
+            uids = self._flagged_uids(folder, validity, state)
+        known_validity, known = self._identifiers.get(folder, (None, {}))
+        if known_validity != validity:
+            known = {}
+        found = {uid: known[uid] for uid in uids if uid in known}
+        found |= self._fetch_identifiers([uid for uid in uids if uid not in known])
+        self._identifiers[folder] = (validity, found)
+        if not _is_active(state):
+            self._checked[folder] = time.monotonic()
+        return found
+
+    def _flagged_uids(self, folder, validity, state):
+        """Messages in an ordinary folder that their flags keep unfinished."""
+        provider = self._provider
+        uids = live_imap._active_uids(provider, folder, state)
+        if uids is not None:
+            return uids
+        uids = []
+        for message in live_imap._folder_messages(provider, folder, state):
+            if isinstance(message, Exception):
+                raise message
+            if message.state not in {"eligible", "discarded"}:
+                uids.append(live_imap._locator(message.message_id)[2])
+        if live_imap._select(provider, folder) != validity:
+            raise LiveLookupError("IMAP UIDVALIDITY changed during state checks")
+        return uids
+
+    def _fetch_identifiers(self, uids):
+        from ownmail.providers.imap import FETCH_BATCH_SIZE
+
+        found = {}
+        for offset in range(0, len(uids), FETCH_BATCH_SIZE):
+            batch = uids[offset : offset + FETCH_BATCH_SIZE]
+            status, data = self._provider._conn.uid("fetch", ",".join(map(str, batch)), _HEADERS)
+            if status != "OK" or not isinstance(data, list):
+                raise LiveLookupError("IMAP fetch failed")
+            for index, item in enumerate(data):
+                # A server may send the UID after the headers instead
+                rest = data[index + 1] if index + 1 < len(data) and isinstance(data[index + 1], bytes) else b""
+                if isinstance(item, bytes) and re.search(rb"\bBODY\[HEADER\.FIELDS [^\]]*\] \"\"", item):
+                    item, rest = (item + b" {0}", b""), b""  # None of the headers, and no literal
+                if not isinstance(item, tuple):
+                    continue
+                uid = re.search(rb"\bUID ([1-9][0-9]*)\b", item[0]) or re.search(rb"\bUID ([1-9][0-9]*)\b", rest)
+                size = re.search(rb"\{([0-9]+)\}$", item[0])
+                if uid is None or size is None or int(size[1]) != len(item[1]):
+                    raise LiveLookupError("IMAP message headers are incomplete")
+                if int(uid[1]) in found:
+                    raise LiveLookupError("IMAP fetch returned a duplicate identity")
+                found[int(uid[1])] = message_identifiers(item[1])
+            if found.keys() ^ set(uids[: offset + len(batch)]):
+                raise LiveLookupError("IMAP message headers are incomplete")
+        return found
+
+    def select_for_move(self, message_id):
+        """Open the folder for changes and check the identity and flags once more in that session."""
+        provider = self._provider
+        folder, validity, uid = live_imap._locator(message_id)
+        _check_folders(provider._live_folders)
+        try:
+            if live_imap._select(provider, folder, readonly=False) != validity:
+                raise LiveLookupError("IMAP UIDVALIDITY changed; prior identity is unverified")
+        except imaplib.IMAP4.readonly as error:
+            raise LiveLookupError("The IMAP server does not allow changes in this folder") from error
+        state = provider._live_folders[folder]
+        current = live_imap._fetch_many(provider, folder, validity, [uid], state)[uid]
+        if isinstance(current, Exception):
+            raise current
+        if current.state != "eligible":
+            raise LiveLookupError("Server message is Active, discarded, or unconfirmed")
+
+    def move(self, message_id):
+        """Move the message that select_for_move checked and return a TrashResult status and reason."""
+        provider = self._provider
+        conn = provider._conn
+        folder, validity, uid = live_imap._locator(message_id)
+        trash = live_imap._quote(_check_folders(provider._live_folders))
+        conn.response("COPYUID")  # Discard what an earlier command left
+        if "MOVE" in self._features:
+            refused = conn.uid("move", str(uid), trash)[0] != "OK"
+            # A move that fails halfway can still report a copy. The last check then decides.
+            if not self._confirms(uid):
+                if refused:
+                    return "uncertain", "The IMAP server refused the move"
+                return "uncertain", "The IMAP server did not confirm the move; recheck before retrying"
+        else:
+            if conn.uid("copy", str(uid), trash)[0] != "OK":
+                return "uncertain", "The IMAP server refused the copy to Trash; the message stays in its folder"
+            # A server that fails the same way for every message would fill Trash with copies,
+            # so each failure after a copy is "denied", which stops the run.
+            if not self._confirms(uid):
+                return "denied", (
+                    "The IMAP server did not confirm the copy in Trash. Trash can have a copy, "
+                    "and ownmail did not remove the original"
+                )
+            if conn.uid("store", str(uid), "+FLAGS.SILENT", r"(\Deleted)")[0] != "OK":
+                return "denied", "The message was copied to Trash, but the IMAP server did not remove the original"
+            # Without a UID, EXPUNGE erases every message that has the Deleted flag
+            if conn.uid("expunge", str(uid))[0] != "OK":
+                return "denied", "The message was copied to Trash, but the original is only marked as deleted"
+        if not self._is_gone(folder, validity, uid):
+            return "denied", "The message was copied to Trash, but it can still be in its folder"
+        return "trashed", None
+
+    def _is_gone(self, folder, validity, uid):
+        try:
+            if live_imap._select(self._provider, folder) != validity or live_imap._uids(self._provider, f"UID {uid}"):
+                return False
+        except LiveLookupError:
+            return False
+        # A search can succeed with a warning that it is incomplete
+        return self._provider._conn.response("NO")[1] == [None]
+
+    def _confirms(self, uid):
+        """Whether the server reports a moved or copied message; a request for a vanished one also succeeds."""
+        copied = self._provider._conn.response("COPYUID")[1][-1]
+        if not isinstance(copied, bytes):
+            return False
+        # A set of one UID can be written as a range. imaplib reads up to the last bracket in the line.
+        proof = re.match(rb"[1-9][0-9]* ([1-9][0-9]*)(?::\1)? ([1-9][0-9]*)(?::\2)?(?:\]|$)", copied)
+        return proof is not None and int(proof[1]) == uid
+
+
+def is_view(provider, folder):
+    """Whether a folder only shows messages of other folders, where a move would take them from."""
+    return roles.ALL in provider._live_folders[folder].roles or folder in provider._status_folders
+
+
+def _is_active(state):
+    return state.unfinished or state.uncertain or bool(state.roles & {roles.INBOX, roles.DRAFTS})
+
+
+def _check_folders(folders):
+    """Return the name of the Trash folder if the server shows all folders that decide what can be moved."""
+    known = {role for state in folders.values() for role in state.roles}
+    for role, name in ((roles.INBOX, "Inbox"), (roles.DRAFTS, "Drafts")):
+        if role not in known:
+            raise LiveLookupError(f"The IMAP server shows no {name} folder, so unfinished mail could be missed")
+    marked = [name for name, state in folders.items() if state.marked_trash]
+    if len(marked) != 1:
+        raise LiveLookupError(f"The IMAP server must mark one folder as Trash, but it marks {len(marked)}")
+    return marked[0]

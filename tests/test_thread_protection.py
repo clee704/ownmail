@@ -9,7 +9,6 @@ import pytest
 
 from ownmail import roles
 from ownmail.providers.gmail import GmailProvider
-from ownmail.providers.imap import ImapProvider
 from ownmail.thread_protection import ThreadProtection
 
 
@@ -44,18 +43,6 @@ def test_candidate_role_prevents_cleanup_even_without_thread_activity(role):
     result = ThreadProtection("source", "person@example.com", "candidate", complete=True)
     assert result.allows_cleanup
     assert not replace(result, candidate_roles=frozenset({role})).allows_cleanup
-
-
-@pytest.mark.parametrize("host", ["imap.gmail.com", "imap.example.com"])
-def test_imap_cannot_establish_clearance_from_its_visible_thread_state(host):
-    provider = ImapProvider("person@example.com", MagicMock(), host=host, source_name="source")
-    provider._conn = MagicMock()
-    result = provider.check_thread_protection("Sent:1")
-    assert (result.source_name, result.account, result.message_id) == ("source", "person@example.com", "Sent:1")
-    assert not result.complete
-    assert not result.allows_cleanup
-    assert "cannot establish" in result.reason
-    assert provider._conn.mock_calls == []
 
 
 def test_sent_thread_has_a_scoped_current_observation():

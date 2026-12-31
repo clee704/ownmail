@@ -1,22 +1,32 @@
-"""Confirm older owned copies against Gmail so that cleanup can consider them."""
+"""Confirm older owned copies against the server so that cleanup can consider them."""
 
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ownmail import sidecar
 from ownmail.cleanup import match_remote
-from ownmail.cleanup_verify import CleanupHold, UnconfirmedCopy, confirmation, iter_candidate_ids, verify_local
-from ownmail.live import LiveLookupError
+from ownmail.cleanup_verify import (
+    CleanupHold,
+    UnconfirmedCopy,
+    confirmation,
+    iter_candidate_ids,
+    located,
+    verify_local,
+)
+from ownmail.live import IdentityLost, LiveLookupError
+from ownmail.providers.base import ConnectionLost
 
 
 def _confirm(archive_root, source, email_id, current, db_path):
-    """Record the proof if Gmail has the same message and no label that is missing locally."""
+    """Record the proof if the server has the same message and no label that is missing locally."""
     try:
         verify_local(archive_root, source, email_id, db_path=db_path)
     except UnconfirmedCopy as unconfirmed:
-        owned = unconfirmed.owned  # As it is now: it can change while Gmail answers
+        owned = unconfirmed.owned  # As it is now: it can change while the server answers
     else:
         return
+    if current is not None:
+        owned = located(owned, current.message_id)
     match_remote(owned, current)
     # The owned labels are the user's, so a difference is reported and never merged.
     missing = set(current.labels) - set(owned.labels)
@@ -52,14 +62,16 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
 
     def compare(batch) -> bool:
         """Compare one batch; return False when every message in it failed."""
-        results = provider.read_live_messages([owned.provider_id for owned in batch])
+        results = provider.read_saved_messages([owned.provider_id for owned in batch])
         settled = False
         for owned in batch:
-            current = results.get(owned.provider_id, LiveLookupError("Gmail live lookup failed"))
-            if isinstance(current, Exception):
-                fail(owned.email_id, "Gmail could not return this message")
+            current = results.get(owned.provider_id, LiveLookupError("Live lookup failed"))
+            if isinstance(current, Exception) and not isinstance(current, IdentityLost):
+                fail(owned.email_id, "The server could not return this message")
                 continue
             try:
+                if isinstance(current, IdentityLost):
+                    raise CleanupHold(str(current))
                 _confirm(archive_root, source, owned.email_id, current, db_path)
             except OSError as error:
                 fail(owned.email_id, f"The proof could not be saved: {error.strerror}")
@@ -101,6 +113,6 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
             compare(batch)
     except KeyboardInterrupt:
         summary["interrupted"] = True
-    except (CleanupHold, LiveLookupError) as error:
+    except (CleanupHold, LiveLookupError, ConnectionLost) as error:
         fail(None, str(error))
     return summary

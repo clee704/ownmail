@@ -35,6 +35,9 @@ class MailServer:
             self.source_name, self.account, listed, self.complete, None if self.complete else "Partial listing"
         )
 
+    def close(self):
+        pass
+
     def read_live_message(self, message_id):
         self.reads.append(message_id)
         message = self.messages.get(message_id)

@@ -88,7 +88,7 @@ This option changes only labels on future captures, whether Active downloads are
 enabled or disabled. Message contents, eligibility, lifecycle checks, Active
 labels and tracking scope, and server cleanup remain unchanged, except that
 [`prepare-cleanup`](#confirming-older-messages) does not confirm a message while
-Gmail has a label that was omitted. This affects only messages without evidence
+the server has a label that was omitted. This affects only messages without evidence
 of a complete capture. The option does not make unknown Gmail states such as
 `CHAT` eligible, or bypass failed label lookups. Changing the list does not
 reset a cursor, rescan mail, or backfill existing captures. Unlike
@@ -296,10 +296,12 @@ its reason and check time. It reads the existing index, including a configured
 1. A current owned `.eml` and readable sidecar stored as regular files in the
    selected source, with matching hashes, source/account identity, and durable evidence
    that the required capture metadata was saved.
-2. A matching authenticated Gmail account and a fresh server message whose
-   identity and raw contents correspond to the owned copy.
-3. Current message and complete thread checks that show no Active or
-   unrecognized state. A candidate already in Trash or Spam stays held.
+2. A matching authenticated account and a fresh server message whose identity
+   and raw contents correspond to the owned copy. On IMAP the identity is the
+   folder, its UIDVALIDITY, and the UID.
+3. A current message state that is neither Active nor unrecognized, and a
+   conversation that passes the [thread check](#thread-protection-for-server-cleanup).
+   A candidate already in Trash or Spam stays held.
 4. A final local check after the server reads, confirming the owned copy still
    qualifies immediately before an apply request.
 
@@ -307,29 +309,37 @@ Active caches, local Trash, missing or changed copies, and incomplete capture
 metadata never qualify. Legacy sidecars without evidence of a complete capture
 remain held, even if their label list is empty, until `prepare-cleanup` confirms
 them. Cleanup does not replace local labels with server labels or modify owned
-files. IMAP candidates remain held without connecting to the server because
-complete thread visibility is unavailable.
+files.
+
+An IMAP server can be cleaned up when it lists the UIDPLUS extension, marks exactly
+one folder with the `\Trash` attribute, and has an Inbox and a Drafts folder that
+ownmail recognizes. A Gmail account needs a source of type `gmail_api`; cleanup
+refuses Gmail over IMAP.
 
 ### Confirming older messages
 
 Earlier versions, and current downloads with `active_downloads` off, save labels
 without recording that the list is complete. To let cleanup consider those
-messages, compare them with Gmail:
+messages, compare them with the server:
 
 ```bash
 ownmail prepare-cleanup --source personal
 ```
 
-The command uses the existing `gmail.readonly` login and reads every message
-that has no evidence of a complete capture. It confirms a message when all of
-these are true:
+The command reads every message that has no evidence of a complete capture. For
+Gmail it uses the existing `gmail.readonly` login; for IMAP, the password of the
+source. It confirms a message when all
+of these are true:
 
-- Gmail returns the same message ID and identical contents for the account.
+- The server returns the same message ID and identical contents for the account.
+  An older IMAP copy records only its folder and UID, so the identical contents
+  show that the UID still names the same message. The confirmation adds the
+  folder's UIDVALIDITY.
 - The message is finished: not in Inbox, Drafts, Trash, or Spam, and without a
   system label that ownmail does not recognize.
-- Every label that Gmail reports is saved locally, also if `exclude_labels` or
-  `include_labels: false` leaves it out of new captures. Read, starred, and
-  important status are not compared.
+- Every label that the server reports is saved locally, also if `exclude_labels`
+  or `include_labels: false` leaves it out of new captures. On IMAP the label is
+  the folder name. Read, starred, and important status are not compared.
 
 It then adds a `confirmed` entry to the JSON sidecar. Messages, saved labels, the
 index, and server mail stay unchanged. The entry is valid only for that source,
@@ -339,18 +349,29 @@ added in Gmail after the confirmation is not saved before cleanup moves the
 message.
 
 Other messages stay held and are listed with the reason. For a label that exists
-only on the server, add it to the archived message or remove it in Gmail, then
-run the command again. Mail from `import`, and mail that `scan` added without a
-capture record, has no Gmail message ID and stays held.
+only on the server, add it to the archived message or remove it on the server,
+then run the command again. Mail from `import`, and mail that `scan` added without
+a capture record, has no server message ID and stays held.
 
 You can stop the command with Ctrl-C. The next run continues with the messages
-that are not confirmed yet. It stops when a full batch of 50 messages fails, for
-example without a network connection or free disk space.
+that are not confirmed yet. It stops when a full batch of messages fails (50 for
+Gmail, 25 for IMAP), for example without a network connection or free disk space.
 
 ### Authorizing cleanup
 
-Downloads and cleanup previews use the existing `gmail.readonly` login. To grant
-separate cleanup access for a configured Gmail API source, run:
+An IMAP password already allows changes to the mailbox, so an IMAP source has a
+switch in the configuration instead of a second login. `--apply` refuses the
+source without it; previews and `prepare-cleanup` work either way:
+
+```yaml
+sources:
+  - name: work_imap
+    type: imap
+    allow_cleanup: true
+```
+
+For Gmail, downloads and cleanup previews use the existing `gmail.readonly` login.
+To grant separate cleanup access for a configured Gmail API source, run:
 
 ```bash
 ownmail authorize-cleanup --source personal
@@ -370,18 +391,18 @@ credentials, requires no archive, and does not run cleanup.
 
 ### Applying and retrying
 
-After cleanup authorization, explicitly request apply:
+After allowing cleanup for the source, explicitly request apply:
 
 ```bash
 ownmail cleanup --source personal --apply
 ```
 
-Apply loads or refreshes the saved cleanup credential and never opens browser
-consent automatically. Missing, revoked, or insufficient authorization stops
+For Gmail, apply loads or refreshes the saved cleanup credential and never opens
+browser consent automatically. Missing, revoked, or insufficient authorization stops
 the run with guidance to use `authorize-cleanup` again. Connection failures are
 reported separately. Neither downloads nor previews request cleanup access.
 
-Apply moves eligible Gmail messages to server Trash and never hard-deletes.
+Apply moves eligible messages to server Trash and never hard-deletes.
 Individual verification failures are reported while other candidates continue.
 An account-verification failure or denied apply request stops that source's run.
 The summary separates eligible, held, confirmed Trash moves, and errors.
@@ -392,16 +413,54 @@ are skipped. The Trash request has no automatic retry, and an unconfirmed
 response is not reported as a successful move. Preview results reflect their
 check time; a later apply rechecks all conditions.
 
-The single-attempt Trash request requires direct HTTPS access to
+The single-attempt Gmail Trash request requires direct HTTPS access to
 `gmail.googleapis.com` using Python's default certificate trust. It does not use
 the Gmail discovery client's proxy or custom certificate settings.
+
+On IMAP, apply opens the message's folder, checks UIDVALIDITY and the message
+flags once more, and moves that one UID. With
+[UIDPLUS](https://www.rfc-editor.org/rfc/rfc4315.html), the server reports the UID of
+each message that it puts in Trash:
+
+- If the server also lists the
+  [MOVE extension](https://www.rfc-editor.org/rfc/rfc6851.html), cleanup uses
+  `UID MOVE`.
+- Otherwise it copies the message to Trash and requires the server to report the
+  copy. It then marks the original `\Deleted` and erases that one UID with
+  `UID EXPUNGE`. A plain `EXPUNGE`, which would also erase other messages marked as
+  deleted, is never used.
+
+Afterward it checks that the UID is gone from the folder. A move or copy that the
+server does not report counts as an error, also if the message did reach Trash.
+
+The run stops if the connection is lost or the server rejects one of these commands as
+invalid. It also stops if the server does not report a copy, or if cleanup cannot
+confirm after a copy that the original is gone, because each further message would
+leave another copy in Trash. If the copy method stops halfway, one of these can remain:
+
+- A copy in Trash with the original still in its folder. The next run copies the
+  message again, so Trash holds it twice.
+- A copy in Trash with the original marked `\Deleted`. Later runs hold the
+  original as discarded; it goes away when a mail program erases deleted messages
+  in that folder.
+
+These IMAP messages stay on the server:
+
+- A message moved to another folder after it was archived. Its folder and UID no
+  longer name it.
+- Copies of an archived message in other folders. Cleanup moves only the copy
+  that the archive recorded.
+- Messages from a folder that the server rebuilt with a new UIDVALIDITY.
+- Messages in a folder that only shows mail from other folders, such as one with
+  the `\All` or `\Flagged` attribute, or in a folder without write access.
 
 ### Thread protection for server cleanup
 
 Eligible messages enter the archive immediately, including replies in an ongoing
 conversation. The provider's read-only thread check is separate from capture.
 It holds cleanup eligibility while the candidate or another thread member is in
-Inbox or unfinished outgoing state. Trash and Spam members do not hold the
+Inbox or unfinished outgoing state. On IMAP, linked messages take the place of
+thread members, as described below. Trash and Spam members do not hold the
 thread. An active thread has no expiry or age override. A later reply protects
 copies still present; the check never restores removed copies or updates an
 archived message's contents or labels.
@@ -421,20 +480,41 @@ Provider limits:
   Scheduled API observation limit above also applies to thread checks. See
   Google's [label behavior](https://developers.google.com/workspace/gmail/api/guides/labels)
   and [Scheduled mail](https://support.google.com/mail/answer/9214606?hl=en).
-- **Gmail over IMAP:** cleanup stays held. Native thread identifiers establish
+- **Gmail over IMAP:** cleanup is refused. Native thread identifiers establish
   grouping, but configurable folder-size limits can hide members. A successful
   visible-folder scan cannot prove an inactive account-wide thread. See the
   [IMAP extensions](https://developers.google.com/workspace/gmail/imap/imap-extensions)
   and [visibility settings](https://developers.google.com/workspace/gmail/api/reference/rest/v1/ImapSettings).
-- **Standard IMAP, including mailbox.org:** cleanup stays held. Message-ID and
-  References headers cannot establish complete account-wide thread membership;
-  the [IMAP THREAD extension](https://www.rfc-editor.org/rfc/rfc5256.html) operates
-  within a selected mailbox. Missing or partial results never establish that a
-  thread has cleared. [Special-use folder roles](https://www.rfc-editor.org/rfc/rfc6154.html#section-2)
-  are optional, and Drafts can describe where clients should save drafts.
-  An empty advertised Drafts folder does not prove that outgoing work is finished.
+- **Other IMAP servers, including iCloud and mailbox.org:** IMAP has no
+  account-wide conversation ID; the
+  [THREAD extension](https://www.rfc-editor.org/rfc/rfc5256.html) covers one
+  folder. Cleanup instead holds a message while any message in Inbox or Drafts is
+  linked to it by the `Message-ID`, `In-Reply-To`, or `References` header.
+  Archived messages complete the links, for example when a reply names only the
+  message before it. Inbox and Drafts are listed again before every message. A
+  failed or incomplete check keeps the message held, and so does an index in which
+  some messages have no [grouping inputs](#thread-grouping). If
+  `rebuild --threads-only` skips a message because its `.eml` file is missing or
+  unreadable, all IMAP messages stay held until the file is restored and the command
+  runs again, or until `ownmail verify --fix` removes a missing file from the index.
 
-Even a complete Gmail response is an observation, not a lock. The
+The IMAP check misses a linked message in these cases:
+
+- The reply has none of these headers, or its mail program changed them.
+- The reply does not name the message, and a message between the two has a
+  malformed identifier or is not in the archive index, for example because it was
+  never archived or a download was interrupted.
+- The reply is in another account, or in a folder other than Inbox and Drafts.
+- The message is unfinished but saved in an ordinary folder. Its `\Draft` and
+  `$SubmitPending` flags count, but ordinary folders are searched for them at most
+  every five minutes. [Special-use folder roles](https://www.rfc-editor.org/rfc/rfc6154.html#section-2)
+  are optional, so a server may not mark the folder where such mail is saved. This
+  also applies to a second Drafts folder, for example one with a localized name.
+
+After a miss, the archive still has the moved message. Other mail programs show
+the conversation without it.
+
+Each check is an observation, not a lock. Gmail's
 [Trash API](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/trash)
 has no conditional thread-revision parameter; activity can change after a final
 check and before the Trash request. No atomic cleanup guarantee is made.
@@ -442,7 +522,7 @@ check and before the Trash request. No atomic cleanup guarantee is made.
 ### Provider Trash behavior
 
 Moving a server copy to Trash does not guarantee reclaimed storage or permanent
-removal. Only Gmail API has an apply path; IMAP remains held.
+removal, and after the provider empties Trash only the archived copy is left.
 
 - **Gmail:** Google documents permanent deletion after 30 days in Trash. Draft
   deletion has different recovery behavior, reinforcing the requirement to
@@ -451,20 +531,21 @@ removal. Only Gmail API has an apply path; IMAP remains held.
   except from Trash when automatic deletion is configured. Mail clients can
   apply their own deletion settings. There is no universal Trash retention
   interval. See [mailbox.org's retention policy](https://kb.mailbox.org/en/private/e-mail/will-e-mails-get-deleted-automatically/).
+- **iCloud:** Apple documents that messages in Trash are erased after 30 days, or
+  sooner if another mail app is set to do so. Some users report that the 30 days
+  count from the date of the message, so older mail would be erased soon after the
+  move. ownmail has not verified this. See
+  [Apple's description](https://support.apple.com/en-au/guide/icloud/mm6b1a7ab7/icloud).
 - **Other IMAP providers:** the `\Trash` role specifies intended folder use,
-  without a retention guarantee. Verify the provider's policy before enabling
-  its cleanup path.
+  without a retention guarantee. Check the provider's policy before you set
+  `allow_cleanup`.
 
-IMAP identity also needs more than a stored folder and UID: UIDs are scoped to
-the account, mailbox, and UIDVALIDITY. Moves require new correspondence evidence
-unless a supported extension supplies persistent identity. See
-[IMAP identity](https://www.rfc-editor.org/rfc/rfc9051.html#section-2.3.1.1) and
-[OBJECTID](https://www.rfc-editor.org/rfc/rfc8474.html#section-1).
-An advertised [UID MOVE command](https://www.rfc-editor.org/rfc/rfc6851.html#section-3.3)
-can move a message to a verified Trash destination, but it cannot establish
-thread eligibility or retention. Generic flag-and-expunge behavior is unsuitable:
-Gmail's [IMAP settings](https://developers.google.com/workspace/gmail/api/reference/rest/v1/ImapSettings)
-can make expunging the last visible copy archive, trash, or permanently delete it.
+An IMAP UID names a message only within its account, folder, and UIDVALIDITY
+([IMAP identity](https://www.rfc-editor.org/rfc/rfc9051.html#section-2.3.1.1)), so
+cleanup requires all of them and identical contents before a move. Over Gmail's
+IMAP, the account's [settings](https://developers.google.com/workspace/gmail/api/reference/rest/v1/ImapSettings)
+decide whether expunging the last visible copy archives, trashes, or permanently
+deletes it. This is another reason that cleanup refuses Gmail over IMAP.
 
 ## Reconciling existing mail
 

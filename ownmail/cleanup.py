@@ -1,12 +1,15 @@
 """Preview or trash verified server copies without changing the owned archive."""
 
 import hashlib
+import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 
 from ownmail import roles
-from ownmail.cleanup_verify import CleanupHold, iter_candidate_ids, verify_local
-from ownmail.live import LiveLookupError
+from ownmail.cleanup_verify import CleanupHold, index_path, iter_candidate_ids, verify_local
+from ownmail.live import IdentityLost, LiveLookupError
+from ownmail.providers.base import ConnectionLost
+from ownmail.threads import linked_identifiers, message_identifiers
 
 
 def match_remote(owned, current):
@@ -21,12 +24,46 @@ def match_remote(owned, current):
         raise CleanupHold("Server contents do not match the owned copy")
 
 
-def _remote_copy(provider, owned):
+class _ActiveLinks:
+    """Conversations that Active mail belongs to, by the headers that group threads.
+
+    The archive supplies filed messages in between: a reply can name only the
+    one before it. They can add a hold and never clear one.
+    """
+
+    def __init__(self, archive_root, db_path):
+        self._archive_root = archive_root
+        self._db_path = db_path
+        self._conn = None  # Stays open to see changes: data_version means something only on one connection
+        self._read = None  # What the links were computed from
+        self._linked = frozenset()
+
+    def close(self):
+        if self._conn is not None:
+            self._conn.close()
+
+    def require_none(self, active, raw):
+        try:
+            if self._conn is None:
+                index = index_path(Path(self._archive_root).resolve(strict=True), self._db_path)
+                self._conn = sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)
+            # A download can add messages during the run
+            current = (active, self._conn.execute("PRAGMA data_version").fetchone()[0])
+            if current != self._read:
+                self._linked = linked_identifiers(self._conn, active)
+                self._read = current
+        except LookupError as error:
+            raise CleanupHold("Conversation links are incomplete; run ownmail rebuild --threads-only") from error
+        except (OSError, sqlite3.Error, ValueError, TypeError) as error:
+            raise CleanupHold("Conversation links could not be read from the archive index") from error
+        if not self._linked.isdisjoint(message_identifiers(raw)):
+            raise CleanupHold("Linked to a message in Inbox or Drafts")
+
+
+def _remote_copy(provider, owned, links):
     """Require fresh message and thread observations in the verified account."""
     current = provider.read_live_message(owned.provider_id)
     match_remote(owned, current)
-    if not isinstance(current.thread_id, str) or not current.thread_id:
-        raise CleanupHold("Server thread identity is unavailable")
 
     started = datetime.now(timezone.utc)
     protection = provider.check_thread_protection(owned.provider_id)
@@ -46,6 +83,10 @@ def _remote_copy(provider, owned):
         or protection.checked_at > datetime.now(timezone.utc)
     ):
         raise CleanupHold("Thread observation is stale or invalid")
+    if not isinstance(current.thread_id, str) or not current.thread_id:
+        if protection.active_identifiers is None:
+            raise CleanupHold("Server thread identity is unavailable")
+        links.require_none(protection.active_identifiers, current.raw)
     return current
 
 
@@ -76,6 +117,7 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
                 }
             )
 
+    links = _ActiveLinks(archive_root, db_path)
     try:
         candidates = iter(iter_candidate_ids(archive_root, source, db_path=db_path))
         while True:
@@ -87,8 +129,6 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
             mutation_started = False
             stop = False
             try:
-                if source.get("type") != "gmail_api":
-                    raise CleanupHold("IMAP cleanup is held because complete thread visibility is unavailable")
                 if provider.source_name != source["name"] or provider.account != source["account"]:
                     raise CleanupHold("Provider does not match the configured source and account")
                 owned = verify_local(archive_root, source, email_id, db_path=db_path)
@@ -97,7 +137,7 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
                 except LiveLookupError:
                     stop = True
                     raise
-                current = _remote_copy(provider, owned)
+                current = _remote_copy(provider, owned, links)
                 final = verify_local(archive_root, source, email_id, db_path=db_path)
                 if not _same_owned_copy(owned, final):
                     raise CleanupHold("Owned copy changed during verification")
@@ -111,22 +151,29 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
                         or result.account != owned.account
                         or result.message_id != owned.provider_id
                         or result.thread_id != current.thread_id
-                        or result.status not in {"trashed", "uncertain", "denied"}
+                        or result.status not in {"trashed", "uncertain", "held", "denied"}
                     ):
                         status, reason = "uncertain", "Trash response did not confirm the expected server copy"
                     else:
                         status, reason = result.status, result.reason
-                    if status == "trashed":
+                    if status == "held":
+                        summary["eligible"] -= 1
+                        summary["held"] += 1
+                    elif status == "trashed":
                         summary["trashed"] += 1
                     else:
                         summary["errors"] += 1
                         stop = status == "denied"
-            except CleanupHold as error:
+            except (CleanupHold, IdentityLost) as error:
                 summary["held"] += 1
                 status, reason = "held", str(error)
             except LiveLookupError:
                 summary["errors"] += 1
                 status, reason = "error", "Current server account or message state could not be verified"
+            except ConnectionLost as error:
+                summary["errors"] += 1
+                status, reason = "uncertain" if mutation_started else "error", str(error)
+                stop = True
             except KeyboardInterrupt:
                 summary["interrupted"] = True
                 summary["errors"] += 1
@@ -148,4 +195,6 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
     except Exception:
         summary["errors"] += 1
         emit(None, "error", "Archived candidates could not be read; the index may need rebuilding")
+    finally:
+        links.close()
     return summary

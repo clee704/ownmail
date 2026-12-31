@@ -1,9 +1,10 @@
 ---
 id: TASK-236
 title: Move verified mail to Trash on IMAP servers
-status: To Do
+status: In Progress
 assignee: []
 created_date: '2026-12-31 04:13'
+updated_date: '2026-12-31 05:13'
 labels:
   - imap
   - cleanup
@@ -27,27 +28,63 @@ Two things keep IMAP held today (docs/archive.md, Provider limits):
 - Conversations: IMAP has no account-wide conversation ID, so ownmail cannot prove that a whole conversation is finished.
 - Identity: a UID names a message only together with its folder and the folder's UIDVALIDITY. Newer captures record all three and a content hash. Mail saved before that has only the folder and UID.
 
-Decision needed before any code (this changes what cleanup may move, and TASK-38 holds a message when its conversation is uncertain):
+Conversation rule, chosen by the maintainer on 2026-12-30 (option A): hold a message while any message in Inbox or Drafts is linked to it by Message-ID, In-Reply-To or References. A reply whose mail program dropped those headers is missed. The archived copy is complete either way; the cost of a miss is a gap in that conversation in other mail programs.
 
-- Option A, recommended: hold a message while any message in Inbox or Drafts is linked to it by Message-ID, In-Reply-To or References. A reply whose mail program dropped those headers is missed. The archived copy is complete either way; the cost of a miss is a gap in that conversation in other mail programs.
-- Option B: judge each message alone. Simpler, but it removes older parts of conversations that are still open.
-- Option C: keep IMAP held.
+Options not chosen: judge each message alone, which removes older parts of conversations that are still open; or keep IMAP held.
+
+The decision covers the code and its PR. Running it on a real account stays a separate step for the maintainer.
 
 Server features, read after sign-in on 2026-12-30: mailbox.org lists MOVE and UIDPLUS. iCloud lists UIDPLUS without MOVE, so it needs UID COPY to Trash, a check of the returned UID, then UID EXPUNGE of that one message. Neither lists OBJECTID. Both mark one folder as Trash.
 
 Trash retention: Apple documents 30 days for iCloud. Some users report that it counts from the date of the message, which would erase old mail soon after the move; this is unconfirmed and must be tested with one message. mailbox.org empties Trash only if automatic deletion is set.
 
-This moves server mail, so it needs sign-off and a PR.
+This moves server mail, so it lands through a PR.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The conversation rule chosen by the maintainer is recorded here and in docs/philosophy.md and docs/archive.md
-- [ ] #2 A message is moved only after folder, UIDVALIDITY and UID still name it and its full contents match the owned copy
-- [ ] #3 Older mail with only a folder and UID can be confirmed by prepare-cleanup, which reads the server and changes only sidecars
-- [ ] #4 Mail in Inbox, Drafts, Trash or Spam, with an unknown state, or linked to such Inbox or Drafts mail under the chosen rule is held
-- [ ] #5 The move uses UID MOVE, or UID COPY and UID EXPUNGE of the single message when only UIDPLUS is listed; with neither, or without one clear Trash folder, the source is held
-- [ ] #6 Tests cover a changed UIDVALIDITY, a reused UID, a message moved to another folder, duplicate Message-IDs, copies in several folders, and a connection lost between copy and expunge
+- [x] #1 The conversation rule chosen by the maintainer is recorded here and in docs/philosophy.md and docs/archive.md
+- [x] #2 A message is moved only after folder, UIDVALIDITY and UID still name it and its full contents match the owned copy
+- [x] #3 Older mail with only a folder and UID can be confirmed by prepare-cleanup, which reads the server and changes only sidecars
+- [x] #4 Mail in Inbox, Drafts, Trash or Spam, with an unknown state, or linked to such Inbox or Drafts mail under the chosen rule is held
+- [x] #5 The move uses UID MOVE, or UID COPY and UID EXPUNGE of the single message when the server does not list MOVE; without UIDPLUS, or without one clear Trash folder, the source is held
+- [x] #6 Tests cover a changed UIDVALIDITY, a reused UID, a message moved to another folder, duplicate Message-IDs, copies in several folders, and a connection lost between copy and expunge
 - [ ] #7 Trash retention is documented for iCloud and mailbox.org, including whether iCloud counts from the message date
-- [ ] #8 Cleanup stays a preview by default and needs a separate opt-in for each IMAP source
+- [x] #8 Cleanup stays a preview by default and needs a separate opt-in for each IMAP source
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The provider reports the identifiers of all Inbox and Drafts mail, and the archive index completes the links between them. The index can only add a hold.
+
+Apply is allowed per source with allow_cleanup: true. An IMAP password already allows changes, so a second credential would add nothing.
+
+Tested against an in-memory IMAP server and a TLS test server. No mail on a real server was moved.
+
+Open: whether iCloud counts its 30 days from the message date (criterion 7). docs/archive.md says that this is unverified. Testing it moves one real message to Trash, which needs the maintainer's approval.
+
+Three model reviews found that the first version could report a move that did not happen, could fill Trash with copies when a server refuses the next step, and could miss links through mail that was not indexed yet. The server must now confirm each move, a refusal after a copy stops the run, an indexed message without thread inputs holds everything, and a folder list without Inbox or Drafts stops the run.
+
+Review findings that were not followed, with the reason:
+
+- Read the contents a second time in the writable session. A UID keeps naming the same message while the UIDVALIDITY is the same, the contents were compared moments earlier, and a gap before the move would remain.
+- Repeat the check of the archived file between opening the folder and the move, or the flags between copy and delete. This narrows the gap by one or two requests and cannot close it. docs/archive.md says that each check is an observation and not a lock.
+- Compare the UIDVALIDITY that downloads recorded for short IDs. prepare-cleanup compares the full contents, so a wrong UID cannot be confirmed.
+- Follow links through mail that is not archived. docs/archive.md lists this limit.
+
+The review also led to TASK-239.
+
+A second review of the fixes led to requiring UIDPLUS also when the server lists MOVE. Without it, the only proof of a move is an EXPUNGE response, which the server also sends when another client erases the message.
+
+Findings of the second review that were not followed, with the reason:
+
+- Accept weaker proof from a server that lists UIDPLUS but does not report where a message went. That would bring back reports of moves that did not happen. Such a move counts as an error, and docs/archive.md says so.
+- Handle servers with contradictory folder attributes, such as \Trash with \All, or \Drafts with \Junk. No such server is known.
+- Hold the message when the identical saved copy has a local ID. The contents must match byte for byte, so that copy replaces the server's.
+- Avoid the short hold when another client erases a message during the Inbox or Drafts search. The next candidate reads the folder again.
+
+The second review also led to TASK-240.
+
+A third review, of those fixes only, found four cases where a server's warning or partial answer was not noticed: headers sent as NIL, mail erased during the Inbox search, a refused MOVE that reports a copy, and a final check that fails after a copy. The first two now hold the message and the last two stop the run.
+<!-- SECTION:NOTES:END -->

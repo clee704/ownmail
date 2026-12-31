@@ -305,6 +305,11 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         errors.extend(_validate_exclude_roles(name, source))
         if "active_downloads" in source and type(source["active_downloads"]) is not bool:
             errors.append(f"Source '{name}': active_downloads must be true or false")
+        if "allow_cleanup" in source:
+            if source_type != "imap":
+                errors.append(f"Source '{name}': allow_cleanup is only supported for imap; use authorize-cleanup")
+            elif type(source["allow_cleanup"]) is not bool:
+                errors.append(f"Source '{name}': allow_cleanup must be true or false")
         errors.extend(_validate_active_scope(name, source))
         if "exclude_labels" in source:
             labels = source["exclude_labels"]

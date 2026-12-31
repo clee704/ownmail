@@ -405,13 +405,6 @@ def test_actual_gmail_provider_interfaces_complete_only_the_synthetic_trash_move
     assert files(archive.archive_dir) == before
 
 
-def test_imap_stays_held_without_authentication_or_remote_queries(captured):
-    archive, server = captured
-    imap = {**source(server), "type": "imap"}
-    result = run_cleanup(archive.archive_dir, imap, None, apply=True)
-    assert (result["checked"], result["held"], result["trashed"]) == (1, 1, 0)
-
-
 def test_missing_index_is_reported_without_creating_archive_files(tmp_path):
     root = tmp_path / "missing"
     server = CleanupServer()

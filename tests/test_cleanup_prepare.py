@@ -28,7 +28,7 @@ class Gmail(CleanupServer):
         super().__init__(count)
         self.on_read = None
 
-    def read_live_messages(self, message_ids):
+    def read_saved_messages(self, message_ids):
         if self.on_read:
             self.on_read(message_ids)
         self.reads.extend(message_ids)
@@ -157,7 +157,7 @@ def test_failed_message_does_not_stop_the_run_and_a_retry_reads_only_what_is_lef
 
     result, events = prepare(archive, server)
     assert (result["checked"], result["confirmed"], result["errors"]) == (5, 4, 1)
-    assert [event for event in events if event[2]] == [(ids["3"], "error", "Gmail could not return this message")]
+    assert [event for event in events if event[2]] == [(ids["3"], "error", "The server could not return this message")]
 
     server.messages["3"] = good
     server.reads.clear()

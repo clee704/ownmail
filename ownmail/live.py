@@ -9,6 +9,10 @@ class LiveLookupError(RuntimeError):
     """Current state could not be established; retain any cached copy."""
 
 
+class IdentityLost(LiveLookupError):
+    """The server no longer knows the message by its saved identity, and a retry cannot change that."""
+
+
 @dataclass(frozen=True)
 class LiveMessage:
     """One current remote copy; identity is scoped by source and account.
