@@ -40,6 +40,7 @@ class DownloadManager:
         self._progress_path: Path | None = None
         self._progress = self._empty_progress()
         self._source: str | None = None  # What the latest download covers; None is every source
+        self._listing_failed = False  # It may have missed mail, even if it reports no error
         self._all_finished_at: datetime | None = None
         self._failures: dict[str | None, str] = {}  # Reasons that no later download has cleared
         self._all_due = False  # An opened list waits for a download of every source
@@ -174,6 +175,7 @@ class DownloadManager:
             self._stop_helper()
         self._started_at = datetime.now(timezone.utc)
         self._source = source
+        self._listing_failed = False
         if source is None:
             self._next_run = None
             self._all_due = False
@@ -228,8 +230,7 @@ class DownloadManager:
         """Record how a download ended. One source's success does not hide the failure of another."""
         self._finished_at = datetime.now(timezone.utc)
         self._progress["phase"] = "finished"
-        # A failed listing of Inbox leaves the refresh incomplete, even if the download reports no error
-        captured = state == "succeeded" and self._progress["active_complete"] is not False
+        captured = state == "succeeded" and not self._listing_failed
         for name in list(self._changed) if self._source is None else [self._source]:
             if captured:
                 self._changed.pop(name, None)
@@ -299,6 +300,7 @@ class DownloadManager:
         self._progress = {key: report.get(key) for key in self._progress if key != "has_progress"}
         self._progress["active_refreshed"] = report.get("active_refreshed", 0)
         self._progress["scan_checked"] = report.get("scan_checked", 0)
+        self._listing_failed = report.get("listing_failed") is True
         self._progress["has_progress"] = True
 
     def _cleanup_progress(self) -> None:

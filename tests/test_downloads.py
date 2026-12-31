@@ -355,7 +355,7 @@ def test_a_change_downloads_only_its_source_and_leaves_the_schedule(watched, pro
 
 @pytest.mark.parametrize(
     "returncode, progress",
-    [(1, {}), (75, {}), (0, {"active_complete": False})],
+    [(1, {}), (75, {}), (0, {"listing_failed": True})],
     ids=["failed", "busy", "Inbox not listed"],
 )
 @pytest.mark.parametrize("opened", [False, True], ids=["change", "opened list"])
@@ -382,7 +382,7 @@ def test_changes_wait_five_minutes_after_a_download_that_missed_them(
     assert launched() == before
     tick(watched, clock, 1)
     assert launched() == [*before, "work"]
-    finish(process, watched, active_complete=True)
+    finish(process, watched, active_complete=False)  # Excluded folders keep every refresh incomplete
     watched.keep_checking()
     tick(watched, clock, 60)
     helpers[0].answer()

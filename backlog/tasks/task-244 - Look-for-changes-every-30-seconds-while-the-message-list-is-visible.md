@@ -1,10 +1,10 @@
 ---
 id: TASK-244
 title: Look for changes every 30 seconds while the message list is visible
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-31 22:19'
-updated_date: '2026-12-31 23:47'
+updated_date: '2026-12-31 23:58'
 labels:
   - web
   - downloads
@@ -86,7 +86,7 @@ Measured on real accounts on 2026-12-31, with read-only requests:
 
 Reviewed on 2026-12-31 by gpt-6.3-astra and Fable, which took no part in writing the change. Fixed: a stalled source held back all others; a failed download lost the change that started it; a late answer could start a download after the schedule was turned Off; mail of a finished download stayed hidden while the next one ran; signing in to IMAP failed where the system encoding has no check mark; mail that Gmail lists without labels was ignored; the helper had no time limit for signing out; a changed credential store was not noticed. The PR answers the remaining findings.
 
-The fixes were reviewed again by gpt-6.3-astra. Fixed: a download that could not list Inbox but reported no error lost the change; a source that kept failing and changing held back the others; a slow source was checked only every other time; the helper could sign out of a connection that a check still used; a source removed from config.yaml was tried again and again. Tests that depended on timing no longer do.
+The fixes were reviewed again by gpt-6.3-astra. Fixed: a download that could not list Inbox but reported no error lost the change; a source that kept failing and changing held back the others; a slow source was checked only every other time; the helper could sign out of a connection that a check still used; a source removed from config.yaml was tried again and again. Tests that depended on timing no longer do. A last review of these fixes found that excluded folders, which keep every refresh incomplete, would have caused a download every 5 minutes. A failed listing now has its own signal in the progress report. A source name that YAML reads as a number, such as 2024, also works with --source now.
 
 In the Gmail history of real accounts, every deleted message still had its labels, and a few added ones had none. Both count as a possible change when labels are missing.
 <!-- SECTION:NOTES:END -->

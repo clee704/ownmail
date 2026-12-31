@@ -140,9 +140,9 @@ def answer_requests(sources: list[_Source], requests, answers) -> None:
     """
     checks = {}
 
-    def finished() -> set[str]:
+    def finished() -> set[_Source]:
         done = [source for source in checks if checks[source].done()]
-        return {source.name for source in done if checks.pop(source).result()}
+        return {source for source in done if checks.pop(source).result()}
 
     with ThreadPoolExecutor(max_workers=len(sources) or 1) as pool:
         for _ in requests:
@@ -151,7 +151,8 @@ def answer_requests(sources: list[_Source], requests, answers) -> None:
                 if source not in checks:
                     checks[source] = pool.submit(source.changed)
             wait(checks.values(), timeout=ANSWER_WAIT)
-            print(json.dumps(sorted(changed | finished())), file=answers, flush=True)
+            changed |= finished()
+            print(json.dumps([source.name for source in sources if source in changed]), file=answers, flush=True)
         wait(checks.values())  # A sign-out must not share the connection with a check
         list(pool.map(_Source.close, sources))
 

@@ -254,7 +254,7 @@ def test_active_storage_failure_marks_refresh_incomplete_and_retries(archive, mo
 
 
 @pytest.mark.parametrize("failure", ["list", "partial", "lookup"])
-def test_incomplete_observation_keeps_previous_cache_and_reports_stale(archive, failure):
+def test_incomplete_observation_keeps_previous_cache_and_reports_stale(archive, tmp_path, failure):
     active = message()
     server = MailServer([active])
     sync(archive, server)
@@ -269,8 +269,10 @@ def test_incomplete_observation_keeps_previous_cache_and_reports_stale(archive, 
         server.messages["1"] = LiveLookupError("state unavailable")
     else:
         server.messages["1"] = LiveLookupError("state unavailable")
-    result = sync(archive, server)
+    progress = DownloadProgress(tmp_path / "progress.json")
+    result = sync(archive, server, progress=progress)
     assert result["active_complete"] is False
+    assert json.loads(progress.path.read_text()).get("listing_failed", False) is (failure == "partial")
     assert archive.active_cache().read(cached["id"]) == active.raw
     assert source_status(archive, server)["completed_at"] == before
 
@@ -519,14 +521,16 @@ def test_unavailable_content_cannot_authorize_capture_or_evict_previous_copy(arc
     assert owned_rows(archive) == []
 
 
-def test_excluded_folder_retains_cache_without_reading_or_capturing(archive):
+def test_excluded_folder_retains_cache_without_reading_or_capturing(archive, tmp_path):
     active = message()
     server = MailServer([active])
     sync(archive, server)
     server.messages["1"] = replace(active, state="eligible", download_allowed=False)
     server.reads.clear()
-    result = sync(archive, server)
+    progress = DownloadProgress(tmp_path / "progress.json")
+    result = sync(archive, server, progress=progress)
     assert result["active_complete"] is False
+    assert "listing_failed" not in json.loads(progress.path.read_text())
     assert server.reads == []
     assert archive.active_count() == 1
     assert owned_rows(archive) == []

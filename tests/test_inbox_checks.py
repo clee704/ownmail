@@ -163,7 +163,7 @@ def test_a_stalled_source_holds_back_no_other_and_reports_later(monkeypatch):
     slow, quick = Mock(), Mock()
     slow.check_inbox.side_effect = lambda position: (release.wait(timeout=10) and position is None, "later")
     quick.check_inbox.side_effect = lambda position: (True, "now")
-    sources = [inbox_checks._Source("slow", slow), inbox_checks._Source("quick", quick)]
+    sources = [inbox_checks._Source(2024, slow), inbox_checks._Source("quick", quick)]  # YAML allows both names
     answers = io.StringIO()
     asked = []
 
@@ -183,7 +183,7 @@ def test_a_stalled_source_holds_back_no_other_and_reports_later(monkeypatch):
         yield "\n"
 
     inbox_checks.answer_requests(sources, requests(), answers)
-    assert [json.loads(line) for line in answers.getvalue().splitlines()] == [["quick"], ["quick"], ["quick", "slow"]]
+    assert [json.loads(line) for line in answers.getvalue().splitlines()] == [["quick"], ["quick"], [2024, "quick"]]
     assert (slow.check_inbox.call_count, quick.check_inbox.call_count) == (2, 3)
     assert [timeout for _, timeout in asked[:3]] == [inbox_checks.ANSWER_WAIT] * 3
 
