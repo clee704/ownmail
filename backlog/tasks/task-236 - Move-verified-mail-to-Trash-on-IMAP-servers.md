@@ -109,4 +109,6 @@ GPT-6.3 Astra reviewed the fix twice. After the first review, the count must car
 Criterion 7 is still open. The moved message is much older than 30 days, so if it is still in Trash some days after the move, iCloud does not count from the message date.
 
 Second move on the real iCloud account, with the fix, one message approved by the maintainer (2026-12-31): cleanup reported it as trashed. It is gone from its folder, and Trash has one copy with the same contents and the original date. The same run went on to the message of the first move and reported it as absent, so a run no longer stops after a move. A separate read-only connection confirmed both. Trash now has two messages for the check of criterion 7, both much older than 30 days.
+
+First move on a real mailbox.org account, one message approved by the maintainer (2026-12-31): this server lists MOVE, so cleanup used UID MOVE and reported the message as trashed. It is gone from its folder, and Trash has one copy with the same contents and the original date. A second pass over the same message in that run reported it as absent. A separate read-only connection confirmed the result. Both ways to move a message have now worked on a real server.
 <!-- SECTION:NOTES:END -->
