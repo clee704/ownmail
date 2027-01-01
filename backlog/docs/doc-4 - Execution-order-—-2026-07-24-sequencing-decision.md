@@ -386,6 +386,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 51 | TASK-267 | low | Found in the security audit of 2027-01-01: missing response headers and loose remote-content switches; defense in depth |
 | 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
+| 54 | TASK-272 | low | Requested by the maintainer on 2027-01-01: Microsoft 365 mail cannot be downloaded over IMAP, which needs OAuth there; waits for sign-off on the sign-in flow |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
@@ -440,6 +441,11 @@ TASK-262 wait for the maintainer's sign-off, and part of TASK-264 does too.
 TASK-253 and TASK-255 each start with a decision. TASK-269 is the maintainer's
 request for a guide to a secure always-on setup. It follows the audit tasks
 because it describes what TASK-251 to TASK-253 add.
+
+TASK-272 (filed 2027-01-01) is the maintainer's request for a Microsoft sign-in
+on the IMAP provider. It comes last because it is a feature, and because many
+organizations must approve the app before their users can sign in. It waits for
+the maintainer's sign-off on the OAuth flow.
 
 ## Keeping this current
 
