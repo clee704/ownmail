@@ -151,6 +151,36 @@ def test_another_copy_that_was_cut_short_is_not_ignored(archive, server, rest):
     assert prepare(archive, server)[1] == [("error", "The server could not return a message with the same headers")]
 
 
+@pytest.mark.parametrize("batch_size", [1, 50])
+@pytest.mark.parametrize("warns", [False, True], ids=["size", "warning"])
+def test_first_part_that_equals_one_saved_copy_is_not_ignored_for_the_whole_one(
+    archive, server, monkeypatch, batch_size, warns
+):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", batch_size)
+    whole = long("older")
+    save_legacy(archive, connect(server), "Archive:1", labels=("Archive",), raw=whole[:CUT])
+    save_legacy(archive, connect(server), "Archive:2", labels=("Archive",), raw=whole)
+    server.add("Projects", whole)
+    server.sends, server.rest, server.warns = CUT, nothing, warns
+    server.size = (lambda raw: CUT) if warns else len
+
+    unread = ("error", "The server could not return a message with the same headers")
+    assert {unread, ("held", WARNED if warns else WRONG_SIZE)} <= set(prepare(archive, server)[1])
+
+
+def test_connection_that_ends_during_the_check_stops_cleanup(archive, server):
+    server.add("Archive", long("filed"))
+    capture(archive, server)
+    server.size = lambda raw: len(raw) + 1
+
+    def lose(*_):
+        raise ConnectionLost("The connection ended")
+
+    server.rest = lose
+    assert clean(archive, server)[1] == [("error", "The connection ended")]
+    assert server.changes() == []
+
+
 @ACTIVE
 @pytest.mark.parametrize("others", [0, 1], ids=["alone", "in a batch"])
 @pytest.mark.parametrize("size", [len, lambda raw: None], ids=["size", "no size"])
