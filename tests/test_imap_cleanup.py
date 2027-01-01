@@ -713,7 +713,7 @@ def test_folder_is_listed_again_after_some_minutes(mailbox, monkeypatch):
     provider = connect(mailbox)
     listing = [("select", "Archive"), ("search", "Archive", None, "UID 1:1")]
     assert provider.is_absent(message_id)
-    now += imap_cleanup.LISTING_SECONDS
+    now += 60
     assert provider.is_absent(message_id)
     assert mailbox.commands == listing
     now += 1
@@ -729,6 +729,7 @@ def test_folder_is_listed_again_after_some_minutes(mailbox, monkeypatch):
         "warning on opening",
         "alert",
         "alert on opening",
+        "alert in lower case",
         "count",
         "new count",
         "malformed count",
@@ -763,6 +764,8 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
             raise imaplib.IMAP4.error("NO")
         if damage == "alert":
             mailbox.untagged_responses["ALERT"] = [b""]
+        if damage == "alert in lower case":
+            mailbox.untagged_responses["OK"] = [b"[alert] Some messages are hidden"]
         if damage in ("new count", "malformed count"):
             mailbox.untagged_responses["EXISTS"].append(b"1" if damage == "new count" else b"")
         return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])
@@ -774,6 +777,7 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
 @pytest.mark.parametrize("limit,listed", [(12, True), (11, False)])
 def test_folder_is_not_listed_if_imaplib_could_refuse_the_answer(mailbox, monkeypatch, limit, listed):
     mailbox.folders["Archive"] = {uid: (mail(str(uid)), set()) for uid in (8, 9, 10, 11)}  # The next UID is 12
+    assert len(b"* SEARCH\r\n") + imap_cleanup.SEARCH_BYTES <= imaplib._MAXLINE
     monkeypatch.setattr(imap_cleanup, "SEARCH_BYTES", limit)
     provider = connect(mailbox)
     assert provider.is_absent(_message_id("Archive", "10", 7)) is listed

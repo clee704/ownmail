@@ -23,6 +23,12 @@ _HEADERS = re.compile(rb"\bBODY\[HEADER\.FIELDS \(([^)]*)\)\] \{([0-9]+)\}$", re
 _NO_HEADERS = re.compile(rb'(.*\bBODY\[HEADER\.FIELDS \([^)]*\)\] )""(.*)', re.IGNORECASE | re.DOTALL)
 
 
+def _has_alert(conn):
+    """Whether the server sent an alert. imaplib keeps the code only if it is in capitals."""
+    lines = conn.untagged_responses.get("OK", [])
+    return "ALERT" in conn.untagged_responses or any(b"[ALERT]" in line.upper() for line in lines)
+
+
 class ImapCleanup:
     """Cleanup requests over one connection, and what they already learned about the server."""
 
@@ -184,7 +190,7 @@ class ImapCleanup:
     def _list_again(self, folder):
         conn = self._provider._conn
         validity = live_imap._select(self._provider, folder)
-        warned = {"NO", "ALERT"} & conn.untagged_responses.keys()
+        warned = "NO" in conn.untagged_responses or _has_alert(conn)
         count = conn.untagged_responses.get("EXISTS", [None])[-1]
         # Mail that arrives from now on gets this UID or a higher one
         following = conn.untagged_responses.get("UIDNEXT", [None])[-1]
@@ -194,7 +200,7 @@ class ImapCleanup:
         if int(following) > 1 and int(count) * (len(following) + 1) <= SEARCH_BYTES:
             # Mail that arrives before the search could make the answer too long, so the range leaves it out
             uids = self._all_uids(f"UID 1:{int(following) - 1}")
-            if "ALERT" not in conn.untagged_responses:
+            if not _has_alert(conn):
                 self._listed[folder] = time.monotonic(), validity, int(following), set(uids)
 
     def has_left(self, message_id):
