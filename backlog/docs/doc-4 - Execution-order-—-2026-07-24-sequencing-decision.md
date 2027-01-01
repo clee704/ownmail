@@ -387,6 +387,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
 | 54 | TASK-272 | low | Requested by the maintainer on 2027-01-01: Microsoft 365 mail cannot be downloaded over IMAP, which needs OAuth there; waits for sign-off on the sign-in flow |
+| 55 | TASK-273 | medium | reconcile --apply moves archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
+| 56 | TASK-274 | low | Two sidebar entries named Trash confuse readers; waits for the maintainer's choice |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
@@ -446,6 +448,11 @@ TASK-272 (filed 2027-01-01) is the maintainer's request for a Microsoft sign-in
 on the IMAP provider. It comes last because it is a feature, and because many
 organizations must approve the app before their users can sign in. It waits for
 the maintainer's sign-off on the OAuth flow.
+
+TASK-273 and TASK-274 (filed 2027-01-01) come from the maintainer's question
+about the two Trash entries in the sidebar. TASK-273 can lose mail, but only
+when an operator runs `reconcile --apply`. Do it together with TASK-265, which
+changes the text of the same command.
 
 ## Keeping this current
 
