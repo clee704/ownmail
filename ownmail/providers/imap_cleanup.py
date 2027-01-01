@@ -14,7 +14,7 @@ from ownmail.threads import message_identifiers
 
 FLAG_CHECK_SECONDS = 300  # Between searches of ordinary folders for messages flagged as drafts
 # Between listings of a folder for is_absent. They also keep the connection open if no message needs a request.
-LISTING_SECONDS = 300
+LISTING_SECONDS = 60
 # A search returns all UIDs in one line, and imaplib loses the connection if it is longer than 1,000,000 bytes
 SEARCH_BYTES = 990_000
 _NOT_READ = "The message could not be read"
@@ -184,16 +184,18 @@ class ImapCleanup:
     def _list_again(self, folder):
         conn = self._provider._conn
         validity = live_imap._select(self._provider, folder)
-        warned = conn.untagged_responses.get("NO")
+        warned = {"NO", "ALERT"} & conn.untagged_responses.keys()
         count = conn.untagged_responses.get("EXISTS", [None])[-1]
         # Mail that arrives from now on gets this UID or a higher one
         following = conn.untagged_responses.get("UIDNEXT", [None])[-1]
         if warned or not all(isinstance(number, bytes) and number.isdigit() for number in (count, following)):
             return
-        if int(count) * (len(following) + 1) <= SEARCH_BYTES:
+        # If the next UID is 1, the folder never had a message
+        if int(following) > 1 and int(count) * (len(following) + 1) <= SEARCH_BYTES:
             # Mail that arrives before the search could make the answer too long, so the range leaves it out
-            uids = self._all_uids(f"UID 1:{max(int(following) - 1, 1)}")
-            self._listed[folder] = time.monotonic(), validity, int(following), set(uids)
+            uids = self._all_uids(f"UID 1:{int(following) - 1}")
+            if "ALERT" not in conn.untagged_responses:
+                self._listed[folder] = time.monotonic(), validity, int(following), set(uids)
 
     def has_left(self, message_id):
         """Whether the folder no longer has the message. No if it was rebuilt or, as unread tells, not read."""

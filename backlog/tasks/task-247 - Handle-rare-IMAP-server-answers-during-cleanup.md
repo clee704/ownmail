@@ -27,6 +27,7 @@ Findings from the reviews of TASK-246 and TASK-250. All existed before TASK-250,
 - A search sends the UIDs of all messages in one line, and imaplib cannot read past a line of more than 1,000,000 bytes. A folder with about 125,000 messages can reach that, and then a download, a search for drafts or the check of a large Inbox fails. Only the listing that cleanup uses to skip mail that is gone avoids this (TASK-250). A higher limit alone is not enough, because results that are refused now would then be trusted without a check that they are complete.
 - prepare-cleanup lists the headers of all folders once per run. If a folder was out of reach then and returns, a message in it can be confirmed at an identical copy in another folder. A message that was downloaded and moved after this list is reported as ready; the next run finds it. This needs no unusual server.
 - Cleanup does not notice a warning that comes when it opens Inbox or Drafts, and neither does prepare-cleanup for the folders that it searches. If the message count is too low as well, a linked message could be missed.
+- In Gmail over IMAP, cleanup holds messages if All Mail has the size of one of Gmail's folder size limits, except if it had one message more when it was last opened. That exception is for a message that cleanup moved, but cleanup also applies it if it moved nothing. If someone turns on the limit at that moment, a message of the conversation can be hidden from the check.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -40,6 +41,7 @@ Findings from the reviews of TASK-246 and TASK-250. All existed before TASK-250,
 - [ ] #7 A folder whose search result is longer than imaplib accepts is downloaded and searched for drafts completely
 - [ ] #8 prepare-cleanup does not use a list of headers that is older than the return of a folder or than the message
 - [ ] #9 Cleanup and prepare-cleanup treat a folder as not read if the server gave a warning on opening it
+- [ ] #10 In Gmail over IMAP, a drop of All Mail to a folder size limit is accepted only after a move by cleanup itself
 <!-- AC:END -->
 
 ## Implementation Notes

@@ -723,7 +723,17 @@ def test_folder_is_listed_again_after_some_minutes(mailbox, monkeypatch):
 
 @pytest.mark.parametrize(
     "damage",
-    ["refused", "warning", "warning on opening", "count", "new count", "malformed count", "UIDVALIDITY"],
+    [
+        "refused",
+        "warning",
+        "warning on opening",
+        "alert",
+        "alert on opening",
+        "count",
+        "new count",
+        "malformed count",
+        "UIDVALIDITY",
+    ],
 )
 def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, damage):
     """Only the listing of its folder is wrong. A search for the message alone still finds it."""
@@ -738,6 +748,8 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
         answer = open_folder(folder, readonly)
         if is_listing() and damage != "count":
             mailbox.untagged_responses["EXISTS"] = [b"0"]
+            if damage == "alert on opening":
+                mailbox.untagged_responses["ALERT"] = [b""]
         return warned(mailbox, answer) if damage == "warning on opening" and is_listing() else answer
 
     def response(code):
@@ -746,8 +758,11 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
     def search(command, answer):
         if command != "search" or not is_listing():
             return answer
+        assert damage != "alert on opening"  # The answer could be longer than the count says
         if damage == "refused":
             raise imaplib.IMAP4.error("NO")
+        if damage == "alert":
+            mailbox.untagged_responses["ALERT"] = [b""]
         if damage in ("new count", "malformed count"):
             mailbox.untagged_responses["EXISTS"].append(b"1" if damage == "new count" else b"")
         return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])

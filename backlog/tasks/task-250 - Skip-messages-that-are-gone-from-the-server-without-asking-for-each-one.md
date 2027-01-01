@@ -35,18 +35,18 @@ One listing of the UIDs in each folder would answer the same question for all it
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-For each message, cleanup first asks the provider whether the message is known to be gone (`is_absent`). An IMAP source answers from a listing of the folder (EXAMINE and UID SEARCH), which it makes again after five minutes. An older listing is still right, because a message that left a folder never returns with the same UID under the same UIDVALIDITY. Asking again keeps the connection open while cleanup checks its own copies of many messages that are gone. Gmail over IMAP works the same way. The Gmail API still asks for each message.
+For each message, cleanup first asks the provider whether the message is known to be gone (`is_absent`). An IMAP source answers from a listing of the folder (EXAMINE and UID SEARCH), which it makes again after a minute. An older listing is still right, because a message that left a folder never returns with the same UID under the same UIDVALIDITY. Asking again keeps the connection open while cleanup checks its own copies of many messages that are gone. Gmail over IMAP works the same way. The Gmail API still asks for each message.
 
 A message is looked up alone, as before, in these cases:
 
-- The listing was refused, came with a warning (on opening the folder or on the search), or has fewer UIDs than the folder has messages.
+- The listing was refused, came with a warning or an alert (on opening the folder or on the search), or has fewer UIDs than the folder has messages.
 - The folder was rebuilt or is gone.
 - The message has a UID at or above the UIDNEXT of the listing, so it can have arrived later. Mail can be downloaded while cleanup runs.
 - The server did not send UIDNEXT.
 - The listing could be longer than 990,000 bytes, which takes at least 90,000 messages. A search sends all UIDs in one line, and imaplib loses the connection on a line of more than 1,000,000 bytes. The size is computed from the message count and UIDNEXT before the search, and the search leaves out mail that arrives in between.
 - A Gmail folder has exactly as many messages as one of Gmail's folder size limits, because the limit can then hide messages.
 
-An answer from the listing can only hold a message, so every message that is moved passes the same checks as before. Ordinary folders are still searched for new drafts at most every five minutes, and a run now handles more messages in that time.
+The listing can only make cleanup hold a message. Every message that is moved passes the same checks as before. Ordinary folders are still searched for new drafts at most every five minutes, and a run now handles more messages in that time.
 
 prepare-cleanup has a similar method, `has_left` (TASK-246), and earlier versions of this change used it for both commands. The reviews showed that they need opposite answers in case of doubt. In cleanup, a message that is wrongly taken for gone is only held. In prepare-cleanup it can confirm another copy, which cleanup could then move. `has_left` and the check of Inbox and Drafts are therefore unchanged. Problems that the reviews found in them are in TASK-247.
 
