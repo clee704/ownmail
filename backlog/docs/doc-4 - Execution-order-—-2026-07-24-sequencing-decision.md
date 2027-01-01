@@ -385,6 +385,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 50 | TASK-266 | low | Found in the security audit of 2027-01-01: the byline hides the sender's address, and direction overrides survive in the reader and the terminal |
 | 51 | TASK-267 | low | Found in the security audit of 2027-01-01: missing response headers and loose remote-content switches; defense in depth |
 | 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
+| 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
@@ -436,7 +437,9 @@ after the open correctness fixes. The others follow all rows already listed,
 in the order of the audit: the three medium findings and the approval decision
 first, then the low findings. TASK-251, TASK-253, TASK-254, TASK-261 and
 TASK-262 wait for the maintainer's sign-off, and part of TASK-264 does too.
-TASK-253 and TASK-255 each start with a decision.
+TASK-253 and TASK-255 each start with a decision. TASK-269 is the maintainer's
+request for a guide to a secure always-on setup. It follows the audit tasks
+because it describes what TASK-251 to TASK-253 add.
 
 ## Keeping this current
 
