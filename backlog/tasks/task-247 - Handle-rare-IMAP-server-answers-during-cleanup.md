@@ -16,7 +16,7 @@ ordinal: 217000
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
-Findings from the reviews of TASK-246 and TASK-250. All existed before them, all need a server that behaves unusually, and none was seen on a real server.
+Findings from the reviews of TASK-246 and TASK-250. All existed before TASK-250, and nearly all need a server that behaves unusually. None was seen on a real server.
 
 - A server can announce a new UIDVALIDITY while a folder is open, although RFC 9051 has it sent when the folder is opened. If it also gives the UID to another message before STORE or EXPUNGE, cleanup would change that message. Cleanup checks the UIDVALIDITY when it opens the folder and again after the move, but not directly before these commands.
 - A server can send the UID and FLAGS after the BODY[] literal. The parser for full messages refuses this order, so the message stays held although the answer is valid. The parser for headers accepts a UID after the literal.
@@ -25,7 +25,7 @@ Findings from the reviews of TASK-246 and TASK-250. All existed before them, all
 - An ordinary download looks for the UID only before the contents. If the server sends it after them, the message is reported as missing on each run.
 - An ordinary download trusts a search result that came with a warning. If the result lacks a message with a lower UID than another one in it, later downloads never ask for that message.
 - A search sends the UIDs of all messages in one line, and imaplib cannot read past a line of more than 1,000,000 bytes. A folder with about 125,000 messages can reach that, and then a download, a search for drafts or the check of a large Inbox fails. Only the listing that cleanup uses to skip mail that is gone avoids this (TASK-250). A higher limit alone is not enough, because results that are refused now would then be trusted without a check that they are complete.
-- prepare-cleanup lists the headers of all folders once per run. If a folder was out of reach then and returns, a message in it can be confirmed at an identical copy in another folder. A message that was downloaded and moved after this list is reported as ready; the next run finds it.
+- prepare-cleanup lists the headers of all folders once per run. If a folder was out of reach then and returns, a message in it can be confirmed at an identical copy in another folder. A message that was downloaded and moved after this list is reported as ready; the next run finds it. This needs no unusual server.
 - Cleanup does not notice a warning that comes when it opens Inbox or Drafts, and neither does prepare-cleanup for the folders that it searches. If the message count is too low as well, a linked message could be missed.
 <!-- SECTION:DESCRIPTION:END -->
 

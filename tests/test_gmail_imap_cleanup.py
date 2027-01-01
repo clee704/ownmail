@@ -195,9 +195,10 @@ def test_preview_changes_nothing_and_apply_only_moves_the_message_from_all_mail(
     assert mailbox.changes() == [("move", ALL, str(filed), f'"{TRASH}"')]
     assert mailbox.messages[filed].labels == {r"\Trash"}
     mailbox.commands.clear()
+    newest = mailbox.next_uid() - 1
     assert clean(archive, mailbox)[1] == [("held", "Server copy is absent")]
     # The first select checks the size of All Mail, and the listing answers for every message
-    assert mailbox.commands == [("select", ALL), ("select", ALL), ("search", ALL, None, "ALL")]
+    assert mailbox.commands == [("select", ALL), ("select", ALL), ("search", ALL, None, f"UID 1:{newest}")]
     assert files(archive.archive_dir) == owned
 
 
@@ -267,7 +268,7 @@ def test_message_hidden_when_all_mail_is_listed_is_looked_up(archive, mailbox, f
 
     mailbox.before = limit
     assert clean(archive, mailbox)[1] == [("trashed", None)]
-    assert mailbox.commands[1:3] == [("select", ALL), ("search", ALL, None, "ALL")]
+    assert [command[:2] for command in mailbox.commands[1:3]] == [("select", ALL), ("search", ALL)]
 
 
 def test_run_continues_when_its_own_moves_reach_the_size_of_a_limit(archive, mailbox):

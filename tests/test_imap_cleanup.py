@@ -132,8 +132,9 @@ class Mailbox:
             found = [uid for uid, (_, flags) in messages.items() if r"\Draft" in flags]
         elif criterion.startswith("KEYWORD "):
             found = [uid for uid, (_, flags) in messages.items() if "$SubmitPending" in flags]
-        elif criterion.endswith(":*"):
-            found = [uid for uid in messages if uid >= int(criterion.removeprefix("UID ")[:-2])]
+        elif ":" in criterion:
+            first, last = criterion.removeprefix("UID ").split(":")
+            found = [uid for uid in messages if int(first) <= uid and (last == "*" or uid <= int(last))]
         elif criterion.startswith("UID "):
             found = [uid for uid in messages if str(uid) in criterion[4:].split(",")]
         else:
@@ -696,13 +697,33 @@ def test_messages_that_are_gone_need_one_listing_of_their_folder(archive, mailbo
     assert lists == ["list"]  # The check of the account needs it
     assert sorted(mailbox.commands, key=lambda command: (command[1], command[0] != "select")) == [
         ("select", "Archive"),
-        ("search", "Archive", None, "ALL"),
+        ("search", "Archive", None, "UID 1:7"),
         ("select", "Sent"),
-        ("search", "Sent", None, "ALL"),
+        ("search", "Sent", None, "UID 1:7"),
     ]
 
 
-@pytest.mark.parametrize("damage", ["refused", "warning", "warning on opening", "count", "new count", "UIDVALIDITY"])
+def test_folder_is_listed_again_after_some_minutes(mailbox, monkeypatch):
+    """A server can end a connection that is silent while cleanup checks its own copies."""
+    message_id = _message_id("Archive", "10", mailbox.add("Archive", mail("gone")))
+    mailbox.folders["Archive"].clear()
+    now = 1000
+    monkeypatch.setattr(imap_cleanup.time, "monotonic", lambda: now)
+    provider = connect(mailbox)
+    listing = [("select", "Archive"), ("search", "Archive", None, "UID 1:1")]
+    assert provider.is_absent(message_id)
+    now += imap_cleanup.LISTING_SECONDS
+    assert provider.is_absent(message_id)
+    assert mailbox.commands == listing
+    now += 1
+    assert provider.is_absent(message_id)
+    assert mailbox.commands == listing * 2
+
+
+@pytest.mark.parametrize(
+    "damage",
+    ["refused", "warning", "warning on opening", "count", "new count", "malformed count", "UIDVALIDITY"],
+)
 def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, damage):
     """Only the listing of its folder is wrong. A search for the message alone still finds it."""
     mailbox.add("Archive", mail("filed"))
@@ -714,21 +735,20 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
 
     def select(folder, readonly):
         answer = open_folder(folder, readonly)
+        if is_listing() and damage != "count":
+            mailbox.untagged_responses["EXISTS"] = [b"0"]
         return warned(mailbox, answer) if damage == "warning on opening" and is_listing() else answer
 
     def response(code):
-        if is_listing():
-            if code == damage == "UIDVALIDITY":
-                return code, [b"9"]
-            if code == "EXISTS" and damage != "count":
-                return code, [b"" if damage == "new count" and mailbox.commands[-1][0] == "search" else b"0"]
-        return respond(code)
+        return (code, [b"9"]) if code == damage == "UIDVALIDITY" and is_listing() else respond(code)
 
     def search(command, answer):
         if command != "search" or not is_listing():
             return answer
         if damage == "refused":
             raise imaplib.IMAP4.error("NO")
+        if damage in ("new count", "malformed count"):
+            mailbox.untagged_responses["EXISTS"] = [b"1" if damage == "new count" else b""]
         return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])
 
     mailbox.select, mailbox.response, mailbox.transform = select, response, search
@@ -741,7 +761,7 @@ def test_folder_is_not_listed_if_imaplib_could_refuse_the_answer(mailbox, monkey
     monkeypatch.setattr(imap_cleanup, "SEARCH_BYTES", limit)
     provider = connect(mailbox)
     assert provider.is_absent(_message_id("Archive", "10", 7)) is listed
-    assert mailbox.commands == [("select", "Archive")] + [("search", "Archive", None, "ALL")] * listed
+    assert mailbox.commands == [("select", "Archive")] + [("search", "Archive", None, "UID 1:11")] * listed
 
 
 @pytest.mark.parametrize("next_uid", [True, False])
