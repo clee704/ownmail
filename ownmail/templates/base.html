@@ -47,11 +47,11 @@
                     {% set all_mail_active = request.path == '/' or (request.path.startswith('/search') and not request.args.get('q')) %}
                     <li><a href="/" class="{% if all_mail_active %}active{% endif %}"{% if all_mail_active %} aria-current="page"{% endif %} title="All Mail" aria-label="All Mail">{{ icon('mail') }}<span class="ownmail-sidebar-label">All Mail</span></a></li>
                     {% set active_mail_selected = request.path == '/search' and request.args.get('q', '').strip() == 'is:active' %}
-                    <li><a href="/search?q=is%3Aactive" class="{% if active_mail_selected %}active{% endif %}"{% if active_mail_selected %} aria-current="page"{% endif %} title="Active messages on the mail server" aria-label="Active">{{ icon('inbox') }}<span class="ownmail-sidebar-label">Active</span><span class="ownmail-sidebar-badge">{{ stats.active_count }}</span></a></li>
+                    <li><a href="/search?q=is%3Aactive" class="{% if active_mail_selected %}active{% endif %}"{% if active_mail_selected %} aria-current="page"{% endif %} title="Active messages on the mail server" aria-label="Active">{{ icon('inbox') }}<span class="ownmail-sidebar-label">Active</span><span class="ownmail-sidebar-badge">{{ active_count }}</span></a></li>
                     {% for entry in label_nav.system %}
                     <li><a href="{{ entry.url }}" class="{% if entry.active %}active{% endif %}"{% if entry.active %} aria-current="page"{% endif %} title="{{ entry.name }} — {{ entry.count }}" aria-label="{{ entry.name }}">{{ icon(entry.icon) }}<span class="ownmail-sidebar-label">{{ entry.name }}</span><span class="ownmail-sidebar-badge">{{ entry.count_label }}</span></a></li>
                     {% endfor %}
-                    <li><a href="/trash" class="{% if request.path == '/trash' %}active{% endif %}"{% if request.path == '/trash' %} aria-current="page"{% endif %} title="Trash in this archive" aria-label="Trash in this archive">{{ icon('trash') }}<span class="ownmail-sidebar-label">Trash</span>{% if stats.trash_count %}<span class="ownmail-sidebar-badge">{{ stats.trash_count }}</span>{% endif %}</a></li>
+                    <li><a href="/trash" class="{% if request.path == '/trash' %}active{% endif %}"{% if request.path == '/trash' %} aria-current="page"{% endif %} title="Trash in this archive" aria-label="Trash in this archive">{{ icon('trash') }}<span class="ownmail-sidebar-label">Trash</span>{% if trash_count %}<span class="ownmail-sidebar-badge">{{ trash_count }}</span>{% endif %}</a></li>
                 </ul>
                 {% if label_nav.user %}
                 <div class="ownmail-sidebar-heading">Labels</div>

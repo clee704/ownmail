@@ -20,6 +20,7 @@ from ownmail import roles
 from ownmail.archive import EmailArchive
 from ownmail.config import resolve_timezone
 from ownmail.conversations import Conversation, read_conversation, search_conversations
+from ownmail.index_memo import IndexMemo
 from ownmail.message_content import (
     _attachment_bytes,
     _attachment_parts,
@@ -841,38 +842,31 @@ def create_app(
     except Exception:
         pass  # Don't prevent startup
 
+    index_memo = IndexMemo(archive.db.db_path)
+
     @app.context_processor
     def inject_brand():
         return {
             "brand_name": app.config["brand_name"],
-            "stats": get_stats(),
+            "active_count": len({info["cache_id"] for info in get_active_infos().values()}),
+            "trash_count": index_memo.get("trash_count", archive.db.get_trash_count),
             "label_nav": get_label_nav(),
         }
 
-    def get_stats():
-        """Get email count stats."""
-        count = archive.active_count() if hasattr(type(archive), "active_count") else 0
-        return {
-            "total_emails": archive.consolidated_count()
-            if hasattr(type(archive), "consolidated_count")
-            else archive.db.get_email_count(),
-            "trash_count": archive.db.get_trash_count(),
-            "active_count": count,
-        }
+    def get_total_emails():
+        """Count all mail. Only the list of single messages shows this, so it asks for it itself."""
+        if hasattr(type(archive), "consolidated_count"):
+            return archive.consolidated_count()
+        return archive.db.get_email_count()
 
     def get_active_infos():
         """Read the Active status of every cached message once per request."""
         if not hasattr(g, "active_infos"):
-            g.active_infos = archive.active_infos()
+            g.active_infos = archive.active_infos(index_memo) if hasattr(type(archive), "active_infos") else {}
         return g.active_infos
 
     def get_active_info(email_id):
-        if not hasattr(type(archive), "active_info"):
-            return None
-        if hasattr(type(archive), "active_infos"):
-            info = get_active_infos().get(email_id)
-        else:
-            info = archive.active_info(email_id)
+        info = get_active_infos().get(email_id)
         if info is None:
             return None
         info = dict(info)
@@ -908,16 +902,16 @@ def create_app(
     def get_label_nav():
         """Build the sidebar's label sections for the current request.
 
-        Derived per render rather than cached, so a sync or a trash action is
-        visible immediately. A locked or unreadable database degrades to an
-        empty sidebar — the labels are navigation, and losing them shouldn't
-        take the page down with them.
+        The counts are read again after each change to the index, so a sync or
+        a trash action is visible immediately. A locked or unreadable database
+        degrades to an empty sidebar — the labels are navigation, and losing
+        them shouldn't take the page down with them.
         """
         try:
             return _build_label_nav(
-                archive.db.get_label_counts(),
-                archive.db.get_role_counts(),
-                archive.db.get_system_labels(),
+                index_memo.get("label_counts", archive.db.get_label_counts),
+                index_memo.get("role_counts", archive.db.get_role_counts),
+                index_memo.get("system_labels", archive.db.get_system_labels),
                 request.args.get("q", "").strip(),
             )
         except sqlite3.Error as e:
@@ -983,9 +977,7 @@ def create_app(
 
     @app.route("/help")
     def help_page():
-        stats = get_stats()
-        back_url = get_back_to_search_url()
-        return render_template("help.html", stats=stats, back_url=back_url)
+        return render_template("help.html", back_url=get_back_to_search_url())
 
     def message_row(email_id, subject, sender, date_str, snippet, has_attachments):
         """Format one message's indexed values for a list row."""
@@ -1092,7 +1084,6 @@ def create_app(
         if sort not in ("relevance", "date_desc", "date_asc"):
             sort = "date_desc"
         per_page = app.config["page_size"]
-        stats = get_stats()
 
         # Check if query is filter-only (no FTS search terms)
         # Remove known filters to see if any search terms remain
@@ -1176,7 +1167,7 @@ def create_app(
         return render_template(
             "search.html",
             suggestion=suggestion,
-            stats=stats,
+            get_total_emails=get_total_emails,
             query=query,
             results=results,
             conversation_count=conversation_count,
@@ -1200,9 +1191,7 @@ def create_app(
     def unavailable_message(error):
         if request.endpoint != "view_email":
             return error
-        return render_template(
-            "email_unavailable.html", stats=get_stats(), back_url=get_back_to_search_url() or "/search"
-        ), 404
+        return render_template("email_unavailable.html", back_url=get_back_to_search_url() or "/search"), 404
 
     def remote_content_state(sender_email, msg):
         """Return whether the sender is trusted and has remote content blocked.
@@ -1223,8 +1212,6 @@ def create_app(
 
     @app.route("/email/<email_id>")
     def view_email(email_id: str):
-        stats = get_stats()
-
         # Get email file path from database
         if verbose:
             print(f"[verbose] Looking up email {email_id}...", flush=True)
@@ -1326,7 +1313,6 @@ def create_app(
         response = make_response(
             render_template(
                 "email.html",
-                stats=stats,
                 email_id=email_id,
                 reader_version=reader_version,
                 subject=email_data["subject"],
@@ -1542,7 +1528,6 @@ def create_app(
         return render_template(
             "settings.html",
             settings=current,
-            stats=get_stats(),
             config_path=app.config.get("config_path") or "(not set)",
             error=error,
             saved=request.args.get("saved") == "1",
@@ -1614,7 +1599,6 @@ def create_app(
     def view_trash():
         """View trashed emails."""
         rows = archive.db.get_trashed_emails(limit=200)
-        trash_count = archive.db.get_trash_count()
         tz = app.config.get("timezone")
         expiry_days = app.config.get("trash_expiry_days", 30)
 
@@ -1655,7 +1639,6 @@ def create_app(
         return render_template(
             "trash.html",
             results=results,
-            trash_count=trash_count,
             expiry_days=expiry_days,
         )
 

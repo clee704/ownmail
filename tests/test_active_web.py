@@ -57,11 +57,8 @@ class ActiveWebArchive:
             ]
         )
 
-    def active_info(self, email_id):
-        return self.info if email_id in (self.info["cache_id"], self.info["archive_id"]) else None
-
-    def active_count(self):
-        return 1
+    def active_infos(self, index_memo):
+        return {email_id: self.info for email_id in (self.info["cache_id"], self.info["archive_id"]) if email_id}
 
     def consolidated_count(self):
         return 2

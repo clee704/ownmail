@@ -59,7 +59,7 @@ def test_consolidated_count_closes_on_success_and_query_error(tmp_path, monkeypa
             connection.execute("SELECT 1")
 
 
-def test_search_request_closes_every_owned_connection(tmp_path, monkeypatch):
+def test_search_requests_keep_one_connection_to_see_index_changes(tmp_path, monkeypatch):
     archive = EmailArchive(tmp_path / "archive")
     app = create_test_app(archive)
     connections = []
@@ -71,12 +71,15 @@ def test_search_request_closes_every_owned_connection(tmp_path, monkeypatch):
         return connection
 
     monkeypatch.setattr(sqlite3, "connect", tracked_connect)
-    response = app.test_client().get("/search")
-    assert response.status_code == 200
-    assert connections
+    for _ in range(3):
+        assert app.test_client().get("/search").status_code == 200
+    still_open = []
     for connection in connections:
-        with pytest.raises(sqlite3.ProgrammingError, match="closed"):
-            connection.execute("SELECT 1")
+        try:
+            still_open.append(connection.execute("PRAGMA query_only").fetchone())
+        except sqlite3.ProgrammingError as error:
+            assert "closed" in str(error)
+    assert len(connections) > len(still_open) == 1
 
 
 def test_repeated_search_requests_under_low_descriptor_limit(tmp_path):

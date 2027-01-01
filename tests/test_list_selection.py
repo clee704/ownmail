@@ -27,7 +27,7 @@ def selection_app(shell_app):
         for row in range(6)
     ]
     active = {"cache_id": "message-2", "roles": ["inbox"]}
-    type(archive).active_info = lambda self, email_id: dict(active) if email_id == "message-2" else None
+    type(archive).active_infos = lambda self, index_memo: {"message-2": dict(active)}
     return app
 
 

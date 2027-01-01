@@ -1,8 +1,10 @@
 """Consolidate disposable live copies with independently owned messages."""
 
 import hashlib
+import json
 import sqlite3
 from contextlib import closing
+from functools import partial
 
 from ownmail import sidecar
 from ownmail.config import active_entry_status, active_scope_signature, get_source_by_name
@@ -12,15 +14,23 @@ _OWNED_COLUMNS = "email_id, filename, downloaded_at, content_hash, account, tras
 
 
 class OwnedLookup:
-    """Index one account's owned candidates for the duration of a live sync."""
+    """Index one account's owned candidates, for a live sync or for the given cache entries."""
 
-    def __init__(self, archive, account: str):
+    def __init__(self, archive, account: str, entries: list[dict] | None = None):
         self._archive = archive
         self._account = account
         self._by_hash = {}
         self._by_provider_id = {}
-        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
-            for row in conn.execute(f"SELECT {_OWNED_COLUMNS} FROM emails WHERE account = ?", (account,)):
+        query, values = f"SELECT {_OWNED_COLUMNS} FROM emails WHERE account = ?", [account]
+        if entries is not None:
+            # No index covers content_hash, so one query per entry would scan the account each time.
+            hashes = [entry["content_hash"] for entry in entries]
+            provider_ids = [provider_id for entry in entries for provider_id in _provider_ids(entry)]
+            query += " AND (content_hash IN (SELECT value FROM json_each(?))"
+            query += " OR provider_id IN (SELECT value FROM json_each(?)))"
+            values += [json.dumps(hashes), json.dumps(provider_ids)]
+        with archive.db._connect() as conn:
+            for row in conn.execute(query, values):
                 self._remember(row)
 
     def _remember(self, row: tuple) -> None:
@@ -42,19 +52,19 @@ class OwnedLookup:
         if entry["account"] != self._account:
             return []
         rows = dict(self._by_hash.get(entry["content_hash"], {}))
-        for provider_id in (
-            capture_id(entry["source_name"], entry["account"], entry["identity"]),
-            entry["provider_id"],
-        ):
+        for provider_id in _provider_ids(entry):
             rows.update(self._by_provider_id.get(provider_id, {}))
         return list(rows.values())
 
 
 def capture_id(source_name: str, account: str, identity: str) -> str:
     """Namespace new captures without changing the existing archive schema."""
-    import json
-
     return "live:" + hashlib.sha256(json.dumps([source_name, account, identity]).encode()).hexdigest()
+
+
+def _provider_ids(entry: dict) -> tuple[str, str]:
+    """IDs under which the archive can hold this entry's message."""
+    return capture_id(entry["source_name"], entry["account"], entry["identity"]), entry["provider_id"]
 
 
 def owned_match(archive, entry: dict, *, include_trash: bool = True, lookup: OwnedLookup | None = None) -> tuple | None:
@@ -70,12 +80,7 @@ def owned_match(archive, entry: dict, *, include_trash: bool = True, lookup: Own
             candidates = conn.execute(
                 f"SELECT {_OWNED_COLUMNS} "
                 "FROM emails WHERE account = ? AND (content_hash = ? OR provider_id IN (?, ?))",
-                (
-                    entry["account"],
-                    entry["content_hash"],
-                    capture_id(entry["source_name"], entry["account"], entry["identity"]),
-                    entry["provider_id"],
-                ),
+                (entry["account"], entry["content_hash"], *_provider_ids(entry)),
             ).fetchall()
     matches = []
     identity_matches = []
@@ -123,16 +128,28 @@ def owned_match(archive, entry: dict, *, include_trash: bool = True, lookup: Own
     return preferred[0] if len(preferred) == 1 else None
 
 
-def archive_links(archive) -> dict[str, str]:
-    """Map cached IDs to verified owned copies visible in ordinary results."""
+def archive_links(archive, index_memo=None) -> dict[str, str]:
+    """Map cached IDs to verified owned copies visible in ordinary results.
+
+    With an index_memo, unchanged index rows are not read again. The files of
+    the owned copies always are.
+    """
     cache = archive.active_cache()
     if cache is None:
         return {}
-    links = {}
+    by_account = {}
     for entry in cache.list_entries():
-        owned = owned_match(archive, entry, include_trash=False)
-        if owned:
-            links[entry["id"]] = owned[0]
+        by_account.setdefault(entry["account"], []).append(entry)
+    links = {}
+    for account, entries in by_account.items():
+        load = partial(OwnedLookup, archive, account, entries)
+        fields = ("source_name", "identity", "provider_id", "content_hash")
+        key = (account, *(tuple(entry[field] for field in fields) for entry in entries))
+        lookup = index_memo.get(key, load) if index_memo else load()
+        for entry in entries:
+            owned = owned_match(archive, entry, include_trash=False, lookup=lookup)
+            if owned:
+                links[entry["id"]] = owned[0]
     return links
 
 
@@ -141,12 +158,12 @@ def active_info(archive, email_id: str) -> dict | None:
     return active_infos(archive).get(email_id)
 
 
-def active_infos(archive) -> dict[str, dict]:
-    """Build reading metadata once for a page of results."""
+def active_infos(archive, index_memo=None) -> dict[str, dict]:
+    """Build reading metadata once for a page of results; see archive_links for index_memo."""
     cache = archive.active_cache()
     if cache is None:
         return {}
-    links = archive_links(archive)
+    links = archive_links(archive, index_memo)
     result = {}
     for entry in cache.list_entries():
         try:

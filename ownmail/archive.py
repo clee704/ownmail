@@ -187,11 +187,11 @@ class EmailArchive:
 
         return active_info(self, email_id)
 
-    def active_infos(self) -> dict[str, dict]:
+    def active_infos(self, index_memo=None) -> dict[str, dict]:
         """Build status metadata for one reader page."""
         from ownmail.active_search import active_infos
 
-        return active_infos(self)
+        return active_infos(self, index_memo)
 
     def active_count(self) -> int:
         """Count cached live messages, including those with an owned copy."""
