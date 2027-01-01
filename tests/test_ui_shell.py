@@ -255,11 +255,12 @@ def test_mobile_navigation_focus_and_saved_desktop_width(shell_app, shell_browse
 const sidebar = byId('ownmail-sidebar');
 const toggle = byId('ownmail-sidebar-toggle');
 const breakpoint = mediaQueries.get('(max-width: 900px)');
-assert(sidebar.classList.contains('collapsed'));
+const collapsed = () => document.documentElement.classList.contains('ownmail-sidebar-collapsed');
+assert(collapsed());
+assert.equal(toggle.getAttribute('aria-expanded'), 'false');
 breakpoint.change(true);
 assert.equal(toggle.getAttribute('aria-expanded'), 'false');
 assert(sidebar.inert);
-assert(!sidebar.classList.contains('collapsed'));
 toggle.click();
 assert.equal(toggle.getAttribute('aria-expanded'), 'true');
 assert(!sidebar.inert);
@@ -278,10 +279,11 @@ assert.equal(toggle.getAttribute('aria-expanded'), 'false');
 assert(sidebar.inert);
 assert(!byId('ownmail-main').inert);
 breakpoint.change(false);
-assert(sidebar.classList.contains('collapsed'));
+assert(collapsed());
 assert(!sidebar.inert);
 toggle.click();
-assert(!sidebar.classList.contains('collapsed'));
+assert(!collapsed());
+assert.equal(toggle.getAttribute('aria-expanded'), 'true');
 assert.equal(window.localStorage.getItem('ownmail-sidebar'), 'expanded');
 """,
     )

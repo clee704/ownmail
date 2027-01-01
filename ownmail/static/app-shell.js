@@ -24,9 +24,7 @@ var navigationBreakpoint = window.matchMedia('(max-width: 900px)');
 function syncNavigation() {
     var mobile = navigationBreakpoint.matches;
     var open = mobile && document.body.classList.contains('ownmail-nav-open');
-    var collapsed = !mobile && localStorage.getItem('ownmail-sidebar') === 'collapsed';
-    sidebar.classList.toggle('collapsed', collapsed);
-    document.body.classList.toggle('ownmail-sidebar-collapsed', collapsed);
+    var collapsed = !mobile && document.documentElement.classList.contains('ownmail-sidebar-collapsed');
     sidebar.inert = mobile && !open;
     if (mobile && !open) sidebar.setAttribute('aria-hidden', 'true');
     else sidebar.removeAttribute('aria-hidden');
@@ -49,7 +47,8 @@ function toggleSidebar() {
         syncNavigation();
         if (open) (sidebar.querySelector('[aria-current="page"]') || sidebar.querySelector('a')).focus();
     } else {
-        localStorage.setItem('ownmail-sidebar', sidebar.classList.contains('collapsed') ? 'expanded' : 'collapsed');
+        var collapsed = document.documentElement.classList.toggle('ownmail-sidebar-collapsed');
+        localStorage.setItem('ownmail-sidebar', collapsed ? 'collapsed' : 'expanded');
         syncNavigation();
     }
 }

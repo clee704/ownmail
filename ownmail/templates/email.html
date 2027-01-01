@@ -3,6 +3,7 @@
 
 {% block title %}{{ subject }} - {{ brand_name }}{% endblock %}
 {% block body_class %}ownmail-reader-page{% endblock %}
+{% block head %}{% if body_html %}<script src="{{ url_for('static', filename='email-hold.js') }}"></script>{% endif %}{% endblock %}
 
 {% block content %}
     <div class="ownmail-reader-actions" id="ownmail-reader-actions" data-email-id="{{ email_id }}" data-reader-version="{{ reader_version }}" data-sender="{{ sender_email }}" data-reload-url="{{ url_for('view_email', email_id=email_id, return_to=back_url) }}">

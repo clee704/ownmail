@@ -145,14 +145,17 @@
         waiting.forEach(function(callback) { callback(); });
         // Shown only after the first theme sync, so dark mode has no light flash.
         frame.dataset.ready = '';
+        document.documentElement.classList.remove('ownmail-message-pending');
     }
 
-    // At script time contentDocument is still the initial about:blank.
+    // At script time contentDocument is still the initial about:blank. The scripts
+    // below this one register the theme, so the message waits for them too.
+    // WebKit runs no animation frames before it shows the page, hence the timer.
     function poll() {
         if (doc) return;
         var current = frame.contentDocument;
-        if (current && current.URL === 'about:srcdoc' && current.readyState !== 'loading') start(current);
-        else requestAnimationFrame(poll);
+        if (document.readyState !== 'loading' && current && current.URL === 'about:srcdoc' && current.readyState !== 'loading') start(current);
+        else setTimeout(poll, 5);
     }
 
     fitButton.addEventListener('click', function() {

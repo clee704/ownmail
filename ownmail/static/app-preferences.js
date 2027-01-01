@@ -15,6 +15,12 @@ window.addEventListener('pageshow', restoreListDensity);
 window.addEventListener('storage', function(event) {
     if (event.key === 'ownmail-list-density' || event.key === null) restoreListDensity();
 });
+// Restore before painting; app-shell.js changes it.
+(function() {
+    var saved;
+    try { saved = localStorage.getItem('ownmail-sidebar'); } catch (error) {}
+    document.documentElement.classList.toggle('ownmail-sidebar-collapsed', saved === 'collapsed');
+})();
 // Apply the saved theme before paint and update browser chrome on resume.
 function isDarkMode() {
     var pref;
