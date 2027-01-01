@@ -83,4 +83,6 @@ Open:
 - AC 3 is covered by tests, and the Inbox and filed cases were seen on the real account. The account had no draft, scheduled or Sent message, so what Gmail reports for those is unverified. A draft is caught by its flag, its label, Gmail's search or the Drafts folder. Scheduled mail is caught only by Gmail's search or a Scheduled folder.
 
 AC 2, one message approved by the maintainer (2026-12-31): before the move it was in All Mail and in no other folder that was checked. After one UID MOVE it is gone from All Mail and is in Trash with the same X-GM-MSGID and contents. ownmail reported it as trashed. A separate read-only connection confirmed the result. The message kept its Important label in Trash. It had no owner label, so what happens to those is still unknown.
+First full run on a real Gmail account over IMAP, approved by the maintainer (2026-12-31): it finished without errors. A separate read-only connection compared all folders before and after the run by X-GM-MSGID. Every message reported as trashed is in Trash with the archived contents and gone from All Mail, no other message left a folder, and the local files are unchanged. The only message that was held is the one from the test move, which was already in Trash. The account had no draft, scheduled or Sent message in this run either, so AC 3 stays open.
+
 <!-- SECTION:NOTES:END -->

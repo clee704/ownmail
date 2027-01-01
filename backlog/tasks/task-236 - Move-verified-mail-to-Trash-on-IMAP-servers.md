@@ -115,4 +115,6 @@ First move on a real mailbox.org account, one message approved by the maintainer
 First full run on a real mailbox.org account, approved by the maintainer (2026-12-31): it finished without errors. A separate read-only connection then compared the folders before and after the run. Every message reported as trashed is in Trash with the archived contents and gone from its folder, no other message left a folder, and the local files are unchanged.
 
 Every archived message that stayed had a reason in the output. A few were linked to a message in Inbox or Drafts. The others are now in another folder than the one they were downloaded from, so prepare-cleanup could not confirm them. docs/archive.md lists this as a limit, and TASK-246 is about removing it.
+Trash after the first full run on mailbox.org (2026-12-31): about two hours later, a part of the moved messages was no longer in Trash. All of these were from before the current month, and newer messages that were moved in the same part of the run were still there. What erased them is unknown; it can be a setting of the server or a mail program. So Trash can lose older mail soon after a cleanup, and the time does not always count from the move. Each of these messages had been compared with its archived copy after the run. Criterion 7 stays open.
+
 <!-- SECTION:NOTES:END -->
