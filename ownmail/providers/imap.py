@@ -34,6 +34,10 @@ FOLDER_BATCH_DELAY = 0.1  # Seconds between folder scans
 CONNECTION_TIMEOUT = 60  # Seconds to connect and receive the greeting
 READ_TIMEOUT = 300  # Seconds without any data; a search of a large folder sends nothing until it ends
 
+# imaplib accepts lines of up to 1,000,000 bytes, but a search sends the UIDs of all messages in one line.
+# This is enough for a folder with 1,800,000 messages.
+imaplib._MAXLINE = 20_000_000
+
 # Gmail-specific IMAP settings
 GMAIL_IMAP_HOST = "imap.gmail.com"
 

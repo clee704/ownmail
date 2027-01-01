@@ -13,8 +13,7 @@ from ownmail.providers import live_imap
 from ownmail.threads import message_identifiers
 
 FLAG_CHECK_SECONDS = 300  # Between searches of ordinary folders for messages flagged as drafts
-# imaplib refuses a line of more than 1,000,000 bytes, and then takes the rest of it for the next answer
-SEARCH_BYTES = 999_000
+GONE_CHECK_SECONDS = 10  # Between folder lists that confirm that a folder is gone
 _NOT_READ = "The message could not be read"
 _LINK_HEADERS = "MESSAGE-ID REFERENCES IN-REPLY-TO"
 _HEADERS = re.compile(rb"\bBODY\[HEADER\.FIELDS \(([^)]*)\)\] \{([0-9]+)\}$", re.IGNORECASE)
@@ -29,8 +28,8 @@ class ImapCleanup:
         self._features = None
         self._identifiers = {}  # Folder -> (UIDVALIDITY, {uid: identifiers}) of its Active mail
         self._checked = {}  # Ordinary folder -> when its flags were last searched
-        self._deleted = set()  # (Folder, UIDVALIDITY) that has_left did not find
-        self._uids = {}  # Folder -> what _list_messages returned when has_left first asked about it
+        self._gone = {}  # Folder -> when a folder list without a warning last confirmed that it is gone
+        self._uids = {}  # Folder -> what _list_messages returned when has_left last asked for it
         self._places = None  # What _traits returns -> IDs of the messages with it, and the folders not read
         self._digests = {}  # ID -> SHA-256 of the messages that find_copies read
         self.unread = set()  # Folders that has_left or find_copies could not list
@@ -83,23 +82,25 @@ class ImapCleanup:
         return folders
 
     def _list_messages(self, folder):
-        """Return the UIDVALIDITY of a folder, the UIDs of all its messages, and a UID that only later mail can reach."""
+        """Return the UIDVALIDITY of a folder, all its UIDs, and the first UID that they say nothing about."""
         conn = self._provider._conn
         validity = live_imap._select(self._provider, folder)
         if conn.untagged_responses.get("NO"):
             raise LiveLookupError("The IMAP server gave a warning with a folder, so messages can be missing")
         count = conn.response("EXISTS")[1][-1]
         following = conn.response("UIDNEXT")[1][-1]
-        known = isinstance(following, bytes) and following.isdigit()
-        if _number(count) * ((len(following) if known else 10) + 1) > SEARCH_BYTES:
-            raise LiveLookupError("The folder has too many messages for one IMAP search")
         uids = live_imap._uids(self._provider, complete=True)
         # Mail can arrive during the search, so use the latest count. It proves nothing if
         # mail was also erased, because the list can then have a UID that is gone.
-        count = conn.response("EXISTS")[1][-1] or count
-        if conn.response("EXPUNGE")[1] != [None] or len(uids) < _number(count):
+        latest = conn.response("EXISTS")[1][-1]
+        if latest is not None:
+            count = latest
+        erased = conn.response("EXPUNGE")[1] != [None]
+        if erased or not isinstance(count, bytes) or not count.isdigit() or len(uids) < int(count):
             raise LiveLookupError("IMAP search is incomplete")
-        return validity, uids, int(following) if known else float("inf")
+        if isinstance(following, bytes) and following.isdigit():
+            return validity, uids, int(following)
+        return validity, uids, max(uids, default=0) + 1
 
     def _read_folder(self, folder, state):
         if is_active(state):
@@ -168,28 +169,27 @@ class ImapCleanup:
         return found
 
     def has_left(self, message_id):
-        """Whether the folder no longer has the message. No if the listing does not prove it.
+        """Whether the folder no longer has the message. No if the folder was rebuilt or, as unread tells, not read.
 
         Each folder is listed once, because a message that left never returns with the same UID.
-        The listing proves nothing about a rebuilt folder, newer mail or a folder that unread names.
+        It is listed again only for a message that is newer than the listing.
         """
         folder, validity, uid = live_imap._locator(message_id)
-        folders = self._provider._live_folders
-        if folder not in folders and (folder, validity) not in self._deleted:
-            folders = self._list_folders()  # The last list can be older than the folder
-            if folder not in folders:
-                self._deleted.add((folder, validity))
-        if folder not in folders:
-            return True
-        if folder not in self._uids:
+        if folder not in self._provider._live_folders:  # The last list can be old or have a warning
+            if time.monotonic() - self._gone.get(folder, float("-inf")) > GONE_CHECK_SECONDS:
+                if folder not in self._list_folders():
+                    self._gone[folder] = time.monotonic()
+            if folder not in self._provider._live_folders:
+                return True
+        current, uids, following = self._uids.get(folder, (validity, (), 0))
+        if current == validity and uid >= following:
             try:
                 current, uids, following = self._list_messages(folder)
-                self._uids[folder] = current, set(uids), following
             except (LiveLookupError, imaplib.IMAP4.error):
-                self._uids[folder] = None, (), 0
+                current = None
                 self.unread.add(folder)
-        current, uids, following = self._uids[folder]
-        return current == validity and uid < following and uid not in uids
+            self._uids[folder] = current, set(uids), following
+        return current == validity and uid not in self._uids[folder][1]
 
     def find_copies(self, contents):
         """Look for messages with exactly these contents in every folder except Trash, Junk and views.
@@ -327,12 +327,6 @@ class ImapCleanup:
         # A set of one UID can be written as a range. imaplib reads up to the last bracket in the line.
         proof = re.match(rb"[1-9][0-9]* ([1-9][0-9]*)(?::\1)? ([1-9][0-9]*)(?::\2)?(?:\]|$)", copied)
         return proof is not None and int(proof[1]) == uid
-
-
-def _number(count):
-    if not isinstance(count, bytes) or not count.isdigit():
-        raise LiveLookupError("The IMAP server did not report how many messages a folder has")
-    return int(count)
 
 
 def _traits(raw):

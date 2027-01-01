@@ -37,17 +37,15 @@ One listing of the UIDs in each folder would answer the same question for all it
 <!-- SECTION:NOTES:BEGIN -->
 For each message, cleanup first asks the provider whether the message is known to be gone. An IMAP source answers from one complete listing of each folder (EXAMINE and UID SEARCH ALL), which it keeps for the run. This is safe to keep: a message that left a folder never returns with the same UID under the same UIDVALIDITY. prepare-cleanup already used these listings (TASK-246), and Gmail over IMAP now uses them too. The Gmail API still asks for each message.
 
-A message is looked up alone, as before, if the listing was refused, came with a warning (on opening the folder or on the search), has fewer UIDs than the folder has messages, or comes from a rebuilt folder. This also applies in these cases:
+A message is looked up alone, as before, if the listing was refused, came with a warning (on opening the folder or on the search), has fewer UIDs than the folder has messages, or comes from a rebuilt folder. The same applies if a Gmail folder has exactly as many messages as one of Gmail's folder size limits, because the limit can then hide messages. prepare-cleanup reports every folder that could not be listed. Inbox and Drafts are listed by the same function, so a warning on opening one of them now holds the message too.
 
-- The UID is at or above UIDNEXT, because mail can be downloaded while cleanup runs. A server that sends no UIDNEXT gets no such check: all its UIDs count as older than the listing, so that prepare-cleanup still follows moved messages there.
-- The answer could be longer than 1,000,000 bytes. imaplib refuses such a line and then reads the rest of it as the next answer. Such a folder gets no listing at all.
-- A Gmail folder has exactly as many messages as one of Gmail's folder size limits, because the limit can then hide messages.
+Mail can be downloaded while cleanup runs. So a folder is listed again for a message at or above UIDNEXT of the last listing. If the server sends no UIDNEXT, the highest UID in the listing takes its place.
 
-prepare-cleanup reports every folder that could not be listed. Inbox and Drafts are listed by the same function, so a warning on opening one of them now holds the message too.
+If a folder is not in the latest folder list, a fresh list without a warning has to confirm that, at most every 10 seconds for each folder. The names from the start of the run are not enough, because a folder can be created, renamed or restored during the run. A folder that returns within these 10 seconds can still count as gone. Cleanup then holds its messages for this run. prepare-cleanup could confirm an identical copy in another folder instead; before this change, it could do so during the whole run.
 
-A message whose folder is not in the latest folder list is skipped after one fresh list without a warning also lacks the folder. The names from the start of the run are not enough: a folder can be created, renamed or restored during the run.
+A search sends the UIDs of all messages in one line, and imaplib refuses a line of more than 1,000,000 bytes and then reads the rest of it as the next answer. A folder with about 125,000 messages reaches that. The limit is now 20,000,000 bytes, for downloads too. It is a private constant of imaplib, and a test against a local server fails if it stops working.
 
 An answer from the listing can only hold a message, so every message that is moved passes the same checks as before.
 
-Checked read-only on three real IMAP accounts: one EXAMINE and one UID SEARCH per folder, 1 to 5 seconds per account. Every message that the listing showed as gone was also absent in a UID FETCH over a second connection, and no other message was.
+Checked read-only on three real IMAP accounts: one EXAMINE and one UID SEARCH per folder, at most 5 seconds per account. Every message that the listing showed as gone was also absent in a UID FETCH over a second connection, and no other message was.
 <!-- SECTION:NOTES:END -->

@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ownmail import cleanup, cli, sidecar
+from ownmail import cleanup, cleanup_prepare, cli, sidecar
 from ownmail.archive import EmailArchive
 from ownmail.cleanup import run_cleanup
 from ownmail.cleanup_prepare import prepare_cleanup
@@ -702,8 +702,8 @@ def test_messages_that_are_gone_need_one_listing_of_their_folder(archive, mailbo
     ]
 
 
-@pytest.mark.parametrize("damage", ["refused", "warning", "warning on opening", "count", "UIDVALIDITY", "size"])
-def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, monkeypatch, damage):
+@pytest.mark.parametrize("damage", ["refused", "warning", "warning on opening", "count", "new count", "UIDVALIDITY"])
+def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, damage):
     """Only the listing of its folder is wrong. A search for the message alone still finds it."""
     mailbox.add("Archive", mail("filed"))
     capture(archive, mailbox)
@@ -721,7 +721,7 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
             if code == damage == "UIDVALIDITY":
                 return code, [b"9"]
             if code == "EXISTS" and damage != "count":
-                return code, [b"10" if damage == "size" and mailbox.commands[-1][0] == "select" else b"0"]
+                return code, [b"" if damage == "new count" and mailbox.commands[-1][0] == "search" else b"0"]
         return respond(code)
 
     def search(command, answer):
@@ -732,11 +732,22 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
         return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])
 
     mailbox.select, mailbox.response, mailbox.transform = select, response, search
-    monkeypatch.setattr(imap_cleanup, "SEARCH_BYTES", 19)  # Less than 10 UIDs of one digit need
     assert clean(archive, mailbox)[1] == [("trashed", None)]
 
 
-def test_folder_that_returns_to_the_list_is_read_again(archive, mailbox):
+def test_listing_without_a_next_uid_answers_for_older_messages(mailbox):
+    gone, filed = (mailbox.add("Archive", mail(name)) for name in ("gone", "filed"))
+    del mailbox.folders["Archive"][gone]
+    respond = mailbox.response
+    mailbox.response = lambda code: (code, [None]) if code == "UIDNEXT" else respond(code)
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    assert provider.has_left(_message_id("Archive", "10", gone))
+    assert not provider.has_left(_message_id("Archive", "10", filed))
+    assert mailbox.commands == [("select", "Archive"), ("search", "Archive", None, "ALL")]
+
+
+def test_folder_that_returns_to_the_list_is_read_again(archive, mailbox, monkeypatch):
     """A shared folder can be out of reach for a while, and a folder can get another name."""
     uid = mailbox.add("Archive", mail("filed"))
     flags = mailbox.attributes.pop("Archive")
@@ -744,52 +755,57 @@ def test_folder_that_returns_to_the_list_is_read_again(archive, mailbox):
     provider.verify_cleanup_account()
     assert provider.has_left(message_id)
     mailbox.attributes["Archive"] = flags
-    assert provider.read_live_message(message_id)
+    assert provider.read_live_message(message_id)  # This reads the folder list again
     assert not provider.has_left(message_id)
     del mailbox.attributes["Archive"]
     assert provider.read_live_message(message_id) is None
     assert provider.has_left(message_id)
-
-
-@pytest.mark.parametrize("folder", ["Archive", "New"])
-def test_message_that_arrived_after_the_listing_is_looked_up(archive, mailbox, monkeypatch, folder):
-    uid = mailbox.add("Archive", mail("gone"))
-    capture(archive, mailbox)
-    del mailbox.folders["Archive"][uid]
-
-    def candidates(*args, **kwargs):
-        """The index is read in batches, so a later one can have mail that was downloaded during the run."""
-        first = list(iter_candidate_ids(*args, **kwargs))
-        yield from first
-        mailbox.add(folder, mail("new"))
-        capture(archive, mailbox)
-        yield from (email_id for email_id in iter_candidate_ids(*args, **kwargs) if email_id not in first)
-
-    monkeypatch.setattr(cleanup, "iter_candidate_ids", candidates)
-    assert clean(archive, mailbox)[1] == [("held", "Server copy is absent"), ("trashed", None)]
+    mailbox.attributes["Archive"] = flags
+    monkeypatch.setattr(imap_cleanup, "GONE_CHECK_SECONDS", -1)
+    assert not provider.has_left(message_id)
 
 
 def test_folder_missing_from_a_list_with_a_warning_is_not_taken_for_a_deleted_one(archive, mailbox):
-    mailbox.add("Archive", mail("filed"))
-    mailbox.add("Sent", mail("sent"))
-    capture(archive, mailbox)
-    lists = []
-
-    def shorten(command, answer):
-        if command == "list":
-            lists.append(command)
-            if len(lists) == 3:  # After the check of the account and the lookup of the first message
-                return warned(
-                    mailbox, ("OK", [row for row in answer[1] if b"Archive" not in row and b"Sent" not in row])
-                )
-        return answer
-
-    mailbox.transform = shorten
-    reason = (
-        "Unfinished mail could not be checked: "
-        "The IMAP server gave a warning with the folder list, so a folder can be missing"
+    message_id = _message_id("Archive", "10", mailbox.add("Archive", mail("filed")))
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    mailbox.transform = lambda command, answer: (
+        warned(mailbox, ("OK", [row for row in answer[1] if b"Archive" not in row])) if command == "list" else answer
     )
-    assert clean(archive, mailbox)[1] == [("held", reason), ("trashed", None)]
+    provider.read_live_message(message_id)
+    with pytest.raises(LiveLookupError, match="warning with the folder list"):
+        provider.has_left(message_id)
+    mailbox.transform = lambda command, answer: answer
+    assert not provider.has_left(message_id)
+
+
+def arrive_during_the_run(archive, mailbox, monkeypatch, module, arrive):
+    """The index is read in batches, so a later one can have mail that was downloaded during the run."""
+
+    def candidates(*args, **kwargs):
+        first = list(iter_candidate_ids(*args, **kwargs))
+        yield from first
+        arrive()
+        yield from (email_id for email_id in iter_candidate_ids(*args, **kwargs) if email_id not in first)
+
+    monkeypatch.setattr(module, "iter_candidate_ids", candidates)
+
+
+@pytest.mark.parametrize("folder", ["Archive", "New"])
+@pytest.mark.parametrize("next_uid", [True, False])
+def test_message_that_arrived_after_the_listing_is_looked_up(archive, mailbox, monkeypatch, folder, next_uid):
+    uid = mailbox.add("Archive", mail("gone"))
+    capture(archive, mailbox)
+    del mailbox.folders["Archive"][uid]
+    respond = mailbox.response
+    mailbox.response = lambda code: (code, [None]) if code == "UIDNEXT" and not next_uid else respond(code)
+
+    def arrive():
+        mailbox.add(folder, mail("new"))
+        capture(archive, mailbox)
+
+    arrive_during_the_run(archive, mailbox, monkeypatch, cleanup, arrive)
+    assert clean(archive, mailbox)[1] == [("held", "Server copy is absent"), ("trashed", None)]
 
 
 def test_copies_and_shared_message_ids_are_judged_one_by_one(archive, mailbox):
@@ -1404,6 +1420,17 @@ def test_original_folder_that_cannot_be_read_is_an_error(archive, mailbox, owned
         if proven
         else [("error", "The server could not return this message")]
     )
+
+
+def test_message_that_arrived_and_moved_after_the_listing_is_followed(archive, mailbox, owned, monkeypatch):
+    def arrive():
+        uid = mailbox.add("Archive", mail("new"))
+        capture(archive, mailbox)
+        mailbox.folders["Projects"] = {uid: mailbox.folders["Archive"].pop(uid)}
+        mailbox.attributes["Projects"], mailbox.validity["Projects"] = "", "10"
+
+    arrive_during_the_run(archive, mailbox, monkeypatch, cleanup_prepare, arrive)
+    assert ("confirmed", "Moved to Projects") in prepare(archive, mailbox)[1]
 
 
 def test_moved_message_is_followed_if_the_server_reports_no_next_uid(archive, mailbox, owned):
