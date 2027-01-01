@@ -45,11 +45,12 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
         page.on('pageerror', error => errors.push(error.message));
         page.on('dialog', dialog => dialog.accept());
         // State-changing requests and token refreshes, with the rejection reason if any.
+        // An open list sends the ones to /downloads/watch by itself, at any time.
         const log = [];
         context.on('response', response => {
             const request = response.request();
             const path = new URL(request.url()).pathname;
-            if (request.method() === 'GET' && path !== '/csrf-token') return;
+            if (request.method() === 'GET' && path !== '/csrf-token' || path === '/downloads/watch') return;
             const entry = [request.method(), path, response.status()];
             const reason = response.headers()['x-csrf-rejected'];
             log.push(reason ? [...entry, reason] : entry);
@@ -129,6 +130,7 @@ def serve(build, steps=None):
     current = {}
 
     def restart():
+        current["app"].extensions["downloads"].stop()
         current["app"] = build(current["hosts"])
 
     steps = {"restart": restart, **(steps or {})}
@@ -151,6 +153,8 @@ def serve(build, steps=None):
     finally:
         server.shutdown()
         thread.join()
+        # Its scheduler would outlive the test, and start real downloads
+        current["app"].extensions["downloads"].stop()
 
 
 def run_browser(node, archive, config, sanitizer, assertions, *, conversations=False, steps=None):

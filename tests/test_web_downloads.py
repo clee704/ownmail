@@ -122,6 +122,15 @@ def test_manual_start_returns_before_child_finishes(configured_app):
         assert client.get("/downloads").json["state"] == "succeeded"
 
 
+def test_an_open_list_keeps_the_quick_checks_going(configured_app):
+    app, _ = configured_app
+    manager = app.extensions["downloads"]
+    with patch.object(manager, "keep_checking") as keep_checking:
+        response = app.test_client().post("/downloads/watch", json={})
+    keep_checking.assert_called_once_with()
+    assert (response.status_code, response.json["running"]) == (200, False)
+
+
 def test_opened_list_reports_the_download_it_started(configured_app):
     app, _ = configured_app
     process = MagicMock()
@@ -147,7 +156,7 @@ def test_spawn_failure_is_visible(configured_app):
     assert b"private path" not in response.data
 
 
-@pytest.mark.parametrize("endpoint", ["/downloads", "/downloads/check", "/downloads/schedule"])
+@pytest.mark.parametrize("endpoint", ["/downloads", "/downloads/check", "/downloads/watch", "/downloads/schedule"])
 def test_download_mutations_reject_forms(configured_app, endpoint):
     """Origins and tokens are covered for every route in test_web_csrf.py."""
     app, _ = configured_app

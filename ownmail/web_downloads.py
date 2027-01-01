@@ -100,9 +100,16 @@ def register_downloads(app, archive, config_path):
 
     @app.post("/downloads/check")
     def check_for_mail():
-        """Start a download if one is due, and report the status either way."""
+        """Start a download for an opened list if one is due, and report the status either way."""
         require_json()
         manager.start_if_due()
+        return status_response()
+
+    @app.post("/downloads/watch")
+    def watch_for_mail():
+        """Keep the quick checks going for a list that is still open, and report the status."""
+        require_json()
+        manager.keep_checking()
         return status_response()
 
     @app.post("/downloads/schedule")

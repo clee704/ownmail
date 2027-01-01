@@ -20,6 +20,7 @@ KNOWN_MUTATIONS = {
     ("POST", "/delete-forever"),
     ("POST", "/downloads"),
     ("POST", "/downloads/check"),
+    ("POST", "/downloads/watch"),
     ("POST", "/downloads/schedule"),
     ("POST", "/empty-trash"),
     ("POST", "/labels/<email_id>"),

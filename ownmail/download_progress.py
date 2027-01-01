@@ -81,6 +81,11 @@ class DownloadProgress:
         self._state.setdefault("active_refreshed", 0)
         self._write(force=True)
 
+    def set_listing_failed(self) -> None:
+        """Report that a server list has gaps, unlike a refresh that leaves out excluded folders."""
+        self._state["listing_failed"] = True
+        self._write(force=True)
+
     def set_scan_progress(self, checked: int) -> None:
         """Publish the current source's scan count while limiting disk writes."""
         self._state["scan_checked"] = checked

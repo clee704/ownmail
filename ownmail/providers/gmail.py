@@ -347,6 +347,20 @@ class GmailProvider(EmailProvider):
 
         print("✓ Authenticated with Gmail API", flush=True)
 
+    def authenticate_saved(self) -> None:
+        """Use the saved token without opening consent, saving a new token or sending a request.
+
+        The first request renews an expired token in memory, and fails if Google no longer accepts it.
+        """
+        creds = self._keychain.load_gmail_token(self._account)
+        if creds is None:
+            raise LiveLookupError("No Gmail sign-in is saved")
+        self._service = build("gmail", "v1", credentials=creds)
+
+    def check_inbox(self, position: str | None) -> tuple[bool, str]:
+        """Report whether mail entered or left Inbox since a position, and the current position."""
+        return live_gmail.check_inbox(self, position)
+
     def _run_oauth_flow(self):
         """Run the interactive OAuth2 flow to get new credentials."""
         client_credentials = self._keychain.load_client_credentials("gmail")

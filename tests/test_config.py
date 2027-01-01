@@ -129,6 +129,11 @@ class TestGetSourceByName:
         assert source is not None
         assert source["account"] == "work@company.com"
 
+    def test_finds_a_number_by_its_text(self):
+        """YAML reads an unquoted name like 2024 as a number, and --source passes text."""
+        source = {"name": 2024}
+        assert get_source_by_name({"sources": [source]}, "2024") is source
+
     def test_returns_none_when_not_found(self):
         """Test returning None when source name not found."""
         config = {"sources": [{"name": "existing"}]}

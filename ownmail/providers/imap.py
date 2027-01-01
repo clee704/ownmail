@@ -11,6 +11,7 @@ import functools
 import imaplib
 import json
 import re
+import socket
 import ssl
 import time
 from dataclasses import dataclass, replace
@@ -90,6 +91,7 @@ class Connection(imaplib.IMAP4_SSL):
     login = _request("login")
     list = _request("list")
     select = _request("select")
+    status = _request("status")
     uid = _request("uid")
 
 
@@ -97,15 +99,16 @@ def connect(host: str, port: int = DEFAULT_PORT) -> Connection:
     """Open an IMAP connection to a server that proves it is the named host."""
     # Without a context, imaplib accepts any certificate
     context = ssl.create_default_context()
+    timeout = socket.getdefaulttimeout()  # Set by a process that must not wait long
     try:
-        mail = Connection(host, port, ssl_context=context, timeout=CONNECTION_TIMEOUT)
+        mail = Connection(host, port, ssl_context=context, timeout=timeout or CONNECTION_TIMEOUT)
     except ssl.SSLCertVerificationError as e:
         raise ConnectionLost(
             f"The certificate of {host} could not be verified, so no password was sent: {e.verify_message}"
         ) from e
     except (OSError, imaplib.IMAP4.error) as e:
         raise ConnectionLost(f"Could not connect to {host}: {e}") from e
-    mail.sock.settimeout(READ_TIMEOUT)
+    mail.sock.settimeout(timeout or READ_TIMEOUT)
     return mail
 
 
@@ -306,6 +309,10 @@ class ImapProvider(EmailProvider):
     def read_live_message(self, message_id):
         """Read current roles and contents without changing server mail."""
         return live_imap.read_message(self, message_id)
+
+    def check_inbox(self, position: dict | None) -> tuple[bool, dict]:
+        """Report whether mail entered or left Inbox since a position, and the current position."""
+        return live_imap.check_inbox(self, position)
 
     def verify_cleanup_account(self) -> None:
         """Check the server's cleanup support; the sign-in itself established the account."""

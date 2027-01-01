@@ -138,7 +138,7 @@ def get_source_by_name(config: dict[str, Any], name: str) -> dict[str, Any] | No
         Source configuration, or None if not found
     """
     for source in get_sources(config):
-        if source.get("name") == name:
+        if str(source.get("name")) == str(name):  # YAML reads a name like 2024 as a number
             return source
     return None
 

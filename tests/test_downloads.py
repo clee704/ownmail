@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -100,6 +101,7 @@ def test_unavailable_without_config(tmp_path):
     assert manager.snapshot() == {
         "available": False,
         "running": False,
+        "queued": False,
         "state": "idle",
         "interval_minutes": 15,
         "started_at": None,
@@ -210,6 +212,348 @@ def test_opened_list_starts_no_download_while_the_schedule_is_off(manager, proce
     clock.current += timedelta(days=1)
     assert not manager.start_if_due()
     downloads.subprocess.Popen.assert_called_once()
+
+
+CONFIG = """
+sources:
+  - {name: work, type: imap, host: imap.example, account: a, auth: {secret_ref: "keychain:a"}, active_downloads: true}
+  - {name: home, type: imap, host: imap.example, account: b, auth: {secret_ref: "keychain:b"}, active_downloads: true}
+"""
+
+
+class Helper:
+    """Stands in for the process that checks Inbox; the test answers for it."""
+
+    started = []
+
+    def __init__(self, config_path, report):
+        self.asked = 0
+        self.stopped = None
+        self._report = report
+        self.started.append(self)
+
+    def ask(self):
+        self.asked += 1
+
+    def stop(self, *, at_once):
+        self.stopped = "at once" if at_once else "after signing out"
+
+    def answer(self, *changed):
+        self._report(self, list(changed))
+
+    def end(self):
+        self._report(self, None)
+
+
+@pytest.fixture
+def helpers(monkeypatch):
+    monkeypatch.setattr(Helper, "started", [])
+    monkeypatch.setattr(downloads.inbox_checks, "InboxHelper", Helper)
+    return Helper.started
+
+
+@pytest.fixture
+def watched(manager, process, clock, helpers, monkeypatch, tmp_path):
+    """A manager with a schedule, advanced by the test instead of its thread."""
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    monkeypatch.setattr(manager, "_ensure_thread", lambda: None)
+    manager.set_interval(15)
+    return manager
+
+
+def tick(manager, clock, seconds=0):
+    clock.current += timedelta(seconds=seconds)
+    with manager._condition:
+        manager._reap()
+        manager._advance(clock.current)
+
+
+def launched():
+    """What each download covered: a source, or None for all of them."""
+    commands = [call.args[0] for call in downloads.subprocess.Popen.call_args_list]
+    return [command[-1].removeprefix("--source=") if "--source=" in command[-1] else None for command in commands]
+
+
+def finish(process, manager, returncode=0, **progress):
+    if progress:
+        write_progress(manager, **progress)
+    process.returncode = returncode
+    manager.snapshot()
+    process.returncode = None
+
+
+def open_list(manager, process, helpers):
+    """Open a list and let the first check and the download that it is due finish."""
+    assert manager.start_if_due()
+    helpers[-1].answer("work", "home")
+    with manager._condition:
+        manager._advance(manager._list_seen_at)
+    finish(process, manager)
+
+
+def test_opened_list_checks_inbox_before_it_downloads(watched, process, clock, helpers):
+    assert watched.start_if_due()
+    assert not watched.start_if_due()
+    status = watched.snapshot()
+    assert (status["running"], status["queued"]) == (False, True)
+    tick(watched, clock, 9)
+    assert launched() == []
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    assert launched() == [None]
+    status = watched.snapshot()
+    assert (status["running"], status["queued"]) == (True, False)
+    finish(process, watched)
+    tick(watched, clock, 1)
+    assert launched() == [None]
+
+
+def test_a_slow_check_delays_the_download_by_ten_seconds(watched, clock, helpers):
+    watched.start_if_due()
+    tick(watched, clock, 10)
+    assert launched() == [None]
+    assert helpers[0].stopped == "at once"
+    helpers[0].answer("work")
+    assert not watched.snapshot()["queued"]
+
+
+def test_a_change_downloads_only_its_source_and_leaves_the_schedule(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    scheduled = watched.snapshot()["next_run"]
+    watched.keep_checking()
+    tick(watched, clock, 29)
+    assert helpers[0].asked == 1
+    tick(watched, clock, 1)
+    assert helpers[0].asked == 2
+    helpers[0].answer()
+    tick(watched, clock)
+    assert launched() == [None]
+    tick(watched, clock, 30)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    assert launched() == [None, "work"]
+    clock.current += timedelta(minutes=1)
+    watched.keep_checking()
+    tick(watched, clock)
+    assert helpers[0].asked == 3  # None while a download runs
+    finish(process, watched)
+    finished = watched.snapshot()["finished_at"]
+    tick(watched, clock)
+    # The other source follows, once the check that came due has its answer
+    assert launched() == [None, "work"]
+    helpers[0].answer("home")
+    tick(watched, clock)
+    assert launched() == [None, "work", "home"]
+    status = watched.snapshot()
+    assert (status["running"], status["finished_at"]) == (True, finished)  # Lists show the first one's mail now
+    finish(process, watched)
+    status = watched.snapshot()
+    assert (status["next_run"], status["queued"]) == (scheduled, False)
+    assert len(helpers) == 1
+    assert watched.start_if_due()  # The other sources may have changed outside Inbox
+
+
+@pytest.mark.parametrize(
+    "returncode, progress",
+    [(1, {}), (75, {}), (0, {"listing_failed": True})],
+    ids=["failed", "busy", "Inbox not listed"],
+)
+@pytest.mark.parametrize("opened", [False, True], ids=["change", "opened list"])
+def test_changes_wait_five_minutes_after_a_download_that_missed_them(
+    watched, process, clock, helpers, returncode, progress, opened
+):
+    if opened:
+        watched.start_if_due()
+    else:
+        open_list(watched, process, helpers)
+        tick(watched, clock, 30)
+    helpers[0].answer("work")
+    tick(watched, clock)
+    finish(process, watched, returncode, **progress)
+    before = launched()
+    assert before[-1] == (None if opened else "work")
+    assert not watched.snapshot()["queued"]
+    for _ in range(5):
+        watched.keep_checking()
+        tick(watched, clock, 59)
+        helpers[0].answer()
+    watched.keep_checking()
+    tick(watched, clock, 4)
+    assert launched() == before
+    tick(watched, clock, 1)
+    assert launched() == [*before, "work"]
+    finish(process, watched, active_complete=False)  # Excluded folders keep every refresh incomplete
+    watched.keep_checking()
+    tick(watched, clock, 60)
+    helpers[0].answer()
+    tick(watched, clock)
+    assert launched() == [*before, "work"]
+
+
+def test_a_source_that_keeps_failing_and_changing_holds_back_no_other(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    tick(watched, clock, 30)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    watched.keep_checking()
+    clock.current += timedelta(seconds=40)
+    finish(process, watched, 1)
+    tick(watched, clock)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    assert launched() == [None, "work", "home"]
+
+
+def test_a_source_removed_from_the_config_is_not_tried_again(watched, process, clock, helpers, tmp_path):
+    open_list(watched, process, helpers)
+    tick(watched, clock, 30)
+    helpers[0].answer("work")
+    tick(watched, clock)
+    finish(process, watched, 1)
+    (tmp_path / "config.yaml").write_text(CONFIG.replace("name: work", "name: renamed"))
+    for _ in range(6):
+        watched.keep_checking()
+        tick(watched, clock, 59)
+        helpers[-1].answer()
+        tick(watched, clock)
+    assert launched() == [None, "work"]
+
+
+def test_a_failed_download_waits_for_the_schedule_when_no_list_is_open(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    tick(watched, clock, 30)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    finish(process, watched, 1)
+    tick(watched, clock, 61)
+    assert launched() == [None, "work", "home"]  # Found while the list was open
+    finish(process, watched, 1)
+    tick(watched, clock)
+    tick(watched, clock, 6 * 60)
+    assert launched() == [None, "work", "home"]
+
+
+def test_the_download_for_an_opened_list_covers_the_changes_found_before(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    watched.keep_checking()
+    tick(watched, clock, 30)
+    helpers[0].answer("work", "home")
+    tick(watched, clock)
+    clock.current += timedelta(minutes=2)
+    assert watched.start_if_due()
+    finish(process, watched)
+    helpers[-1].answer()
+    tick(watched, clock)
+    assert launched() == [None, "work", None]
+    assert not watched.snapshot()["queued"]
+
+
+def test_checks_go_on_between_the_requests_of_a_list(manager, process, clock, helpers, monkeypatch, tmp_path):
+    waiting = watch_waits(manager, monkeypatch)
+    (tmp_path / "config.yaml").write_text(CONFIG)
+    manager.set_interval(15)
+    open_list(manager, process, helpers)
+    for count in (2, 3):
+        clock.current += timedelta(seconds=30)
+        deadline = time.monotonic() + 5
+        while helpers[0].asked < count:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        waiting.clear()
+        helpers[0].answer()
+        assert waiting.wait(timeout=2)
+
+
+def test_checks_stop_a_minute_after_the_last_list_closes(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    tick(watched, clock, 50)
+    helpers[0].answer()
+    watched.keep_checking()
+    tick(watched, clock, 60)
+    assert (helpers[0].asked, helpers[0].stopped) == (3, None)
+    helpers[0].answer()
+    tick(watched, clock, 1)
+    assert helpers[0].stopped == "after signing out"
+    tick(watched, clock, 60)
+    assert len(helpers) == 1
+    watched.keep_checking()
+    tick(watched, clock)
+    assert (len(helpers), helpers[1].asked) == (2, 1)
+
+
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("off", [lambda manager: manager.set_interval(0), DownloadManager.stop])
+def test_no_check_or_download_follows_when_downloads_are_turned_off(watched, process, clock, helpers, off, late):
+    open_list(watched, process, helpers)
+    watched.keep_checking()
+    tick(watched, clock, 30)
+    if not late:
+        helpers[0].answer("work")
+    off(watched)
+    helpers[0].answer("work")
+    clock.current += timedelta(minutes=2)
+    watched.keep_checking()
+    assert not watched.start_if_due()
+    tick(watched, clock, 30)
+    assert launched() == [None]
+    assert (len(helpers), helpers[0].stopped) == (1, "at once" if late else "after signing out")
+
+
+def test_a_config_change_replaces_the_helper(watched, process, clock, helpers, tmp_path):
+    open_list(watched, process, helpers)
+    (tmp_path / "config.yaml").write_text(CONFIG.replace("true}", "false}", 1))
+    tick(watched, clock, 30)
+    assert (len(helpers), helpers[0].stopped, helpers[1].asked) == (2, "after signing out", 1)
+    helpers[1].answer()
+    (tmp_path / "config.yaml").write_text("credential_store: file" + CONFIG.replace("true}", "false}", 1))
+    tick(watched, clock, 30)
+    assert (len(helpers), helpers[1].stopped, helpers[2].asked) == (3, "after signing out", 1)
+    helpers[2].answer()
+    (tmp_path / "config.yaml").write_text(CONFIG.replace("true}", "false}"))
+    tick(watched, clock, 30)
+    assert (len(helpers), helpers[2].stopped) == (3, "after signing out")
+
+
+@pytest.mark.parametrize("failure", ["ends", "stays silent", "cannot be asked"])
+def test_a_failing_helper_is_replaced_later_and_spares_the_schedule(watched, process, clock, helpers, failure):
+    open_list(watched, process, helpers)
+    scheduled = watched.snapshot()["next_run"]
+
+    def fail():
+        if failure == "ends":
+            helpers[-1].end()
+        elif failure == "stays silent":
+            for _ in range(2):
+                watched.keep_checking()
+                tick(watched, clock, 31)
+
+    if failure == "cannot be asked":
+        helpers[0].ask = Mock(side_effect=OSError)
+    tick(watched, clock, 30)
+    fail()
+    assert helpers[0].stopped
+    for wait in (60, 120):
+        started = len(helpers)
+        watched.keep_checking()
+        tick(watched, clock, wait - 1)
+        assert len(helpers) == started
+        watched.keep_checking()
+        tick(watched, clock, 1)
+        assert len(helpers) == started + 1
+        helpers[-1].end()
+    assert watched.snapshot()["next_run"] == scheduled
+    assert launched() == [None]
+
+
+def test_success_of_one_source_does_not_hide_the_failure_of_another(watched, process, clock, helpers):
+    open_list(watched, process, helpers)
+    for source, returncode, state in (("work", 1, "failed"), ("home", 0, "failed"), ("work", 0, "succeeded")):
+        watched.keep_checking()
+        tick(watched, clock, 30)
+        helpers[0].answer(source)
+        tick(watched, clock)
+        finish(process, watched, returncode)
+        assert watched.snapshot()["state"] == state
 
 
 def test_spawn_failure_is_reported_and_next_attempt_is_scheduled(manager, clock):

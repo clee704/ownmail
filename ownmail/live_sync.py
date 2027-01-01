@@ -453,6 +453,8 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
         last_report = time.monotonic()
         if not snapshot.complete:
             reasons.append(snapshot.reason or "Server listing was incomplete")
+            if progress:
+                progress.set_listing_failed()
         observed = {listed.identity_token for listed in snapshot.messages}
         for listed, message in refresh_messages(snapshot.messages, lookup):
             try:
