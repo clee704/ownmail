@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from '_message_row.html' import folder_tags %}
 
 {% block title %}{{ subject }} - {{ brand_name }}{% endblock %}
 {% block body_class %}ownmail-reader-page{% endblock %}
@@ -48,6 +49,7 @@
             <h2 class="ownmail-reader-subject">{{ subject or '(No subject)' }}</h2>
             <div class="ownmail-reader-byline">
                 <span class="ownmail-reader-sender">{% if sender_search_url %}<a href="{{ sender_search_url }}" title="{{ sender_email or sender_name or sender }}" data-show-loading>{{ sender_name or sender_email or sender }}</a>{% else %}{{ sender or '(Unknown sender)' }}{% endif %}</span>
+                {% if active %}{{ folder_tags(active.folders, email_id) }}{% endif %}
                 <button type="button" class="ownmail-reader-date" id="ownmail-message-details-toggle" aria-expanded="false" aria-controls="ownmail-message-metadata" aria-label="Message details: {{ date or 'No date' }}" title="Show message details">
                     <span>{{ date or 'No date' }}</span><span class="ownmail-metadata-chevron">{{ icon('chevron-right', 12) }}</span>
                 </button>

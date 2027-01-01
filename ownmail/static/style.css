@@ -6,6 +6,7 @@
     --ownmail-surface: #ffffff;
     --ownmail-hover: #f4f4f6;
     --ownmail-selected: #fff7df;
+    --ownmail-open: #e8e8ed;
     --ownmail-text: #24252a;
     --ownmail-secondary: #62636d;
     --ownmail-muted: #70717c;
@@ -48,6 +49,7 @@ html.ownmail-dark {
     --ownmail-surface: #27282d;
     --ownmail-hover: #2a2b30;
     --ownmail-selected: #3b3424;
+    --ownmail-open: #373940;
     --ownmail-text: #e7e7eb;
     --ownmail-secondary: #b2b2be;
     --ownmail-muted: #a1a2af;
@@ -244,6 +246,10 @@ span.ownmail-email-sender { pointer-events: none; }
 .ownmail-conversation-summary { display: flex; align-items: center; gap: var(--ownmail-space-1); }
 .ownmail-conversation-participants { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ownmail-conversation-count { display: flex; align-items: center; flex: none; color: var(--ownmail-secondary); font-size: var(--ownmail-text-xs); font-variant-numeric: tabular-nums; }
+/* The row of an open conversation heads the messages below it and closes them, so it stands out from both kinds of row. */
+.ownmail-email-row:has([aria-expanded="true"]) { background: var(--ownmail-open); }
+.ownmail-email-row:has([aria-expanded="true"]) :is(.ownmail-conversation-participants, .ownmail-email-subject) { font-weight: 600; }
+.ownmail-email-row:has([aria-expanded="true"]) :is(.ownmail-conversation-count, .ownmail-email-date) { color: var(--ownmail-text); }
 .ownmail-email-row:has([aria-expanded="true"]) .ownmail-conversation-count .ownmail-icon { transform: rotate(90deg); }
 .ownmail-email-row:has([aria-expanded="true"]) .ownmail-email-snippet { visibility: hidden; }
 .ownmail-conversation-panel { border-bottom: 1px solid var(--ownmail-border); background: var(--ownmail-sidebar); }
@@ -252,6 +258,8 @@ span.ownmail-email-sender { pointer-events: none; }
 .ownmail-conversation-message .ownmail-email-subject { font-weight: 400; }
 .ownmail-conversation-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--ownmail-space-1) var(--ownmail-space-3); padding: var(--ownmail-space-1) var(--ownmail-space-4) var(--ownmail-space-1) max(var(--ownmail-checkbox-column), var(--ownmail-space-3)); color: var(--ownmail-secondary); font-size: var(--ownmail-text-xs); border-bottom: 1px solid var(--ownmail-divider); }
 .ownmail-match-tag { flex: none; margin-right: 6px; padding: 0 5px; border-radius: 3px; background: var(--ownmail-accent-soft); color: var(--ownmail-accent-ink); font-size: var(--ownmail-text-xs); line-height: 16px; }
+.ownmail-folder-tags { display: inline-flex; flex: none; gap: var(--ownmail-space-1); margin-right: 6px; }
+.ownmail-folder-tag { padding: 0 5px; border: 1px solid var(--ownmail-input-border); border-radius: 3px; background: var(--ownmail-bg); color: var(--ownmail-secondary); font-size: var(--ownmail-text-xs); font-weight: 400; line-height: 16px; }
 .ownmail-email-account { flex: 0 1 auto; min-width: 0; margin-left: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ownmail-secondary); font-size: var(--ownmail-text-xs); }
 .ownmail-email-attachment { display: inline-flex; }
 .ownmail-no-results { padding: 64px var(--ownmail-space-5); text-align: center; color: var(--ownmail-secondary); }
@@ -284,6 +292,7 @@ span.ownmail-email-sender { pointer-events: none; }
 .ownmail-reader-subject { min-width: 0; font-size: 22px; font-weight: 600; line-height: 1.35; letter-spacing: -.4px; overflow-wrap: anywhere; margin: 0 0 var(--ownmail-space-3); }
 .ownmail-reader-byline { display: flex; align-items: baseline; justify-content: space-between; gap: var(--ownmail-space-3); flex-wrap: wrap; }
 .ownmail-reader-sender { font-weight: 500; overflow-wrap: anywhere; min-width: 0; }
+.ownmail-reader-byline .ownmail-folder-tags { margin-right: auto; }
 .ownmail-reader-sender a { color: var(--ownmail-text); }
 .ownmail-reader-byline .ownmail-reader-date { display: inline-flex; align-items: center; gap: var(--ownmail-space-1); color: var(--ownmail-muted); font-size: var(--ownmail-text-xs); border: 0; border-radius: var(--ownmail-radius); padding: 4px 0 4px 4px; background: transparent; text-align: right; }
 .ownmail-reader-date:hover { color: var(--ownmail-text); }

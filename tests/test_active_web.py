@@ -29,6 +29,7 @@ class ActiveWebArchive:
             "archive_id": None,
             "archived": False,
             "source_name": "mail",
+            "roles": ["inbox"],
             "checked_at": "2026-09-14T12:00:00+00:00",
             "content_at": "2026-09-14T11:59:00+00:00",
             "complete": True,
@@ -93,6 +94,29 @@ def test_search_omits_active_freshness_and_preserves_archived_rows(active_app):
     link = active.xpath('.//a[@class="ownmail-email-row-link"]')[0]
     assert link.get("aria-describedby").split() == ["attachment-active-message"]
     assert archived.xpath('.//a[@class="ownmail-email-row-link"]')[0].get("aria-describedby") is None
+
+
+@pytest.mark.parametrize(
+    ("server_roles", "folders"),
+    [
+        (["inbox"], ["Inbox"]),
+        (["drafts"], ["Drafts"]),
+        (["all", "drafts", "inbox"], ["Inbox", "Drafts"]),
+        (["all"], ["Active"]),
+    ],
+)
+def test_list_and_reader_name_the_server_folder(active_app, server_roles, folders):
+    app, archive = active_app
+    archive.info["roles"] = server_roles
+    client = app.test_client()
+    tags = './/span[@class="ownmail-folder-tag"]/text()'
+    active, archived = html.fromstring(client.get("/search").data).xpath('//ul[@id="ownmail-email-list"]/li')
+    assert active.xpath(tags) == folders
+    assert archived.xpath(tags) == []
+    link = active.xpath('.//a[@class="ownmail-email-row-link"]')[0]
+    assert active.get_element_by_id(link.get("aria-labelledby").split()[-1]).xpath(tags) == folders
+    reader = html.fromstring(client.get("/email/active-message").data)
+    assert reader.xpath('//div[@class="ownmail-reader-byline"]')[0].xpath(tags) == folders
 
 
 def test_active_sidebar_count_and_filter_selection(active_app):

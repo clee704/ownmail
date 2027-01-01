@@ -171,6 +171,7 @@ def active_infos(archive) -> dict[str, dict]:
             "archive_id": links.get(entry["id"]),
             "archived": entry["id"] in links,
             "source_name": entry["source_name"],
+            "roles": entry["roles"],
             "checked_at": entry["checked_at"],
             "content_at": entry["content_at"],
             "complete": reason is None,

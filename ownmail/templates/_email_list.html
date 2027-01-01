@@ -1,6 +1,6 @@
 {# Shared partial for email list rows #}
 {% from '_icons.html' import icon %}
-{% from '_message_row.html' import message_row %}
+{% from '_message_row.html' import folder_tags, message_row %}
 {% set list_url = request.full_path.rstrip('?') %}
 <ul class="ownmail-email-list" id="ownmail-email-list">
 {% for result in results %}
@@ -18,8 +18,9 @@
                 <span class="ownmail-conversation-count" aria-hidden="true">{% if not matches_all %}{{ result.matching_count }} of {% endif %}{{ result.message_count }}{{ icon('chevron-right', 12) }}</span>
                 <span class="ownmail-sr-only" id="count-{{ key }}">{% if matches_all %}{{ result.message_count }} messages{% else %}{{ result.matching_count }} of {{ result.message_count }} messages match{% endif %}</span>
             </span>
-            <button type="button" class="ownmail-email-row-link ownmail-conversation-toggle" aria-expanded="false" aria-controls="conversation-{{ key }}" aria-labelledby="sender-{{ key }} count-{{ key }} subject-{{ key }} date-{{ key }}"{% if result.has_attachments %} aria-describedby="attachment-{{ key }}"{% endif %}>
+            <button type="button" class="ownmail-email-row-link ownmail-conversation-toggle" aria-expanded="false" aria-controls="conversation-{{ key }}" aria-labelledby="sender-{{ key }} count-{{ key }} subject-{{ key }} date-{{ key }}{% if result.folders %} folder-{{ key }}{% endif %}"{% if result.has_attachments %} aria-describedby="attachment-{{ key }}"{% endif %}>
                 <span class="ownmail-email-row-content">
+                    {{ folder_tags(result.folders, key) }}
                     <span class="ownmail-email-subject" id="subject-{{ key }}" title="{{ result.subject }}">{{ result.subject }}</span>
                     {% if result.snippet %}<span class="ownmail-email-snippet">{{ result.snippet }}</span>{% endif %}
                 </span>

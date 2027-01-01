@@ -272,7 +272,8 @@ files, even when server listing fails or the cache entry is outside Active
 scope. Missing, damaged or ambiguous local matches keep the cached copy.
 Historical `INBOX` or `DRAFT` labels never reactivate an owned message.
 
-Active rows and the reader show the last check time. Incomplete or disabled
+Active rows and the reader name the folder that holds the message on the mail
+server, and the reader shows the last check time. Incomplete or disabled
 refreshes keep that age visible and mark the state unconfirmed. The Active
 sidebar counts cached entries, including stale entries. Older duplicate entries
 can remain until the next refresh; read-time consolidation hides verified matches

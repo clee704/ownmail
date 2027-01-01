@@ -884,6 +884,9 @@ def create_app(
                 local_dt = None
             info[field + "_display"] = local_dt.strftime("%b %d, %Y %H:%M %Z") if local_dt else "unknown"
         info["cached_view"] = info["cache_id"] == email_id
+        # Scheduled mail and mail in an unknown state can be Active outside both folders.
+        info["folders"] = [_ROLE_NAMES[role] for role in (roles.INBOX, roles.DRAFTS) if role in info["roles"]]
+        info["folders"] = info["folders"] or ["Active"]
         return info
 
     def readable_email(email_id):
@@ -986,6 +989,7 @@ def create_app(
 
     def message_row(email_id, subject, sender, date_str, snippet, has_attachments):
         """Format one message's indexed values for a list row."""
+        active = get_active_info(email_id)
         # Only decode MIME-encoded headers if present
         if subject:
             if "=?" in subject:
@@ -1018,7 +1022,8 @@ def create_app(
             "date_short": _short_date(date_str, app.config.get("timezone"), app.config.get("date_format")),
             "snippet": snippet,
             "has_attachments": bool(has_attachments),
-            "active": get_active_info(email_id),
+            "active": active,
+            "folders": active["folders"] if active else [],
         }
 
     def conversation_message_rows(conversation: Conversation) -> list[dict]:
@@ -1059,6 +1064,7 @@ def create_app(
             "participants": _participants(conversation),
             "has_attachments": any(m.has_attachments for m in conversation.messages),
             "active": next((active for _, active in matching if active), None),
+            "folders": list(dict.fromkeys(name for _, active in matching if active for name in active["folders"])),
         }
 
     @app.route("/conversation/<email_id>")

@@ -55,13 +55,17 @@ def test_a_single_message_keeps_the_row_it_has_in_the_message_list(archived):
         assert markup[0] == markup[1]
 
 
+def label_of(tree, node):
+    """Return the name that screen readers give the node."""
+    return " ".join(
+        " ".join(tree.get_element_by_id(i).text_content().split()) for i in node.get("aria-labelledby").split()
+    )
+
+
 def test_row_names_its_controls_and_state(archived):
     tree = html.fromstring(client_of(archived).get("/search?q=budget").data)
     toggle = tree.xpath('//button[contains(@class, "ownmail-conversation-toggle")]')[1]
-    label = " ".join(
-        " ".join(tree.get_element_by_id(i).text_content().split()) for i in toggle.get("aria-labelledby").split()
-    )
-    assert label == "Ana Reyes, Ben Okafor 1 of 3 messages match Re: Harbor plan Jan 03, 2024"
+    assert label_of(tree, toggle) == "Ana Reyes, Ben Okafor 1 of 3 messages match Re: Harbor plan Jan 03, 2024"
     assert toggle.get("aria-expanded") == "false"
     panel = tree.get_element_by_id(toggle.get("aria-controls"))
     assert "hidden" in panel.attrib
@@ -131,6 +135,19 @@ def test_conversation_matching_only_active_mail_cannot_be_selected(mixed):
     checkbox = row.xpath(".//input")[0]
     assert "disabled" in checkbox.attrib
     assert checkbox.get("aria-label") == "Manage these Active messages in your mail client"
+
+
+def test_conversation_names_the_server_folder_of_its_matching_active_messages(mixed):
+    client = client_of(mixed)
+    tree = html.fromstring(client.get("/search?q=is%3Aactive").data)
+    toggle = tree.xpath('//button[contains(@class, "ownmail-conversation-toggle")]')[0]
+    assert text(toggle, "ownmail-folder-tags") == "Inbox"
+    assert label_of(tree, toggle).endswith("Jan 05, 2024 Inbox")
+    messages = expand(client, toggle.xpath("ancestor::li")[0]).xpath('//li[contains(@class, "-conversation-message")]')
+    assert [text(m, "ownmail-folder-tags") for m in messages] == [None, None, "Inbox"]
+    harbor = next(r for r in rows_of(client, "/search?q=budget") if "Harbor" in text(r, "ownmail-email-subject"))
+    assert text(harbor, "ownmail-conversation-count") == "1 of 3"
+    assert text(harbor, "ownmail-folder-tags") is None
 
 
 def test_whole_conversation_action_moves_every_archived_message(mixed):
@@ -344,6 +361,42 @@ def test_keyboard_opens_selects_and_closes_a_conversation(browser_node, archived
         await page.keyboard.press('Tab');
         assert(await page.evaluate(() => !document.activeElement.closest('.ownmail-conversation-panel')));
         """,
+    )
+
+
+@pytest.mark.parametrize("width", [1180, 390])
+def test_open_row_stands_out_and_closes_from_any_part(browser_node, mixed, config, width):
+    browse(
+        browser_node,
+        mixed,
+        config,
+        """
+        await page.setViewportSize({width: __WIDTH__, height: 844});
+        await page.goto(input.base + '/search');
+        const background = locator => locator.evaluate(node => {
+            const clear = 'rgba(0, 0, 0, 0)';
+            while (node.parentElement && getComputedStyle(node).backgroundColor === clear) node = node.parentElement;
+            return getComputedStyle(node).backgroundColor;
+        });
+        const link = toggle('Harbor');
+        for (const part of ['conversation-participants', 'conversation-count', 'folder-tag', 'email-subject', 'email-date']) {
+            await open('Harbor');
+            const box = await row('Harbor').locator('.ownmail-' + part).first().boundingBox();
+            await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+            assert.equal(await link.getAttribute('aria-expanded'), 'false', part);
+            assert.equal(await messages('Harbor').first().isVisible(), false, part);
+        }
+
+        await open('Harbor');
+        await page.mouse.move(0, 0);
+        await link.evaluate(button => button.blur());
+        for (const dark of [false, true]) {
+            await page.evaluate(dark => document.documentElement.classList.toggle('ownmail-dark', dark), dark);
+            const opened = await background(link);
+            assert.notEqual(opened, await background(toggle('Quay')));
+            assert.notEqual(opened, await background(messages('Harbor').first()));
+        }
+        """.replace("__WIDTH__", str(width)),
     )
 
 
