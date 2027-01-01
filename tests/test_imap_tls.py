@@ -17,7 +17,7 @@ from ownmail.cli import cmd_setup
 from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
 from ownmail.providers.base import ConnectionLost
 from ownmail.providers.imap import ImapProvider, connect
-from ownmail.providers.live_imap import _message_id
+from ownmail.providers.live_imap import CUT_SHORT, _message_id, read_messages
 
 PASSWORD = "synthetic-app-password"
 
@@ -117,7 +117,9 @@ class _Server:
                         tls.sendall(b"* 1 EXISTS\r\n")
                     elif command == b"UID":
                         body = b"Subject: from " + folder + b"\r\n\r\n"
-                        tls.sendall(b"* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n" % (len(body), body))
+                        tls.sendall(
+                            b"* 1 FETCH (UID 5 RFC822.SIZE %d BODY[] {%d}\r\n%s)\r\n" % (len(body), len(body), body)
+                        )
                     tls.sendall(tag + b" OK done\r\n")
         except OSError:
             pass  # The client refused the certificate or left
@@ -398,6 +400,54 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
         if move
         else [b'UID COPY 5 "Deleted Messages"', b"UID STORE 5 +FLAGS.SILENT (\\Deleted)", b"UID EXPUNGE 5"]
     )
+
+
+@pytest.mark.parametrize("warning", [b"NO", b"No", b"BAD", b"BAd", b"Bad", b"OK [CORRUPTION]"])
+def test_a_warning_with_the_contents_is_noticed(server_for, authority, provider_for, warning):
+    server = server_for(_certificate("localhost", authority))
+    server.answer = lambda command: {
+        b"UID FETCH 5 (RFC822.SIZE BODY.PEEK[])": (
+            b"* 1 FETCH (UID 5 RFC822.SIZE 4 BODY[] {4}\r\nbody)\r\n* %s Not everything\r\nTAG OK done\r\n" % warning
+        ),
+        b"UID FETCH 5 (BODY.PEEK[]<4.1>)": b"* 1 FETCH (UID 5 BODY[]<4> {1}\r\nx)\r\nTAG OK done\r\n",
+    }.get(command)
+    provider = provider_for(server)
+    provider.authenticate()
+    assert provider.download_messages_batch(["First:5"]) == {"First:5": (None, [], CUT_SHORT)}
+    with pytest.raises(RuntimeError, match=CUT_SHORT):
+        provider.download_message("First:5")
+
+
+def test_a_warning_with_a_refused_request_does_not_count_for_the_next_one(server_for, authority, provider_for):
+    server = server_for(_certificate("localhost", authority))
+    server.answer = {b"UID FETCH 5 (FLAGS)": b"* No cannot read\r\nTAG BAD refused\r\n"}.get
+    provider = provider_for(server)
+    provider.authenticate()
+    provider._conn.select("First", readonly=True)
+    with pytest.raises(imaplib.IMAP4.error, match="refused"):
+        provider._conn.uid("fetch", "5", "(FLAGS)")
+    provider._conn.list()
+    assert "NO" not in provider._conn.untagged_responses
+
+
+def test_a_refused_request_leaves_nothing_in_the_next_answer(server_for, authority, provider_for, monkeypatch):
+    monkeypatch.setattr("ownmail.providers.imap.FETCH_BODY_BATCH_SIZE", 1)
+    server = server_for(_certificate("localhost", authority))
+    contents = b"* 1 FETCH (UID %d FLAGS () RFC822.SIZE %d BODY[] {4}\r\nbody)\r\nTAG OK done\r\n"
+    server.answer = {
+        b'LIST "" *': b'* LIST () "/" Archive\r\nTAG OK done\r\n',
+        b'EXAMINE "Archive"': b"* 2 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-ONLY] done\r\n",
+        b"UID SEARCH UID 5": b"* SEARCH 5\r\nTAG OK done\r\n",
+        b"UID SEARCH UID 6": b"* SEARCH 6\r\nTAG OK done\r\n",
+        b"UID FETCH 5 (UID FLAGS RFC822.SIZE BODY.PEEK[])": contents % (5, 9),
+        b"UID FETCH 6 (UID FLAGS RFC822.SIZE BODY.PEEK[])": contents % (6, 4),
+        b"UID FETCH 5 (BODY.PEEK[]<4.1>)": b'* 1 FETCH (UID 5 BODY[]<4> "")\r\nTAG NO refused\r\n',
+    }.get
+    provider = provider_for(server)
+    provider.authenticate()
+    ids = [_message_id("Archive", "10", uid) for uid in (5, 6)]
+    messages = read_messages(provider, ids)
+    assert [(messages[key].raw, bool(messages[key].raw_doubt)) for key in ids] == [(b"body", True), (b"body", False)]
 
 
 def test_read_only_folder_leaves_the_connection_open(server_for, authority, provider_for):

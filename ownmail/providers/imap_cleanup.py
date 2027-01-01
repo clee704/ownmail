@@ -13,6 +13,7 @@ from ownmail.providers import live_imap
 from ownmail.threads import message_identifiers
 
 FLAG_CHECK_SECONDS = 300  # Between searches of ordinary folders for messages flagged as drafts
+_NOT_READ = "The message could not be read"
 _LINK_HEADERS = "MESSAGE-ID REFERENCES IN-REPLY-TO"
 _HEADERS = re.compile(rb"\bBODY\[HEADER\.FIELDS \(([^)]*)\)\] \{([0-9]+)\}$", re.IGNORECASE)
 _NO_HEADERS = re.compile(rb'(.*\bBODY\[HEADER\.FIELDS \([^)]*\)\] )""(.*)', re.IGNORECASE | re.DOTALL)
@@ -185,10 +186,17 @@ class ImapCleanup:
         digests = [hashlib.sha256(raw).digest() for raw in contents]
         candidates = [places.get(_traits(raw), []) for raw in contents]
         current = self._read_same(dict.fromkeys(sum(candidates, [])), dict(zip(digests, contents)))
-        return [
-            ([current[each] for each in message_ids if self._digests.get(each, digest) == digest], sorted(unread))
-            for digest, message_ids in zip(digests, candidates)
-        ]
+        result = []
+        for raw, digest, message_ids in zip(contents, digests, candidates):
+            copies = []
+            for each in message_ids:
+                if self._digests.get(each, digest) == digest:
+                    copy = current[each]
+                    # Only a copy with a doubt is here with other contents. It can be this message, cut short.
+                    other = isinstance(copy, LiveMessage) and copy.raw != raw
+                    copies.append(LiveLookupError(_NOT_READ) if other else copy)
+            result.append((copies, sorted(unread)))
+        return result
 
     def _read_same(self, message_ids, contents):
         """Return the messages with these contents by digest, and an error for each that could not be read.
@@ -201,13 +209,16 @@ class ImapCleanup:
             batch = wanted[offset : offset + self._provider.live_batch_size]
             for message_id, message in live_imap.read_messages(self._provider, batch).items():
                 self._digests.pop(message_id, None)
-                if isinstance(message, LiveMessage):
-                    digest = self._digests[message_id] = hashlib.sha256(message.raw).digest()
-                    if digest in contents:
-                        found[message_id] = replace(message, raw=contents[digest])
-                else:  # If it is gone since the listing, it can be in another folder now
+                digest = hashlib.sha256(message.raw).digest() if isinstance(message, LiveMessage) else None
+                if digest is None or (message.raw_doubt and digest not in contents):
+                    # It can be cut short or, if it is gone since the listing, in another folder now.
                     # A new error, because the one from the batch keeps the contents that the batch read
-                    found[message_id] = LiveLookupError("The message could not be read")
+                    found[message_id] = LiveLookupError(_NOT_READ)
+                    continue
+                if not message.raw_doubt:
+                    self._digests[message_id] = digest
+                if digest in contents:
+                    found[message_id] = replace(message, raw=contents[digest])
         return found
 
     def _list_places(self):

@@ -18,6 +18,8 @@ from ownmail import capture, roles
 from ownmail.live import IdentityLost, LiveLookupError, LiveMessage, LiveSnapshot, message_state
 from ownmail.providers.base import ConnectionLost
 
+CUT_SHORT = "The IMAP server sent only the first part of the message"
+_WRONG_SIZE = "Server contents do not have the size that the server reports"
 _STRING = r'"(?:[^"\\]|\\.)*"|[^\s()"]+'
 _LIST = re.compile(r'^\(([^)]*)\) ("(?:[^"\\]|\\.)*"|NIL) (' + _STRING + r")$")
 _GMAIL_ROLES = {
@@ -31,6 +33,11 @@ _GMAIL_ROLES = {
 }
 # A server can report changed flags in any response, also those of messages that were not requested
 _FLAG_UPDATE = re.compile(rb"[1-9][0-9]* \((?:UID ([1-9][0-9]*) )?FLAGS \([^()]*\)(?: UID ([1-9][0-9]*))?\)")
+# A server can send the size apart from the contents, here after the flags were removed
+_SIZE_APART = re.compile(
+    rb"[1-9][0-9]* \( *(?:UID ([0-9]+))? *RFC822\.SIZE ([0-9]+) *(?:UID ([0-9]+))? *\)", re.IGNORECASE
+)
+_BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> "(?:[^"\\]|\\.)"(?=[ )])', re.IGNORECASE)
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
 # \Archive marks a filing place, not a state; see roles.ROLES.
@@ -185,19 +192,53 @@ def _message_id(folder, validity, uid):
     return "imap:" + base64.urlsafe_b64encode(value).decode()
 
 
-def _parse_message(provider, folder, validity, folder_state, entry, *, raw=False):
+def is_cut_short(conn, uid, contents):
+    """Whether the server has more of a message in the open folder than the contents that it sent.
+
+    Needed only if the contents do not have the size that the server reports, or came with a warning.
+    That proves nothing by itself, because some servers report a wrong size for a whole message.
+    """
+    try:
+        status, data = conn.uid("fetch", str(uid), f"(BODY.PEEK[]<{len(contents)}.1>)")
+    except imaplib.IMAP4.error:
+        return False
+    finally:
+        # imaplib keeps the data of a refused request and would add it to the next answer
+        conn.untagged_responses.pop("FETCH", None)
+    if status != "OK" or not isinstance(data, list):
+        return False
+    for entry, rest in zip(data, [*data[1:], b""]):
+        if isinstance(entry, tuple) and len(entry[1]) == 1 and isinstance(rest, bytes):
+            # A server can count a string or quote it. imaplib gives what follows a counted one separately.
+            entry = re.sub(rb"\{[0-9]+\}$", b'"?"', entry[0]) + rest
+        byte = _BYTE_AT.search(entry) if isinstance(entry, bytes) else None
+        if byte and int(byte[1]) == len(contents):
+            attributes = entry[: byte.start()] + entry[byte.end() :]
+            # A flag can have the name UID
+            if {int(found) for found in re.findall(rb"\bUID ([0-9]+)", attributes, re.IGNORECASE)} == {uid}:
+                return True
+    return False
+
+
+def _split_contents(entry, rest):
+    """Return what the server sent before and after the contents of a message as one answer, and the contents."""
+    if not isinstance(entry, tuple) or len(entry) != 2 or not isinstance(entry[1], bytes) or not entry[1]:
+        raise LiveLookupError("IMAP message content is unavailable")
+    entry, content = entry
+    literal = re.search(rb"BODY\[\] \{([0-9]+)\}$", entry) if isinstance(entry, bytes) else None
+    if literal is None or int(literal[1]) != len(content):
+        raise LiveLookupError("IMAP message content is incomplete")
+    # Otherwise the contents end with a part of what should follow them
+    if not isinstance(rest, bytes) or not rest.startswith((b" ", b")")):
+        raise LiveLookupError("IMAP literal framing is incomplete")
+    return entry[: literal.start()] + rest, content
+
+
+def _parse_message(provider, folder, validity, folder_state, entry, *, content=None):
     gmail = provider._is_gmail()
-    content = None
-    if raw:
-        if not isinstance(entry, tuple) or len(entry) != 2 or not isinstance(entry[1], bytes) or not entry[1]:
-            raise LiveLookupError("IMAP message content is unavailable")
-        entry, content = entry
-        size = re.search(rb"BODY\[\] \{([0-9]+)\}$", entry) if isinstance(entry, bytes) else None
-        if size is None or int(size[1]) != len(content):
-            raise LiveLookupError("IMAP message content is incomplete")
     if not isinstance(entry, bytes):
         raise LiveLookupError("IMAP fetch metadata is malformed")
-    if not re.match(rb"[1-9][0-9]* \(", entry) or (not raw and not entry.endswith(b")")):
+    if not re.match(rb"[1-9][0-9]* \(", entry) or not entry.endswith(b")"):
         raise LiveLookupError("IMAP fetch framing is malformed")
     metadata = re.sub(rb'"(?:[^"\\]|\\.)*"', lambda match: b" " * len(match[0]), entry)
     label_match = None
@@ -257,7 +298,14 @@ def _parse_message(provider, folder, validity, folder_state, entry, *, raw=False
     if gmail:
         remaining = re.sub(rb"\bX-GM-MSGID [1-9][0-9]*\b", b"", remaining, count=1)
         remaining = re.sub(rb"\bX-GM-THRID [1-9][0-9]*\b", b"", remaining, count=1)
-    remaining = re.sub(rb"BODY\[\] \{[0-9]+\}$" if raw else rb"\)$", b"", remaining)
+    remaining = re.sub(rb"\)$", b"", remaining)
+    doubt = None
+    if content is not None:
+        size = re.search(rb"\bRFC822\.SIZE ([0-9]+)\b", remaining, re.IGNORECASE)
+        if size:
+            remaining = remaining[: size.start()] + remaining[size.end() :]
+        if size is None or int(size[1]) != len(content):
+            doubt = _WRONG_SIZE
     if remaining.strip():
         raise LiveLookupError("IMAP fetch attributes are malformed")
     current_roles = frozenset(current_roles)
@@ -275,6 +323,7 @@ def _parse_message(provider, folder, validity, folder_state, entry, *, raw=False
         content_revision=message_id,
         active_allowed=not set(_scope_names(provider, folder, labels)).intersection(provider._active_exclude_folders),
         active_scope=_scope_names(provider, folder, labels),
+        raw_doubt=doubt,
     )
 
 
@@ -312,12 +361,14 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     if provider._is_gmail():
         fields += " X-GM-MSGID X-GM-THRID X-GM-LABELS"
     if raw:
-        fields += " BODY.PEEK[]"
+        fields += " RFC822.SIZE BODY.PEEK[]"
     status, data = provider._conn.uid("fetch", ",".join(map(str, uids)), "(" + fields + ")")
     if status != "OK" or not isinstance(data, list):
         raise LiveLookupError("IMAP fetch failed")
+    warned = raw and provider._conn.untagged_responses.get("NO")
     expected = {_message_id(folder, validity, uid): uid for uid in uids}
     found = {}
+    sizes_apart = {}
     index = 0
     while index < len(data):
         entry = data[index]
@@ -326,16 +377,31 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
         if update and (fields != "UID FLAGS" or int(update[1] or update[2] or 0) not in uids):
             index += 1
             continue
+        if raw and isinstance(entry, bytes):
+            apart = _SIZE_APART.fullmatch(re.sub(rb"\bFLAGS \([^()]*\)", b"", entry))
+            if apart:
+                sizes_apart.setdefault(int(apart[1] or apart[3] or 0), set()).add(int(apart[2]))
+                index += 1
+                continue
+        content = None
         if raw:
-            if index + 1 >= len(data) or data[index + 1] != b")":
-                raise LiveLookupError("IMAP literal framing is incomplete")
             index += 1
-        message = _parse_message(provider, folder, validity, folder_state, entry, raw=raw)
+            entry, content = _split_contents(entry, data[index] if index < len(data) else None)
+        message = _parse_message(provider, folder, validity, folder_state, entry, content=content)
         if message.message_id not in expected:
             raise LiveLookupError("IMAP fetch returned another identity")
         uid = expected[message.message_id]
         found[uid] = LiveLookupError("IMAP fetch returned a duplicate identity") if uid in found else message
         index += 1
+    for uid, message in found.items():
+        if isinstance(message, Exception):
+            continue
+        doubt = "The server gave a warning with the message contents" if warned else message.raw_doubt
+        if not doubt and uid in sizes_apart and sizes_apart[uid] != {len(message.raw)}:
+            doubt = _WRONG_SIZE
+        if doubt:
+            cut_short = is_cut_short(provider._conn, uid, message.raw)
+            found[uid] = LiveLookupError(CUT_SHORT) if cut_short else replace(message, raw_doubt=doubt)
     return {uid: found.get(uid, LiveLookupError("IMAP fetch is incomplete")) for uid in uids}
 
 

@@ -316,6 +316,12 @@ one folder with the `\Trash` attribute, and has an Inbox and a Drafts folder tha
 ownmail recognizes. [Gmail over IMAP](#gmail-over-imap) needs the same folders and All Mail,
 and the MOVE and X-GM-EXT-1 extensions instead of UIDPLUS.
 
+An IMAP server must also report a size for each message that equals the size of its
+contents, and send the contents without a warning. Otherwise the message stays on the
+server, because the owned copy could be only
+[the first part of it](#messages-that-a-server-cuts-short). On a server that reports
+wrong sizes, `cleanup` and `prepare-cleanup` therefore hold messages.
+
 ### Confirming older messages
 
 Earlier versions, and current downloads with `active_downloads` off, save labels
@@ -657,6 +663,21 @@ messages are kept.
 Downloads preserve completed saves. Press Ctrl-C to stop, then run
 `ownmail download` again to retry unfinished work. An interrupted Active refresh
 retains prior copies and remains incomplete.
+
+### Messages that a server cuts short
+
+An IMAP server can send only the first part of a message. If the contents do not have
+the size that the server reports, or the server reports no size or adds a warning,
+ownmail asks for the next byte:
+
+- If the server sends one, the message was cut short. A download reports an error,
+  saves nothing of the message, and tries it again on the next run. `cleanup` and
+  `prepare-cleanup` also report an error.
+- Otherwise a download saves the message, because some servers report a wrong size
+  for a complete one. `cleanup` and `prepare-cleanup` hold it.
+
+If a server reports the size of the first part as the size of the message, without a
+warning, ownmail cannot notice the cut.
 
 ## Thread grouping
 

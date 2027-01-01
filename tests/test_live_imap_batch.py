@@ -15,6 +15,7 @@ class BatchMailbox:
         self.folders = folders
         self.gmail = gmail
         self.selected = None
+        self.untagged_responses = {}
         self.commands = []
         self.validity = dict.fromkeys(folders, "10")
         self.attributes = {}
@@ -79,7 +80,7 @@ class BatchMailbox:
                 metadata += f" X-GM-MSGID {uid} X-GM-THRID {uid} X-GM-LABELS ({labels})".encode()
             if "BODY.PEEK[]" in args[1]:
                 raw = f"Subject: {uid}\r\n\r\nBody {uid}".encode()
-                rows.extend([(metadata + f" BODY[] {{{len(raw)}}}".encode(), raw), b")"])
+                rows.extend([(metadata + f" RFC822.SIZE {len(raw)} BODY[] {{{len(raw)}}}".encode(), raw), b")"])
             else:
                 rows.append(metadata + b")")
         return "OK", self.transform(rows)
