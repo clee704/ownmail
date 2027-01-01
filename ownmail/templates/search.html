@@ -113,7 +113,7 @@
                 });
             }
             </script>
-            <script src="/static/conversations.js"></script>
+            <script src="{{ url_for('static', filename='conversations.js') }}"></script>
             <div data-list-part="more-pages">
                 {% if has_prev or has_more %}
                 <div class="ownmail-toolbar ownmail-toolbar-bottom">
@@ -122,6 +122,6 @@
                 </div>
                 {% endif %}
             </div>
-            <script src="/static/list-refresh.js"></script>
+            <script src="{{ url_for('static', filename='list-refresh.js') }}"></script>
     {% endif %}
 {% endblock %}

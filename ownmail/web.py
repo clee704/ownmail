@@ -57,6 +57,7 @@ from ownmail.web_hosts import (
     register_host_check,
     resolve_allowed_hosts,
 )
+from ownmail.web_static import register_static_versions
 
 # While remote content is blocked, the page loads only from the archive's host
 # and data: URIs, so the browser refuses every remote image, font, stylesheet,
@@ -826,6 +827,7 @@ def create_app(
     app.config["allowed_origins"] = resolve_allowed_origins(allowed_origins)
     # Flask runs these in reverse order, so the first sees the final headers.
     app.after_request(_protect_response)
+    register_static_versions(app)
     register_host_check(app)
     if sign_in:
         sign_in.register_gate(app)

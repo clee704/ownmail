@@ -126,7 +126,7 @@
         </div>
         {% endif %}
         {% if has_remote_content %}
-        <script src="/static/email-remote-content.js"></script>
+        <script src="{{ url_for('static', filename='email-remote-content.js') }}"></script>
         {% endif %}
 
         {% if body_html %}
@@ -136,7 +136,7 @@
                 <iframe id="ownmail-email-frame" title="Message" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" srcdoc="{{ message_document | forceescape }}"></iframe>
                 <div id="ownmail-email-end" tabindex="-1"></div>
             </div>
-            <script src="/static/email-fit.js"></script>
+            <script src="{{ url_for('static', filename='email-fit.js') }}"></script>
             <p class="ownmail-print-note">To print this message, choose Print from the message actions menu.</p>
         {% else %}
             <div id="ownmail-email-content" class="ownmail-email-content-plain">
@@ -172,7 +172,7 @@
     </article>
 
 <script src="{{ url_for('static', filename='email-contrast.js') }}"></script>
-<script src="/static/email-reader.js"></script>
+<script src="{{ url_for('static', filename='email-reader.js') }}"></script>
 {% if not cached_view %}
 <script src="{{ url_for('static', filename='label-editor.js') }}"></script>
 {% endif %}

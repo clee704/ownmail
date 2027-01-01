@@ -4,6 +4,7 @@ import email
 import sqlite3
 from html import escape as html_escape
 from unittest.mock import MagicMock
+from urllib.parse import urlsplit
 
 import pytest
 from lxml import html
@@ -2724,7 +2725,7 @@ class TestRawAndDownloadRoutes:
         assert tree.xpath('//div[@id="ownmail-pdf-body"]/div[@id="ownmail-email-content"]/p[@id="copy"]')
         assert tree.xpath("//h1/text()") == ["Print test"]
         assert not tree.xpath("//iframe | //nav | //*[contains(@class, 'ownmail-reader-actions')]")
-        assert tree.xpath("//script/@src") == ["/static/message-print.js"]
+        assert [urlsplit(src).path for src in tree.xpath("//script/@src")] == ["/static/message-print.js"]
         assert [script.text for script in tree.xpath("//script")] == [None]
         assert ("fixture.test" in tree.xpath("//img/@src")[0]) is not blocked
         assert bool(tree.xpath('//p[@class="ownmail-pdf-note"]')) is blocked

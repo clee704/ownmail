@@ -3,6 +3,7 @@
 import json
 import subprocess
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 import pytest
 from lxml import html
@@ -38,7 +39,7 @@ def run_download_browser(app, node, assertions, *, viewport=(1100, 900)):
     for path in html.fromstring(page).xpath('//script[@src]/@src | //link[@rel="stylesheet"]/@href'):
         response = client.get(path)
         assert response.status_code == 200, path
-        files[path] = {"body": response.data.decode(), "contentType": response.mimetype}
+        files[urlsplit(path).path] = {"body": response.data.decode(), "contentType": response.mimetype}
     (token,) = html.fromstring(page).xpath('//script[@id="ownmail-csrf-token"]/text()')
     payload = {
         "page": page,

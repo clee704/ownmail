@@ -414,9 +414,10 @@ window.matchMedia = () => ({matches: false, addEventListener() {}});
 window.scrollTo = () => {};
 for (const script of document.querySelectorAll('script')) {
     if (script.src) {
-        if (script.src.endsWith('/message-actions.js')) continue; // Already loaded above.
-        assert(Object.hasOwn(localScripts, script.src), 'Only checked-in app scripts may load');
-        window.eval(localScripts[script.src]);
+        const source = script.src.split('?')[0];
+        if (source.endsWith('/message-actions.js')) continue; // Already loaded above.
+        assert(Object.hasOwn(localScripts, source), 'Only checked-in app scripts may load');
+        window.eval(localScripts[source]);
     } else if (!script.type || script.type === 'text/javascript') window.eval(script.textContent);
 }
 if (checkbox) checkbox.checked = true;

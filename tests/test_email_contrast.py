@@ -3,6 +3,7 @@
 import json
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import pytest
 from flask import render_template
@@ -41,7 +42,7 @@ def served_files(app, page):
             continue
         response = client.get(path)
         assert response.status_code == 200, path
-        files[path] = {"body": response.data.decode(), "contentType": response.mimetype}
+        files[urlsplit(path).path] = {"body": response.data.decode(), "contentType": response.mimetype}
     return files
 
 

@@ -153,7 +153,7 @@ def shell_browser():
 # parser order.
 LOCAL_SCRIPT_LOADER = """
 const localScripts = __LOCAL_SCRIPTS__;
-const localResources = { interceptors: [requestInterceptor(request => new Response(localScripts[request.url] ?? ''))] };
+const localResources = { interceptors: [requestInterceptor(request => new Response(localScripts[request.url.split('?')[0]] ?? ''))] };
 """
 
 

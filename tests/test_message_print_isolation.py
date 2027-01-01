@@ -1,6 +1,7 @@
 """Message styles work within the Print page's container and preserve the surrounding trusted UI."""
 
 import json
+import re
 from email.message import EmailMessage
 
 import pytest
@@ -29,7 +30,10 @@ def run_print_probe(shell_app, browser_node, sanitizer, markup, assertions, iner
     response = app.test_client().get("/print/synthetic")
     assert response.status_code == 200
     # The Print page opens the print dialog on load; the probe inspects the page instead.
-    page = response.get_data(as_text=True).replace('<script src="/static/message-print.js"></script>', "")
+    page, removed = re.subn(
+        r'<script src="/static/message-print\.js\?v=\w+"></script>', "", response.get_data(as_text=True)
+    )
+    assert removed == 1
     assert '<div id="ownmail-pdf-body" inert>' in page
     if not inert:
         page = page.replace('<div id="ownmail-pdf-body" inert>', '<div id="ownmail-pdf-body">')

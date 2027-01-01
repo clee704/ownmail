@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+from urllib.parse import urlsplit
 
 import pytest
 from lxml import html
@@ -22,7 +23,7 @@ def run_loading_browser(app, node, assertions, *, path="/search", theme="light",
     for asset in tree.xpath('//script[@src]/@src | //link[@rel="stylesheet"]/@href'):
         response = client.get(asset)
         assert response.status_code == 200, asset
-        files[asset] = {"body": response.data.decode(), "contentType": response.mimetype}
+        files[urlsplit(asset).path] = {"body": response.data.decode(), "contentType": response.mimetype}
     script = r"""
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

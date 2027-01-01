@@ -84,7 +84,7 @@
     </section>
     {% endif %}
     {% if print_page %}
-    <script src="/static/message-print.js"></script>
+    <script src="{{ url_for('static', filename='message-print.js') }}"></script>
     {% endif %}
 </body>
 </html>
