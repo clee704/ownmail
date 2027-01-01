@@ -1,0 +1,41 @@
+---
+id: TASK-264
+title: >-
+  Give exports, archive folders and the download lock private modes, check the
+  passphrase file, and flush new message files
+status: To Do
+assignee: []
+created_date: '2027-01-01 17:48'
+labels:
+  - security
+  - storage
+dependencies: []
+priority: low
+type: bug
+ordinal: 232000
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+Found in the security audit of 2027-01-01 (storage S3, S4, S8; secrets 2, 8, 10, 11). Each item matters on a host with other accounts, or after a power loss.
+
+- An mbox export is created with `output.open("xb")` (`ownmail/export.py:52`). With umask `022` it had mode `0644`. Every other file that holds mail is `0600`.
+- Folders below the archive root get the mode of the umask, except the month folder: `trash/` (`ownmail/archive.py:345`), the live folder (`ownmail/live_sync.py:82`), sidecar parents (`ownmail/sidecar.py:81`) and the parents that `parents=True` creates. An existing archive root is not tightened. Other accounts can then list folder and file names.
+- The download lock is opened with the default mode (`ownmail/download_lock.py:26-27`). An account that can read it can hold the lock and block every download.
+- The mode of the passphrase file is not checked (`ownmail/credential_file.py:68-70`). A file with mode `0644` was accepted, while a credential file with `0640` is refused.
+- New message files and sidecars are renamed into place without `fsync` (`ownmail/archive.py:1396`, `ownmail/sidecar.py:83-87`). After a power loss a message that counts as saved can be empty or short. Together with server cleanup that is a risk to the only full copy (suspected).
+- The credential file accepts scrypt parameters with no lower bound (`ownmail/credential_file.py:158-161`). Not exploitable, because the header is authenticated.
+- `config.yaml` is rewritten in place (`ownmail/yaml_util.py:43`), so an interrupted `ownmail setup` can leave it cut short.
+
+How secrets are read is credential handling. The passphrase file check and the scrypt floor need sign-off from the maintainer.
+<!-- SECTION:DESCRIPTION:END -->
+
+## Acceptance Criteria
+<!-- AC:BEGIN -->
+- [ ] #1 With umask `022`, an mbox export and the download lock are `0600`, and every folder that ownmail creates below the archive root is `0700`
+- [ ] #2 A passphrase file that group or others can read is refused or reported, as the credential file is
+- [ ] #3 A new message file, its sidecar and their folder are flushed to disk before the message counts as saved
+- [ ] #4 `config.yaml` is replaced in one step, so an interrupted write leaves the old file whole
+- [ ] #5 A credential file with scrypt parameters below the values that ownmail writes is refused
+<!-- AC:END -->
