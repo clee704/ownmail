@@ -1,9 +1,10 @@
 ---
 id: TASK-250
 title: Skip messages that are gone from the server without asking for each one
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 06:58'
+updated_date: '2027-01-01 16:51'
 labels:
   - imap
   - cleanup
@@ -25,8 +26,22 @@ One listing of the UIDs in each folder would answer the same question for all it
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A run over messages that are mostly gone needs a number of requests that depends on the folders and the messages still there
-- [ ] #2 A message is skipped only if its folder was listed completely, without a server warning and with the same UIDVALIDITY
-- [ ] #3 Skipped messages are still reported as held because the server copy is absent
-- [ ] #4 Every message that is moved gets the same checks as before
+- [x] #1 A run over messages that are mostly gone needs a number of requests that depends on the folders and the messages still there
+- [x] #2 A message is skipped only if its folder was listed completely, without a server warning and with the same UIDVALIDITY
+- [x] #3 Skipped messages are still reported as held because the server copy is absent
+- [x] #4 Every message that is moved gets the same checks as before
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+For each message, cleanup first asks the provider whether the message is known to be gone. An IMAP source answers from one complete listing of each folder (EXAMINE and UID SEARCH ALL), which it keeps for the run. This is safe to keep: a message that left a folder never returns with the same UID under the same UIDVALIDITY. prepare-cleanup already used these listings (TASK-246), and Gmail over IMAP now uses them too. The Gmail API still asks for each message.
+
+A message is looked up alone, as before, if the listing was refused, came with a warning, has fewer UIDs than the folder has messages, or comes from a rebuilt folder. This also applies to a UID at or above UIDNEXT, because mail can be downloaded while cleanup runs, and to a server that sends no UIDNEXT. prepare-cleanup reports every folder that could not be listed this way.
+
+A message whose folder no longer exists is skipped without a listing. This uses the folder list from the check of the account, which is refused if it has a warning. Later lists during the run are not checked for warnings when they are used to read a message. Gmail's list of folders is now refused on a warning too.
+
+An answer from the listing can only hold a message, so every message that is moved passes the same checks as before.
+
+Checked read-only on three real IMAP accounts: one EXAMINE and one UID SEARCH per folder, 1 to 5 seconds per account. Every message that the listing showed as gone was also absent in a UID FETCH over a second connection, and no other message was.
+<!-- SECTION:NOTES:END -->

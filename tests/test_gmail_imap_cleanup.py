@@ -193,7 +193,10 @@ def test_preview_changes_nothing_and_apply_only_moves_the_message_from_all_mail(
     assert clean(archive, mailbox)[1] == [("trashed", None)]
     assert mailbox.changes() == [("move", ALL, str(filed), f'"{TRASH}"')]
     assert mailbox.messages[filed].labels == {r"\Trash"}
+    mailbox.commands.clear()
     assert clean(archive, mailbox)[1] == [("held", "Server copy is absent")]
+    # The first select checks the size of All Mail, and the listing answers for every message
+    assert mailbox.commands == [("select", ALL), ("select", ALL), ("search", ALL, None, "ALL")]
     assert files(archive.archive_dir) == owned
 
 

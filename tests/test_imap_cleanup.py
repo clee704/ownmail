@@ -8,10 +8,11 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ownmail import cli, sidecar
+from ownmail import cleanup, cli, sidecar
 from ownmail.archive import EmailArchive
 from ownmail.cleanup import run_cleanup
 from ownmail.cleanup_prepare import prepare_cleanup
+from ownmail.cleanup_verify import iter_candidate_ids
 from ownmail.commands import cmd_rebuild
 from ownmail.live import LiveLookupError
 from ownmail.providers import imap_cleanup
@@ -47,6 +48,7 @@ class Mailbox:
         self.attributes = {"INBOX": "", "Drafts": r"\Drafts", "Sent": r"\Sent", "Archive": "", "Trash": r"\Trash"}
         self.folders = {name: {} for name in self.attributes}  # Folder -> {uid: (raw, flags)}
         self.validity = dict.fromkeys(self.attributes, "10")
+        self.last_uid = 0
         self.read_only = set()
         self.silent = False  # Send no result line when a search finds nothing, as iCloud does
         self.selected = self.copied = None
@@ -62,9 +64,12 @@ class Mailbox:
         self.folders.setdefault(folder, {})
         self.attributes.setdefault(folder, "")
         self.validity.setdefault(folder, "10")
-        uid = max([0, *(uid for messages in self.folders.values() for uid in messages)]) + 1
-        self.folders[folder][uid] = (raw, set(flags))
-        return uid
+        self.last_uid = self.next_uid()
+        self.folders[folder][self.last_uid] = (raw, set(flags))
+        return self.last_uid
+
+    def next_uid(self):
+        return max([self.last_uid, *(uid for messages in self.folders.values() for uid in messages)]) + 1
 
     def contents(self):
         return {folder: [raw for raw, _ in messages.values()] for folder, messages in self.folders.items()}
@@ -102,6 +107,8 @@ class Mailbox:
             return code, [None]  # imaplib never returns a warning here
         if code in ("EXPUNGE", "ESEARCH"):
             return code, self.untagged_responses.pop(code, [None])
+        if code == "UIDNEXT":
+            return code, [str(self.next_uid()).encode()]
         if code == "FLAGS":
             return code, [rb"(\Seen \Answered \Flagged \Deleted \Draft)"]
         return code, [self.validity[self.selected].encode()]
@@ -122,6 +129,8 @@ class Mailbox:
             found = [uid for uid, (_, flags) in messages.items() if r"\Draft" in flags]
         elif criterion.startswith("KEYWORD "):
             found = [uid for uid, (_, flags) in messages.items() if "$SubmitPending" in flags]
+        elif criterion.endswith(":*"):
+            found = [uid for uid in messages if uid >= int(criterion.removeprefix("UID ")[:-2])]
         elif criterion.startswith("UID "):
             found = [uid for uid in messages if str(uid) in criterion[4:].split(",")]
         else:
@@ -659,6 +668,109 @@ def test_message_in_another_folder_is_not_followed(archive, mailbox):
     mailbox.add("Projects", mail("filed"))
     assert clean(archive, mailbox)[1] == [("held", "Server copy is absent")]
     assert mailbox.changes() == []
+
+
+@pytest.mark.parametrize("apply", [False, True])
+def test_messages_that_are_gone_need_one_listing_of_their_folder(archive, mailbox, apply):
+    for number in range(3):
+        for folder in ("Archive", "Sent", "Old"):
+            mailbox.add(folder, mail(f"{folder}-{number}"))
+    capture(archive, mailbox)
+    for folder in ("Archive", "Sent"):
+        mailbox.folders[folder].clear()
+    mailbox.add("Archive", mail("other"))
+    for state in (mailbox.folders, mailbox.attributes):
+        del state["Old"]
+    lists = []
+
+    def count(command, answer):
+        if command == "list":
+            lists.append(command)
+        return answer
+
+    mailbox.transform = count
+    result, events = clean(archive, mailbox, apply=apply)
+    assert events == [("held", "Server copy is absent")] * 9
+    assert (result["checked"], result["held"], result["errors"]) == (9, 9, 0)
+    assert lists == ["list"]
+    assert sorted(mailbox.commands, key=lambda command: (command[1], command[0] != "select")) == [
+        ("select", "Archive"),
+        ("search", "Archive", None, "ALL"),
+        ("select", "Sent"),
+        ("search", "Sent", None, "ALL"),
+    ]
+
+
+@pytest.mark.parametrize("damage", ["refused", "warning", "count", "UIDVALIDITY", "UIDNEXT"])
+def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, damage):
+    """Only the listing of its folder is wrong. A search for the message alone still finds it."""
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    respond, listed = mailbox.response, []
+
+    def is_listing():
+        return mailbox.commands[-1:] == [("search", "Archive", None, "ALL")]
+
+    def search(command, answer):
+        if command != "search" or not is_listing():
+            return answer
+        listed.append(command)
+        if damage == "refused":
+            raise imaplib.IMAP4.error("NO")
+        return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])
+
+    def response(code):
+        if code == "UIDVALIDITY" and damage == code and mailbox.selected == "Archive" and not listed:
+            return code, [b"9"]
+        if code == "UIDNEXT" and damage == code:
+            return code, [None]
+        if code == "EXISTS" and damage != "count" and is_listing():
+            return code, [b"0"]
+        return respond(code)
+
+    mailbox.transform, mailbox.response = search, response
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+    assert listed == ["search"]
+
+
+def test_message_that_arrived_after_the_listing_is_looked_up(archive, mailbox, monkeypatch):
+    uid = mailbox.add("Archive", mail("gone"))
+    capture(archive, mailbox)
+    del mailbox.folders["Archive"][uid]
+
+    def candidates(*args, **kwargs):
+        """The index is read in batches, so a later one can have mail that was downloaded during the run."""
+        first = list(iter_candidate_ids(*args, **kwargs))
+        yield from first
+        mailbox.add("Archive", mail("new"))
+        capture(archive, mailbox)
+        yield from (email_id for email_id in iter_candidate_ids(*args, **kwargs) if email_id not in first)
+
+    monkeypatch.setattr(cleanup, "iter_candidate_ids", candidates)
+    assert clean(archive, mailbox)[1] == [("held", "Server copy is absent"), ("trashed", None)]
+
+
+def test_folder_missing_from_a_list_with_a_warning_is_not_taken_for_a_deleted_one(archive, mailbox):
+    mailbox.add("Archive", mail("filed"))
+    mailbox.add("Sent", mail("sent"))
+    capture(archive, mailbox)
+    lists = []
+
+    def shorten(command, answer):
+        if command == "list":
+            lists.append(command)
+            if len(lists) == 3:  # After the check of the account and the lookup of the first message
+                return warned(
+                    mailbox, ("OK", [row for row in answer[1] if b"Archive" not in row and b"Sent" not in row])
+                )
+        return answer
+
+    mailbox.transform = shorten
+    reason = (
+        "Unfinished mail could not be checked: "
+        "The IMAP server gave a warning with the folder list, so a folder can be missing"
+    )
+    assert clean(archive, mailbox)[1] == [("held", reason), ("trashed", None)]
 
 
 def test_copies_and_shared_message_ids_are_judged_one_by_one(archive, mailbox):

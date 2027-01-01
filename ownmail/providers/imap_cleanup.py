@@ -27,7 +27,8 @@ class ImapCleanup:
         self._features = None
         self._identifiers = {}  # Folder -> (UIDVALIDITY, {uid: identifiers}) of its Active mail
         self._checked = {}  # Ordinary folder -> when its flags were last searched
-        self._uids = {}  # Folder -> its UIDVALIDITY and UIDs when has_left first asked about it
+        self._names = None  # All folders when verify listed them
+        self._uids = {}  # Folder -> its UIDVALIDITY, next UID and UIDs when has_left first asked about it
         self._places = None  # What _traits returns -> IDs of the messages with it, and the folders not read
         self._digests = {}  # ID -> SHA-256 of the messages that find_copies read
         self.unread = set()  # Folders that has_left or find_copies could not list
@@ -41,7 +42,9 @@ class ImapCleanup:
             raise LiveLookupError("This is a Gmail account; cleanup needs host: imap.gmail.com in its source")
         if "UIDPLUS" not in features:
             raise LiveLookupError("The IMAP server cannot confirm a move to Trash: it does not list UIDPLUS")
-        check_folders(self._list_folders())
+        folders = self._list_folders()
+        check_folders(folders)
+        self._names = frozenset(folders)
         self._features = features
 
     def check(self, result):
@@ -159,20 +162,26 @@ class ImapCleanup:
         return found
 
     def has_left(self, message_id):
-        """Whether the folder no longer has the message. No if it was rebuilt or, as unread tells, not read."""
-        provider = self._provider
+        """Whether the folder no longer has the message. No if it was rebuilt or, as unread tells, not read.
+
+        Each folder is listed once, because a message that left never returns with the same UID.
+        """
         folder, validity, uid = live_imap._locator(message_id)
-        if folder not in provider._live_folders:
+        if folder not in self._names:
             return True
         if folder not in self._uids:
             try:
                 validity_now, uids = self._list_messages(folder)
-                self._uids[folder] = validity_now, set(uids)
+                # Mail that arrives after the listing gets this UID or a higher one
+                following = self._provider._conn.response("UIDNEXT")[1][0]
+                if not isinstance(following, bytes) or not following.isdigit():
+                    raise LiveLookupError("IMAP UIDNEXT is unavailable")
+                self._uids[folder] = validity_now, int(following), set(uids)
             except (LiveLookupError, imaplib.IMAP4.error):
-                self._uids[folder] = None, ()
+                self._uids[folder] = None, 0, ()
                 self.unread.add(folder)
-        current, uids = self._uids[folder]
-        return current == validity and uid not in uids
+        current, following, uids = self._uids[folder]
+        return current == validity and uid < following and uid not in uids
 
     def find_copies(self, contents):
         """Look for messages with exactly these contents in every folder except Trash, Junk and views.

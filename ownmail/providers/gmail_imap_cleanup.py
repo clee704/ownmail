@@ -35,9 +35,10 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         missing = {"X-GM-EXT-1", "MOVE"} - features
         if missing:
             raise LiveLookupError(f"Gmail does not list the features that cleanup needs: {', '.join(sorted(missing))}")
-        folders = live_imap._folders(self._provider)
+        folders = self._list_folders()
         imap_cleanup.check_folders(folders)
         self._open(_all_mail(folders))
+        self._names = frozenset(folders)
         self._features = features
 
     def check(self, result):

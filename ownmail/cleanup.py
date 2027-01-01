@@ -66,7 +66,7 @@ class _ActiveLinks:
 
 def _remote_copy(provider, owned, links):
     """Require fresh message and thread observations in the verified account."""
-    current = provider.read_live_message(owned.provider_id)
+    current = None if provider.has_left(owned.provider_id) else provider.read_live_message(owned.provider_id)
     match_remote(owned, current)
 
     started = datetime.now(timezone.utc)
