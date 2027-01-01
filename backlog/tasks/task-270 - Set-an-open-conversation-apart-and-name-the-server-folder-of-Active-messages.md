@@ -32,7 +32,9 @@ Reported by the maintainer. In the message list, the row of an open conversation
 <!-- SECTION:NOTES:BEGIN -->
 The row of an open conversation has its own background (--ownmail-open) in light and dark mode, and bold participants. Checked in WebKit screenshots at 1180 and 390 pixels wide.
 
-Folder tags come from the roles in the Active cache. A message that is Active without an Inbox or Drafts role, such as scheduled mail, is tagged Active. A conversation row tags only its matching messages, like its count and colored bar. An archived copy that is also Active shows the server folder too.
+Folder tags come from the roles in the Active cache. A message that is Active without an Inbox or Drafts role, such as scheduled mail, is tagged Active. A conversation row tags only its matching messages, like its count. An archived copy that is also Active shows the server folder too.
+
+The colored bar on Active rows is gone: every row that had it now has a folder tag, which says more.
 
 The JSON and MCP results are unchanged.
 
