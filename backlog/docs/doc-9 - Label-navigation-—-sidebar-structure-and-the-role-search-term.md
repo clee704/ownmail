@@ -79,9 +79,10 @@ Notes on scope:
 Three sections, top to bottom:
 
 1. **All Mail** → `/search` — unchanged. Means "everything in the archive".
-2. **System roles**, fixed order: Inbox, Sent, Drafts, Spam,
-   Trash (server). Each links to `role:<slug>`. Archive was removed by
-   TASK-114; Archive folders are ordinary labels in section 3.
+2. **System roles**, fixed order: Inbox, Sent, Drafts. Each links to
+   `role:<slug>`. Archive was removed by TASK-114; Archive folders are
+   ordinary labels in section 3. Spam and Trash (server) were removed by
+   TASK-274, see below.
 3. **Labels** — every remaining label, `label:"<raw>"`, lexicographic.
 4. **Trash** → `/trash` — unchanged. ownmail's own bin, not a label.
 
@@ -121,6 +122,14 @@ reports it as pollution.
 > one: it means TASK-25 reconcile has not been run against this archive,
 > and it disappears for good once it has. The entry and its name stand as
 > specified; what changes is that a healthy archive never shows it.
+
+> **Changed 2027-01-01 (TASK-274).** The sidebar no longer shows Spam or
+> Trash (server). The maintainer found two Trash entries confusing, and the
+> server one never changes, because ownmail does not download server trash.
+> Running `reconcile` to remove it is also unsafe for now: it moves archived
+> mail that has only an old Inbox label as well (TASK-273). `role:trash` and
+> `role:spam` still find these messages, `verify` still reports them, and a
+> message that carries the label still shows "Trash (server)".
 
 **Empty roles don't render at all.** A healthy archive excludes trash and
 spam at sync time, so those entries are normally absent.

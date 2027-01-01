@@ -388,7 +388,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
 | 54 | TASK-272 | low | Requested by the maintainer on 2027-01-01: Microsoft 365 mail cannot be downloaded over IMAP, which needs OAuth there; waits for sign-off on the sign-in flow |
 | 55 | TASK-273 | medium | reconcile --apply moves archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
-| 56 | TASK-274 | low | Two sidebar entries named Trash confuse readers; waits for the maintainer's choice |
+| 56 | ~~TASK-274~~ | low | **Done.** Two sidebar entries named Trash confused readers |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go

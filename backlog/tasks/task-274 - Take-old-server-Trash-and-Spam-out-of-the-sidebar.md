@@ -1,9 +1,10 @@
 ---
 id: TASK-274
 title: Take old server Trash and Spam out of the sidebar
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 23:02'
+updated_date: '2027-01-01 23:19'
 labels: []
 dependencies: []
 priority: low
@@ -20,7 +21,13 @@ Recommended: show neither Trash (server) nor Spam in the sidebar. The messages s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The sidebar shows one Trash, the one for messages deleted in ownmail
-- [ ] #2 role:trash and role:spam still find the old messages, and the search help says so
-- [ ] #3 doc-9 records the decision
+- [x] #1 The sidebar shows one Trash, the one for messages deleted in ownmail
+- [x] #2 role:trash and role:spam still find the old messages, and the search help says so
+- [x] #3 doc-9 records the decision
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The maintainer chose to remove both entries. The icon of Spam had no other use and is gone too. A message that carries the label still shows 'Trash (server)' or 'Spam' in its details.
+<!-- SECTION:NOTES:END -->

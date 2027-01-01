@@ -640,12 +640,14 @@ _ROLE_NAMES = {
 # message of a Gmail-over-IMAP archive, so the entry would duplicate the
 # "All Mail" nav item above it with a near-identical count. The raw label stays
 # searchable, and a message that carries it still says so in the detail view.
+#
+# SPAM and TRASH are absent because ownmail does not download them: only mail
+# saved by older versions carries those labels, and a second Trash looks like a
+# place that is still in use. role: finds that mail and verify reports it.
 _ROLE_NAV = (
     (roles.INBOX, "inbox"),
     (roles.SENT, "sent"),
     (roles.DRAFTS, "draft"),
-    (roles.SPAM, "spam"),
-    (roles.TRASH, "trash"),
 )
 
 
@@ -713,14 +715,12 @@ def _build_label_nav(label_counts: dict, role_counts: dict, system_labels: set, 
     finds both — which is what role: exists for. Everything else is a user
     label, searched by its raw name.
 
-    Roles with no searchable email are omitted rather than shown as zero: a
-    healthy archive excludes trash and spam at sync time, so those entries
-    normally shouldn't appear at all.
+    Roles with no searchable email are omitted rather than shown as zero.
 
     Args:
         label_counts: Per-raw-label counts from get_label_counts()
         role_counts: Per-role counts from get_role_counts()
-        system_labels: Labels covered by a role entry, from get_system_labels()
+        system_labels: Labels that have a role, from get_system_labels()
         active_query: The current search, for highlighting the matching row
 
     Returns:
@@ -738,7 +738,7 @@ def _build_label_nav(label_counts: dict, role_counts: dict, system_labels: set, 
         # searching one is a deliberate parse error — don't offer it as a
         # destination. Stale state labels are a capture-time snapshot nothing
         # refreshes, so their count would answer a question nobody asked.
-        # Labels with a role are already covered above.
+        # Labels with a role are covered above or left out on purpose.
         if label in roles.EPHEMERAL_LABELS or label in roles.STALE_STATE_LABELS or label in system_labels:
             continue
         user.append(_label_nav_entry(label, "label", f'label:"{label}"', count, active_query))

@@ -2561,6 +2561,8 @@ class TestViewEmailRendering:
         assert b"label%3A%22Junk%22" in response.data
         assert b"role%3Aspam" not in response.data
         assert b"role%3Atrash" in response.data
+        # Trash alone is the place for mail deleted in ownmail.
+        assert b"Trash (server)" in response.data
 
     def test_imap_folder_chip_still_resolves_by_name(self, archive):
         self._store(archive, b"From: a@example.com\r\nSubject: S\r\n\r\nbody\r\n")
@@ -3772,17 +3774,16 @@ class TestLabelSidebar:
         assert html.index("Apple") < html.index("banana") < html.index("zebra")
 
     def test_roles_with_no_mail_are_omitted(self, archive):
-        """A healthy archive has no server trash, so no entry for it."""
         html = self._nav(archive)
-        assert "q=role%3Atrash" not in html
-        assert "Trash (server)" not in html
+        assert "q=role%3Adrafts" not in html
 
-    def test_server_trash_is_named_apart_from_the_local_bin(self, archive):
-        """Both are called Trash otherwise, and they are unrelated."""
-        archive.db.get_role_counts.return_value = {"trash": 7}
-        html = self._nav(archive)
-        assert "Trash (server)" in html
-        assert 'href="/trash"' in html
+    def test_old_server_trash_and_spam_are_not_offered(self, archive):
+        """TASK-274: the only Trash is the one for mail deleted in ownmail."""
+        archive.db.get_label_counts.return_value = {"Work": 4, "TRASH": 7, "Junk": 2}
+        archive.db.get_role_counts.return_value = {"sent": 3, "trash": 7, "spam": 2}
+        archive.db.get_system_labels.return_value = {"TRASH", "Junk"}
+        nav = html.fromstring(self._nav(archive)).xpath("//nav//span[@class='ownmail-sidebar-label']/text()")
+        assert nav == ["All Mail", "Active", "Sent", "Trash", "Work", "Settings", "Search help"]
 
     def test_all_mail_role_is_not_offered(self, archive):
         """It would duplicate the All Mail nav entry above it."""
