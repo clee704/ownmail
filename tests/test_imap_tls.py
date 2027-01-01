@@ -117,7 +117,9 @@ class _Server:
                         tls.sendall(b"* 1 EXISTS\r\n")
                     elif command == b"UID":
                         body = b"Subject: from " + folder + b"\r\n\r\n"
-                        tls.sendall(b"* 1 FETCH (UID 5 BODY[] {%d}\r\n%s)\r\n" % (len(body), body))
+                        tls.sendall(
+                            b"* 1 FETCH (UID 5 RFC822.SIZE %d BODY[] {%d}\r\n%s)\r\n" % (len(body), len(body), body)
+                        )
                     tls.sendall(tag + b" OK done\r\n")
         except OSError:
             pass  # The client refused the certificate or left

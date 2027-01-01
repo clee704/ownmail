@@ -181,6 +181,16 @@ def discover_role_folders(conn, wanted: frozenset[str]) -> list[str]:
         return []
 
 
+def _reported_size(data, index) -> int | None:
+    """The RFC822.SIZE that comes with the literal at this index of a FETCH answer."""
+    rest = data[index + 1] if index + 1 < len(data) else None
+    # A server may send the size after the literal instead
+    match = re.search(rb"RFC822\.SIZE (\d+)", data[index][0]) or (
+        re.search(rb"RFC822\.SIZE (\d+)", rest) if isinstance(rest, bytes) else None
+    )
+    return int(match.group(1)) if match else None
+
+
 @dataclass
 class _ServerCopy:
     """What a scan knows about one copy of a message with a Message-ID."""
@@ -602,18 +612,13 @@ class ImapProvider(EmailProvider):
                     continue
                 msg_id = self._extract_message_id(item[1])
                 if msg_id:
-                    # A server may send the size after the headers instead
-                    rest = data[index + 1] if index + 1 < len(data) else None
-                    size_match = re.search(rb"RFC822\.SIZE (\d+)", item[0]) or (
-                        re.search(rb"RFC822\.SIZE (\d+)", rest) if isinstance(rest, bytes) else None
-                    )
                     uid = int(uid_match.group(1))
                     result[uid] = _ServerCopy(
                         folder,
                         uid,
                         msg_id,
                         sender_headers(BytesHeaderParser().parsebytes(item[1])),
-                        int(size_match.group(1)) if size_match else None,
+                        _reported_size(data, index),
                     )
 
         return result
@@ -1281,19 +1286,21 @@ class ImapProvider(EmailProvider):
         # Fetch the full message. BODY.PEEK[] rather than RFC822 because iCloud
         # answers an RFC822 fetch with a bare '* 1 FETCH (UID 194)' — OK status,
         # no message data — and every download fails.
-        status, data = self._conn.uid("fetch", str(uid), "(BODY.PEEK[])")
+        status, data = self._conn.uid("fetch", str(uid), "(RFC822.SIZE BODY.PEEK[])")
         if status != "OK" or not data or data[0] is None:
             raise RuntimeError(f"Failed to fetch message {msg_id}")
 
-        # data is [(b'seq (UID nnn BODY[] {size}', b'raw_email'), b')']
+        # data is [(b'seq (UID nnn RFC822.SIZE size BODY[] {size}', b'raw_email'), b')']
         raw_data = None
-        for item in data:
+        for index, item in enumerate(data):
             if isinstance(item, tuple) and len(item) == 2:
-                raw_data = item[1]
+                raw_data, size = item[1], _reported_size(data, index)
                 break
 
         if raw_data is None:
             raise RuntimeError(f"No message data for {msg_id}")
+        if size != len(raw_data) and live_imap.is_cut_short(self._conn, uid, raw_data):
+            raise RuntimeError(live_imap.CUT_SHORT)
 
         # Labels = all folders this message appears in
         labels = self._get_labels_for_downloaded(msg_id, raw_data, folder)
@@ -1354,7 +1361,7 @@ class ImapProvider(EmailProvider):
                 uid_map = {uid: mid for mid, uid in batch}
 
                 try:
-                    status, data = self._conn.uid("fetch", uid_set, "(BODY.PEEK[])")
+                    status, data = self._conn.uid("fetch", uid_set, "(RFC822.SIZE BODY.PEEK[])")
                 except ConnectionLost:
                     raise
                 except Exception as e:
@@ -1368,18 +1375,23 @@ class ImapProvider(EmailProvider):
                     continue
 
                 # Parse response — extract UID from inside parens.
-                # IMAP response: b'SEQ (UID NNNN BODY[] {size}'. Keying on the
+                # IMAP response: b'SEQ (UID NNNN RFC822.SIZE size BODY[] {size}'. Keying on the
                 # UID rather than position matters: iCloud returns the messages
                 # of a batch in whatever order it likes.
                 fetched_uids: set = set()
-                for item in data:
+                for index, item in enumerate(data):
                     if isinstance(item, tuple) and len(item) == 2:
                         uid_match = re.search(rb"UID (\d+)", item[0])
                         if uid_match:
                             uid = int(uid_match.group(1))
                             mid = uid_map.get(uid)
                             if mid:
-                                results[mid] = (item[1], None, None)  # labels resolved below
+                                if _reported_size(data, index) != len(item[1]) and live_imap.is_cut_short(
+                                    self._conn, uid, item[1]
+                                ):
+                                    results[mid] = (None, [], live_imap.CUT_SHORT)
+                                else:
+                                    results[mid] = (item[1], None, None)  # labels resolved below
                                 fetched_uids.add(uid)
 
                 # Mark any missing UIDs as errors

@@ -24,6 +24,8 @@ def match_remote(owned, current):
         raise CleanupHold("Moved to a folder that the source excludes: " + ", ".join(current.labels))
     if not isinstance(current.raw, bytes) or hashlib.sha256(current.raw).hexdigest() != owned.content_hash:
         raise CleanupHold("Server contents do not match the owned copy")
+    if current.raw_doubt:
+        raise CleanupHold(current.raw_doubt)
 
 
 class _ActiveLinks:

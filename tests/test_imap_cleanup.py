@@ -152,7 +152,9 @@ class Mailbox:
             if "BODY" not in fields:
                 rows.append(metadata.encode() + b")")
                 continue
-            metadata += "" if "HEADER.FIELDS" in fields else " BODY[]"
+            if "HEADER.FIELDS" not in fields:
+                assert "RFC822.SIZE BODY.PEEK[]" in fields
+                metadata += f" RFC822.SIZE {len(raw)} BODY[]"
             rows += [(f"{metadata} {{{len(raw)}}}".encode(), raw), b")"]
         return "OK", rows
 

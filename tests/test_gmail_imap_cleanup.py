@@ -117,7 +117,8 @@ class Gmail(Mailbox):
                 f"UID {number} FLAGS ({' '.join(sorted(message.flags))})"
             )
             if "BODY" in fields:
-                rows += [(f"{row} BODY[] {{{len(message.raw)}}}".encode(), message.raw), b")"]
+                size = len(message.raw)
+                rows += [(f"{row} RFC822.SIZE {size} BODY[] {{{size}}}".encode(), message.raw), b")"]
             else:
                 rows.append(row.encode() + b")")
         return "OK", rows

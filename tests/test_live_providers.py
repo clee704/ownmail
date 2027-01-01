@@ -234,6 +234,7 @@ class Mailbox:
         self.validity = ("UIDVALIDITY", [b"10"])
         self.search = ("OK", [b"1"])
         self.fetch = None
+        self.untagged_responses = {}
         self.commands = []
 
     def capability(self):
@@ -265,7 +266,7 @@ class Mailbox:
         if self.gmail_labels is not None:
             metadata += b" X-GM-MSGID 255 X-GM-THRID 256 X-GM-LABELS (" + self.gmail_labels + b")"
         if "BODY.PEEK[]" in args[1]:
-            metadata += b" BODY[] {" + str(len(RAW)).encode() + b"}"
+            metadata += b" RFC822.SIZE %d BODY[] {%d}" % (len(RAW), len(RAW))
             return "OK", [(metadata, RAW), b")"]
         return "OK", [metadata + b")"]
 
@@ -320,7 +321,7 @@ def test_imap_current_folder_roles_and_flags_establish_ownership(folder, flags, 
     fresh = provider.read_live_message(message.message_id)
     assert fresh.raw == RAW
     assert fresh.state == state
-    assert ("fetch", "1", "(UID FLAGS BODY.PEEK[])") in provider._conn.commands
+    assert ("fetch", "1", "(UID FLAGS RFC822.SIZE BODY.PEEK[])") in provider._conn.commands
 
 
 def test_imap_folder_exclusion_keeps_state_but_disables_downloads():
@@ -439,6 +440,12 @@ def test_imap_failed_protocol_steps_produce_partial_snapshot(attribute, value):
         ("OK", [(b"1 (UID 1 FLAGS () BODY[] {99}", RAW), b")"]),
         ("OK", [(b"1 (UID 1 FLAGS ()", RAW), b")"]),
         ("OK", [(b"1 (UID 1 FLAGS () BODY[] {0}", b""), b")"]),
+        ("OK", [(b"1 (UID 1 FLAGS () BODY[] {%d}" % len(RAW), RAW)]),
+        ("OK", [(b"1 (UID 1 FLAGS () BODY[] {%d}" % len(RAW), RAW), b""]),
+        ("OK", [(b"1 (UID 1 FLAGS () BODY[] {%d}" % len(RAW), RAW), b" UID 2)"]),
+        ("OK", [(b"1 (UID 1 FLAGS () BODY[] {%d}" % len(RAW), RAW), b"2 (UID 2 FLAGS ())"]),
+        ("OK", [(b"1 (FLAGS () BODY[] {%d}" % len(RAW), RAW), b"2 (UID 1)"]),
+        ("OK", [(b"1 (UID 1 BODY[] {%d}" % len(RAW), RAW), b"2 (FLAGS ())"]),
     ],
 )
 def test_imap_incomplete_literal_never_becomes_saved_content(value):
@@ -446,6 +453,28 @@ def test_imap_incomplete_literal_never_becomes_saved_content(value):
     provider._conn.fetch = value
     with pytest.raises(LiveLookupError):
         provider.read_live_message(_message_id("INBOX", "10", 1))
+
+
+@pytest.mark.parametrize(
+    "before,after",
+    [
+        ("UID 1 FLAGS ({flags}) RFC822.SIZE {size}{gmail} ", ""),
+        ("UID 1 FLAGS ({flags}){gmail} ", " RFC822.SIZE {size}"),
+        ("UID 1 RFC822.SIZE {size} ", " FLAGS ({flags}){gmail}"),
+        ("", "{gmail} FLAGS ({flags}) UID 1 RFC822.SIZE {size}"),
+    ],
+)
+@pytest.mark.parametrize("gmail", [False, True])
+def test_imap_attributes_can_follow_the_contents(before, after, gmail):
+    folder = "[Gmail]/All Mail" if gmail else "Archive"
+    provider = imap(folder, gmail_labels=b"" if gmail else None)
+    provider._conn.listing = ("OK", [f'(\\All) "/" "{folder}"'.encode()]) if gmail else provider._conn.listing
+    labels = ' X-GM-LABELS ("RFC822.SIZE 5" Work) X-GM-MSGID 255 X-GM-THRID 256' if gmail else ""
+    before, after = (part.format(flags="\\Draft", size=len(RAW), gmail=labels).encode() for part in (before, after))
+    provider._conn.fetch = ("OK", [(b"1 (" + before + b"BODY[] {%d}" % len(RAW), RAW), after + b")"])
+    message = provider.read_live_message(_message_id(folder, "10", 1))
+    assert (message.raw, message.raw_doubt, message.state) == (RAW, None, "active")
+    assert message.labels == (("RFC822.SIZE 5", "Work") if gmail else ("Archive",))
 
 
 @pytest.mark.parametrize(

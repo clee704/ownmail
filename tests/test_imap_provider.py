@@ -1197,14 +1197,14 @@ class TestImapDownloadMessage:
         provider._conn.select.return_value = ("OK", [b"100"])
         provider._conn.uid.return_value = (
             "OK",
-            [(b"1 (BODY[] {100}", b"From: test@example.com\r\nSubject: Hello\r\n\r\nBody"), b")"],
+            [(b"1 (RFC822.SIZE 46 BODY[] {46}", b"From: test@example.com\r\nSubject: Hello\r\n\r\nBody"), b")"],
         )
 
         raw_data, labels = provider.download_message("INBOX:1")
         assert b"From: test@example.com" in raw_data
         assert "INBOX" in labels
         # BODY.PEEK[], not RFC822 — see test_fetches_with_body_peek
-        provider._conn.uid.assert_called_once_with("fetch", "1", "(BODY.PEEK[])")
+        provider._conn.uid.assert_called_once_with("fetch", "1", "(RFC822.SIZE BODY.PEEK[])")
 
     def test_download_message_select_fails(self):
         provider = self._make_provider()
@@ -1622,12 +1622,12 @@ class TestImapBatchDownload:
         """
         conn = MagicMock()
         conn.select.return_value = ("OK", [b"2"])
-        conn.uid.return_value = ("OK", [(b"1 (UID 10 BODY[] {5}", b"body1")])
+        conn.uid.return_value = ("OK", [(b"1 (UID 10 RFC822.SIZE 5 BODY[] {5}", b"body1")])
         provider = _imap_provider(conn)
 
         provider.download_messages_batch(["INBOX:10"])
 
-        conn.uid.assert_called_once_with("fetch", "10", "(BODY.PEEK[])")
+        conn.uid.assert_called_once_with("fetch", "10", "(RFC822.SIZE BODY.PEEK[])")
 
     def test_response_without_message_data_is_flagged(self):
         """A FETCH that returns UIDs but no bodies should error, not crash.
@@ -2568,10 +2568,14 @@ class _MailboxServer:
             uids = [uid for uid in mail if uid >= start or uid == max(mail)]
             self.after_search()
             return "OK", [" ".join(map(str, uids)).encode()]
-        if args[1] == "(BODY.PEEK[])":
+        if args[1] == "(RFC822.SIZE BODY.PEEK[])":
             uids = [uid for uid in map(int, args[0].split(",")) if uid not in self.failing]
             self.downloaded += uids
-            return "OK", [(b"1 (UID %d BODY[] {%d}" % (uid, len(mail[uid])), mail[uid]) for uid in uids]
+            data = []
+            for uid in uids:
+                size = len(mail[uid])
+                data += [(b"1 (UID %d RFC822.SIZE %d BODY[] {%d}" % (uid, size, size), mail[uid]), b")"]
+            return "OK", data
         data = []
         for uid in map(int, args[0].split(",")):
             head = mail[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"

@@ -4,6 +4,7 @@ title: Handle rare IMAP server answers during cleanup
 status: To Do
 assignee: []
 created_date: '2027-01-01 01:37'
+updated_date: '2027-01-01 04:00'
 labels:
   - imap
   - cleanup
@@ -26,7 +27,13 @@ Findings from the reviews of TASK-246. All existed before it, all need a server 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [ ] #1 Cleanup changes nothing in a folder that announced a new UIDVALIDITY after it was opened
-- [ ] #2 A full message whose UID or FLAGS follow the contents is read, and an answer with parts of two messages is still refused
+- [x] #2 A full message whose UID or FLAGS follow the contents is read, and an answer with parts of two messages is still refused
 - [ ] #3 A message that becomes a draft during the last flag check is not moved
 - [ ] #4 An incomplete search for drafts holds the message
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Criterion 2 was settled in TASK-249, which needed the size of a message also when it follows the contents.
+<!-- SECTION:NOTES:END -->

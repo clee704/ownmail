@@ -201,13 +201,15 @@ class ImapCleanup:
             batch = wanted[offset : offset + self._provider.live_batch_size]
             for message_id, message in live_imap.read_messages(self._provider, batch).items():
                 self._digests.pop(message_id, None)
-                if isinstance(message, LiveMessage):
-                    digest = self._digests[message_id] = hashlib.sha256(message.raw).digest()
-                    if digest in contents:
-                        found[message_id] = replace(message, raw=contents[digest])
-                else:  # If it is gone since the listing, it can be in another folder now
+                digest = hashlib.sha256(message.raw).digest() if isinstance(message, LiveMessage) else None
+                if digest is None or (message.raw_doubt and digest not in contents):
+                    # It can be cut short or, if it is gone since the listing, in another folder now.
                     # A new error, because the one from the batch keeps the contents that the batch read
                     found[message_id] = LiveLookupError("The message could not be read")
+                    continue
+                self._digests[message_id] = digest
+                if digest in contents:
+                    found[message_id] = replace(message, raw=contents[digest])
         return found
 
     def _list_places(self):

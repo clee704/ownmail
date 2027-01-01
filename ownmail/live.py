@@ -22,6 +22,8 @@ class LiveMessage:
     fresh server state, including when label saving is disabled.
     A content revision permits reuse only when the same scoped identity and
     locator still guarantee the same bytes. None does not authorize reuse.
+    A raw_doubt says why raw can be only a part of the message. Such a copy can
+    be saved, but it must never authorize a change on the server.
     """
 
     message_id: str
@@ -36,6 +38,7 @@ class LiveMessage:
     content_revision: str | None = None
     active_allowed: bool = True
     active_scope: tuple[str, ...] = ()
+    raw_doubt: str | None = None
 
 
 @dataclass(frozen=True)
