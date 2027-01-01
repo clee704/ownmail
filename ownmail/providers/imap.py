@@ -344,6 +344,10 @@ class ImapProvider(EmailProvider):
     def unread_folders(self):
         return self._cleanup.unread if self.follows_moves else frozenset()
 
+    def is_absent(self, message_id):
+        """Whether one listing of its folder shows that the message is gone."""
+        return self._cleanup.is_absent(message_id)
+
     def has_left(self, message_id):
         """Whether the folder in the ID no longer has the message."""
         return self._cleanup.has_left(message_id)

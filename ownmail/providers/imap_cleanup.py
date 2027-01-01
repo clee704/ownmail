@@ -13,6 +13,10 @@ from ownmail.providers import live_imap
 from ownmail.threads import message_identifiers
 
 FLAG_CHECK_SECONDS = 300  # Between searches of ordinary folders for messages flagged as drafts
+# Between listings of a folder for is_absent. They also keep the connection open if no message needs a request.
+LISTING_SECONDS = 60
+# A search returns all UIDs in one line, and imaplib loses the connection if it is longer than 1,000,000 bytes
+SEARCH_BYTES = 990_000
 _NOT_READ = "The message could not be read"
 _LINK_HEADERS = "MESSAGE-ID REFERENCES IN-REPLY-TO"
 _HEADERS = re.compile(rb"\bBODY\[HEADER\.FIELDS \(([^)]*)\)\] \{([0-9]+)\}$", re.IGNORECASE)
@@ -27,6 +31,7 @@ class ImapCleanup:
         self._features = None
         self._identifiers = {}  # Folder -> (UIDVALIDITY, {uid: identifiers}) of its Active mail
         self._checked = {}  # Ordinary folder -> when its flags were last searched
+        self._listed = {}  # Folder -> when is_absent last listed it, and its UIDVALIDITY, next UID and UIDs then
         self._uids = {}  # Folder -> its UIDVALIDITY and UIDs when has_left first asked about it
         self._places = None  # What _traits returns -> IDs of the messages with it, and the folders not read
         self._digests = {}  # ID -> SHA-256 of the messages that find_copies read
@@ -81,16 +86,19 @@ class ImapCleanup:
 
     def _list_messages(self, folder):
         """Return the UIDVALIDITY of a folder and the UIDs of all its messages."""
+        return live_imap._select(self._provider, folder), self._all_uids()
+
+    def _all_uids(self, criterion="ALL"):
+        """Return the UIDs of all messages in the open folder."""
         provider = self._provider
-        validity = live_imap._select(provider, folder)
-        uids = live_imap._uids(provider, complete=True)
+        uids = live_imap._uids(provider, criterion, complete=True)
         # Mail can arrive during the search, so use the latest count. It proves nothing if
         # mail was also erased, because the list can then have a UID that is gone.
         count = provider._conn.response("EXISTS")[1][-1]
         erased = provider._conn.response("EXPUNGE")[1] != [None]
         if erased or not isinstance(count, bytes) or not count.isdigit() or len(uids) < int(count):
             raise LiveLookupError("IMAP search is incomplete")
-        return validity, uids
+        return uids
 
     def _read_folder(self, folder, state):
         if is_active(state):
@@ -157,6 +165,37 @@ class ImapCleanup:
             if found.keys() ^ set(uids[: offset + len(batch)]):
                 raise LiveLookupError("IMAP message headers are incomplete")
         return found
+
+    def is_absent(self, message_id):
+        """Whether the message is gone, as a recent listing of its folder shows. No if there is any doubt.
+
+        An older listing is still right, because a message that left never returns with the same UID.
+        """
+        folder, validity, uid = live_imap._locator(message_id)
+        if folder not in self._listed or time.monotonic() - self._listed[folder][0] > LISTING_SECONDS:
+            self._listed[folder] = time.monotonic(), None, 0, ()
+            try:
+                self._list_again(folder)
+            except (LiveLookupError, imaplib.IMAP4.error):
+                pass  # Without a listing, each message is looked up alone
+        _, current, following, uids = self._listed[folder]
+        return current == validity and uid < following and uid not in uids
+
+    def _list_again(self, folder):
+        conn = self._provider._conn
+        validity = live_imap._select(self._provider, folder)
+        warned = {"NO", "ALERT"} & conn.untagged_responses.keys()
+        count = conn.untagged_responses.get("EXISTS", [None])[-1]
+        # Mail that arrives from now on gets this UID or a higher one
+        following = conn.untagged_responses.get("UIDNEXT", [None])[-1]
+        if warned or not all(isinstance(number, bytes) and number.isdigit() for number in (count, following)):
+            return
+        # If the next UID is 1, the folder never had a message
+        if int(following) > 1 and int(count) * (len(following) + 1) <= SEARCH_BYTES:
+            # Mail that arrives before the search could make the answer too long, so the range leaves it out
+            uids = self._all_uids(f"UID 1:{int(following) - 1}")
+            if "ALERT" not in conn.untagged_responses:
+                self._listed[folder] = time.monotonic(), validity, int(following), set(uids)
 
     def has_left(self, message_id):
         """Whether the folder no longer has the message. No if it was rebuilt or, as unread tells, not read."""

@@ -108,6 +108,12 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
             return "uncertain", "Gmail did not move the message"
         return "denied", "All Mail and Trash do not show whether the message was moved"
 
+    def _all_uids(self, criterion="ALL"):
+        uids = super()._all_uids(criterion)
+        if len(uids) in FOLDER_SIZE_LIMITS:  # Mail can have arrived since _open checked this
+            raise LiveLookupError("The folder has exactly as many messages as one of Gmail's folder size limits")
+        return uids
+
     def _open(self, all_mail):
         """Open All Mail and return its UIDVALIDITY, unless an account setting can hide messages."""
         validity = live_imap._select(self._provider, all_mail)

@@ -109,6 +109,7 @@ def test_cleanup_preserves_archive_index_cache_and_local_trash(monkeypatch, tmp_
     server.authenticate = Mock()
     server.authenticate_cleanup = Mock(side_effect=AssertionError("Preview must use read-only access"))
     server.verify_cleanup_account = Mock()
+    server.is_absent = Mock(return_value=False)
     server.check_thread_protection = lambda message_id: ThreadProtection(
         source_name="mail", account=server.account, message_id=message_id, thread_id="thread", complete=True
     )

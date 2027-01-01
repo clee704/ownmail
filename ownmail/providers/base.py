@@ -173,6 +173,10 @@ class EmailProvider(ABC):
         """Read messages by the IDs that owned copies have in the index."""
         return self.read_live_messages(provider_ids)
 
+    def is_absent(self, message_id: str) -> bool:
+        """Whether the message is known to be gone without a request for it alone. No if there is any doubt."""
+        return False
+
     follows_moves = False  # Whether has_left and find_copies work, for IDs that change when a message moves
     unread_folders: frozenset[str] = frozenset()  # What has_left or find_copies could not list
 

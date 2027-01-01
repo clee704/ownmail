@@ -11,6 +11,7 @@ from ownmail.archive import EmailArchive
 from ownmail.cleanup import run_cleanup
 from ownmail.cleanup_prepare import prepare_cleanup
 from ownmail.live import LiveLookupError
+from ownmail.providers import gmail_imap_cleanup
 from ownmail.providers.gmail_imap_cleanup import FOLDER_SIZE_LIMITS
 from ownmail.providers.imap import ImapProvider
 from ownmail.providers.live_imap import _message_id
@@ -193,7 +194,11 @@ def test_preview_changes_nothing_and_apply_only_moves_the_message_from_all_mail(
     assert clean(archive, mailbox)[1] == [("trashed", None)]
     assert mailbox.changes() == [("move", ALL, str(filed), f'"{TRASH}"')]
     assert mailbox.messages[filed].labels == {r"\Trash"}
+    mailbox.commands.clear()
+    newest = mailbox.next_uid() - 1
     assert clean(archive, mailbox)[1] == [("held", "Server copy is absent")]
+    # The first select checks the size of All Mail, and the listing answers for every message
+    assert mailbox.commands == [("select", ALL), ("select", ALL), ("search", ALL, None, f"UID 1:{newest}")]
     assert files(archive.archive_dir) == owned
 
 
@@ -248,6 +253,22 @@ def test_all_mail_with_the_size_of_a_limit_can_hide_messages(archive, mailbox, f
     assert clean(archive, mailbox)[0]["errors"] == 1
     mailbox.others = size
     assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
+def test_message_hidden_when_all_mail_is_listed_is_looked_up(archive, mailbox, filed, monkeypatch):
+    monkeypatch.setattr(gmail_imap_cleanup, "FOLDER_SIZE_LIMITS", frozenset({2}))
+
+    def limit(command, args):
+        if command == "select":
+            listing = len(mailbox.commands) == 1  # The first command checked the size
+            (mailbox.messages[filed].labels.add if listing else mailbox.messages[filed].labels.discard)("hidden")
+            if listing:
+                mailbox.put(mail("new"), thread=2)
+                mailbox.put(mail("newer"), thread=3)
+
+    mailbox.before = limit
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+    assert [command[:2] for command in mailbox.commands[1:3]] == [("select", ALL), ("search", ALL)]
 
 
 def test_run_continues_when_its_own_moves_reach_the_size_of_a_limit(archive, mailbox):
