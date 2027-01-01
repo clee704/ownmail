@@ -26,7 +26,8 @@ def selection_app(shell_app):
         (f"message-{row}", "message.eml", "Annual review", "sender@example.com", "2024-01-15", "Message body", 0)
         for row in range(6)
     ]
-    type(archive).active_info = lambda self, email_id: {"cache_id": "message-2"} if email_id == "message-2" else None
+    active = {"cache_id": "message-2", "roles": ["inbox"]}
+    type(archive).active_info = lambda self, email_id: dict(active) if email_id == "message-2" else None
     return app
 
 
