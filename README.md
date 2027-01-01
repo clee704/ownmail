@@ -140,7 +140,7 @@ The interval is stored as `web.download_interval_minutes` in `config.yaml`.
 While a schedule is on, opening a message list or returning to it also starts a
 full download, unless one is running or finished less than a minute ago. While the
 list stays visible, ownmail asks each source with
-[Active mail](#what-gets-archived) about every 30 seconds whether mail entered or
+[Active mail](#what-gets-archived) about every 10 seconds whether mail entered or
 left Inbox, and downloads only the sources where it did. The first of these checks
 always leads to a download. If the download of a changed source fails, it is tried
 again after 5 minutes while a list stays visible. Changes in other folders, to read or starred state, and to IMAP

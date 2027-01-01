@@ -22,7 +22,8 @@ from pathlib import Path
 from ownmail.config import get_sources, validate_config
 from ownmail.yaml_util import load_yaml
 
-INTERVAL = 30  # Seconds between checks
+INTERVAL = 10  # Seconds between checks
+RETRY_DELAY = 60  # Seconds before the first retry; each later one waits twice as long
 MAX_DELAY = 15 * 60  # Seconds between tries that keep failing
 TIMEOUT = 10  # Seconds without any data from a mail server, and for signing out at the end
 ANSWER_WAIT = 5  # Seconds before an answer leaves out the sources that are still being checked
@@ -30,7 +31,7 @@ ANSWER_WAIT = 5  # Seconds before an answer leaves out the sources that are stil
 
 def retry_delay(failures: int) -> int:
     """Seconds to wait after this many failures in a row."""
-    return min(INTERVAL * 2**failures, MAX_DELAY)
+    return min(RETRY_DELAY * 2 ** (failures - 1), MAX_DELAY)
 
 
 def checked_sources(config: dict) -> list[dict]:

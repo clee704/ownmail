@@ -4,7 +4,7 @@ title: Look for changes every 30 seconds while the message list is visible
 status: Done
 assignee: []
 created_date: '2026-12-31 22:19'
-updated_date: '2026-12-31 23:58'
+updated_date: '2027-01-01 22:05'
 labels:
   - web
   - downloads
@@ -89,4 +89,13 @@ Reviewed on 2026-12-31 by gpt-6.3-astra and Fable, which took no part in writing
 The fixes were reviewed again by gpt-6.3-astra. Fixed: a download that could not list Inbox but reported no error lost the change; a source that kept failing and changing held back the others; a slow source was checked only every other time; the helper could sign out of a connection that a check still used; a source removed from config.yaml was tried again and again. Tests that depended on timing no longer do. A last review of these fixes found that excluded folders, which keep every refresh incomplete, would have caused a download every 5 minutes. A failed listing now has its own signal in the progress report. A source name that YAML reads as a number, such as 2024, also works with --source now.
 
 In the Gmail history of real accounts, every deleted message still had its labels, and a few added ones had none. Both count as a possible change when labels are missing.
+
+Changed on 2027-01-01 at the maintainer's request: checks run every 10 seconds instead of 30, and an open list asks the web server every 5 seconds instead of 15. New mail now waits up to 15 seconds before its download starts to show, down from 45. The waits after a failure are unchanged (60 seconds, doubling up to 15 minutes).
+
+IMAP IDLE, where the server reports new mail by itself, was assessed and not chosen:
+- It cannot help Gmail API sources. Before sign-in, imap.gmail.com and imap.mailbox.org offer it and imap.mail.me.com does not; iCloud was not checked after sign-in.
+- Python's imaplib has it only from 3.14, so the timer would have to stay for older versions.
+- The helper would have to report without being asked, also while a download runs, and renew each connection.
+- The list must still ask the web server for news, so IDLE alone would have left a wait of up to 15 seconds.
+It is worth another look only if 15 seconds is still too slow for an IMAP source.
 <!-- SECTION:NOTES:END -->

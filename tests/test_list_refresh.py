@@ -212,7 +212,7 @@ def test_an_open_list_shows_mail_that_a_quick_check_found(browser_node, mailbox,
         box.finish()
 
     def arrives():
-        box.clock.current += timedelta(seconds=30)
+        box.clock.current += timedelta(seconds=10)
         answer(2, "work")
 
     box.browse(
@@ -228,7 +228,7 @@ def test_an_open_list_shows_mail_that_a_quick_check_found(browser_node, mailbox,
         await step('first');
         assert.equal((await poll(3)).state, 'succeeded');
         await step('arrives');
-        assert((await poll(15)).running);
+        assert((await poll(5)).running);
         await step('finish');
         await poll(3);
         await appears(single('Dinner'));

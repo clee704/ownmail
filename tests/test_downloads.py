@@ -321,14 +321,14 @@ def test_a_change_downloads_only_its_source_and_leaves_the_schedule(watched, pro
     open_list(watched, process, helpers)
     scheduled = watched.snapshot()["next_run"]
     watched.keep_checking()
-    tick(watched, clock, 29)
+    tick(watched, clock, 9)
     assert helpers[0].asked == 1
     tick(watched, clock, 1)
     assert helpers[0].asked == 2
     helpers[0].answer()
     tick(watched, clock)
     assert launched() == [None]
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     helpers[0].answer("work", "home")
     tick(watched, clock)
     assert launched() == [None, "work"]
@@ -366,7 +366,7 @@ def test_changes_wait_five_minutes_after_a_download_that_missed_them(
         watched.start_if_due()
     else:
         open_list(watched, process, helpers)
-        tick(watched, clock, 30)
+        tick(watched, clock, 10)
     helpers[0].answer("work")
     tick(watched, clock)
     finish(process, watched, returncode, **progress)
@@ -392,7 +392,7 @@ def test_changes_wait_five_minutes_after_a_download_that_missed_them(
 
 def test_a_source_that_keeps_failing_and_changing_holds_back_no_other(watched, process, clock, helpers):
     open_list(watched, process, helpers)
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     helpers[0].answer("work", "home")
     tick(watched, clock)
     watched.keep_checking()
@@ -406,7 +406,7 @@ def test_a_source_that_keeps_failing_and_changing_holds_back_no_other(watched, p
 
 def test_a_source_removed_from_the_config_is_not_tried_again(watched, process, clock, helpers, tmp_path):
     open_list(watched, process, helpers)
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     helpers[0].answer("work")
     tick(watched, clock)
     finish(process, watched, 1)
@@ -421,7 +421,7 @@ def test_a_source_removed_from_the_config_is_not_tried_again(watched, process, c
 
 def test_a_failed_download_waits_for_the_schedule_when_no_list_is_open(watched, process, clock, helpers):
     open_list(watched, process, helpers)
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     helpers[0].answer("work", "home")
     tick(watched, clock)
     finish(process, watched, 1)
@@ -436,7 +436,7 @@ def test_a_failed_download_waits_for_the_schedule_when_no_list_is_open(watched, 
 def test_the_download_for_an_opened_list_covers_the_changes_found_before(watched, process, clock, helpers):
     open_list(watched, process, helpers)
     watched.keep_checking()
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     helpers[0].answer("work", "home")
     tick(watched, clock)
     clock.current += timedelta(minutes=2)
@@ -454,7 +454,7 @@ def test_checks_go_on_between_the_requests_of_a_list(manager, process, clock, he
     manager.set_interval(15)
     open_list(manager, process, helpers)
     for count in (2, 3):
-        clock.current += timedelta(seconds=30)
+        clock.current += timedelta(seconds=10)
         deadline = time.monotonic() + 5
         while helpers[0].asked < count:
             assert time.monotonic() < deadline
@@ -486,7 +486,7 @@ def test_checks_stop_a_minute_after_the_last_list_closes(watched, process, clock
 def test_no_check_or_download_follows_when_downloads_are_turned_off(watched, process, clock, helpers, off, late):
     open_list(watched, process, helpers)
     watched.keep_checking()
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     if not late:
         helpers[0].answer("work")
     off(watched)
@@ -494,7 +494,7 @@ def test_no_check_or_download_follows_when_downloads_are_turned_off(watched, pro
     clock.current += timedelta(minutes=2)
     watched.keep_checking()
     assert not watched.start_if_due()
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     assert launched() == [None]
     assert (len(helpers), helpers[0].stopped) == (1, "at once" if late else "after signing out")
 
@@ -502,15 +502,15 @@ def test_no_check_or_download_follows_when_downloads_are_turned_off(watched, pro
 def test_a_config_change_replaces_the_helper(watched, process, clock, helpers, tmp_path):
     open_list(watched, process, helpers)
     (tmp_path / "config.yaml").write_text(CONFIG.replace("true}", "false}", 1))
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     assert (len(helpers), helpers[0].stopped, helpers[1].asked) == (2, "after signing out", 1)
     helpers[1].answer()
     (tmp_path / "config.yaml").write_text("credential_store: file" + CONFIG.replace("true}", "false}", 1))
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     assert (len(helpers), helpers[1].stopped, helpers[2].asked) == (3, "after signing out", 1)
     helpers[2].answer()
     (tmp_path / "config.yaml").write_text(CONFIG.replace("true}", "false}"))
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     assert (len(helpers), helpers[2].stopped) == (3, "after signing out")
 
 
@@ -529,7 +529,7 @@ def test_a_failing_helper_is_replaced_later_and_spares_the_schedule(watched, pro
 
     if failure == "cannot be asked":
         helpers[0].ask = Mock(side_effect=OSError)
-    tick(watched, clock, 30)
+    tick(watched, clock, 10)
     fail()
     assert helpers[0].stopped
     for wait in (60, 120):
@@ -549,7 +549,7 @@ def test_success_of_one_source_does_not_hide_the_failure_of_another(watched, pro
     open_list(watched, process, helpers)
     for source, returncode, state in (("work", 1, "failed"), ("home", 0, "failed"), ("work", 0, "succeeded")):
         watched.keep_checking()
-        tick(watched, clock, 30)
+        tick(watched, clock, 10)
         helpers[0].answer(source)
         tick(watched, clock)
         finish(process, watched, returncode)

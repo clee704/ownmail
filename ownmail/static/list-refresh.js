@@ -4,7 +4,7 @@
 // reader is viewing or has selected.
 (function() {
     var RUNNING_DELAY = 3000;
-    var IDLE_DELAY = 15000;
+    var IDLE_DELAY = 5000;
     var list = document.getElementById('ownmail-email-list');
     var notice = document.getElementById('ownmail-list-notice');
     var shown = notice.dataset.finishedAt;
