@@ -120,7 +120,8 @@ class Mailbox:
         count = len(self.folders[self.selected])
         self.before(command, args)
         if len(self.folders[self.selected]) != count:
-            self.untagged_responses["EXISTS"] = [str(len(self.folders[self.selected])).encode()]
+            # imaplib keeps the older counts before the new one
+            self.untagged_responses.setdefault("EXISTS", []).append(str(len(self.folders[self.selected])).encode())
         assert self.writable or command not in CHANGES
         answer = self.transform(command, getattr(self, "_" + command)(*args))
         self.after(command, args)
@@ -748,7 +749,7 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
         if damage == "refused":
             raise imaplib.IMAP4.error("NO")
         if damage in ("new count", "malformed count"):
-            mailbox.untagged_responses["EXISTS"] = [b"1" if damage == "new count" else b""]
+            mailbox.untagged_responses["EXISTS"].append(b"1" if damage == "new count" else b"")
         return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])
 
     mailbox.select, mailbox.response, mailbox.transform = select, response, search
