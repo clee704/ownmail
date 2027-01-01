@@ -27,8 +27,8 @@ MOVE, COPY = "IMAP4rev1 UIDPLUS MOVE", "IMAP4rev1 UIDPLUS"  # Capabilities for t
 
 
 def mail(name, **headers):
-    lines = [f"Subject: {name}", "From: sender@example.test", "Date: Mon, 01 Jan 2024 12:00:00 +0000"]
-    headers.setdefault("message_id", f"<{name}@example.test>")
+    lines = [f"Subject: {name}", "From: sender@example.test"]
+    headers = {"date": "Mon, 01 Jan 2024 12:00:00 +0000", "message_id": f"<{name}@example.test>"} | headers
     lines += [f"{key.replace('_', '-')}: {value}" for key, value in headers.items() if value]
     return ("\r\n".join(lines) + f"\r\n\r\nBody of {name}").encode()
 
@@ -1224,20 +1224,15 @@ def test_capture_in_a_rebuilt_folder_is_not_taken_for_a_moved_one(archive, mailb
     assert prepare(archive, mailbox)[1] == [("ready", None)]
 
 
-def test_captures_without_a_message_id_are_not_looked_for(archive, mailbox):
-    mailbox.add("Archive", mail("filed", message_id=None))
-    capture(archive, mailbox)
-    refile(mailbox)
-    assert prepare(archive, mailbox)[1] == [("ready", None)]
-    assert not [command for command in mailbox.commands if command[0] == "fetch" and "BODY.PEEK[]" in command[3]]
-
-
-def test_absent_message_without_a_message_id_cannot_be_looked_for(archive, mailbox):
+@pytest.mark.parametrize("headers", [{}, {"date": "Tue, 02 Jan 2024 12:00:00 +0000"}])
+def test_moved_message_without_a_message_id_is_found_by_its_contents(archive, mailbox, headers):
     raw = mail("older", message_id=None)
     save_legacy(archive, connect(mailbox), "Archive:1", labels=("Archive",), raw=raw)
-    mailbox.add("Projects", raw)
-    reason = ABSENT + ", and without a Message-ID no other folder can be searched for it"
-    assert prepare(archive, mailbox)[1] == [("held", reason)]
+    mailbox.add("Projects", mail("another", message_id=None, **headers))
+    mailbox.add("Work", raw)
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Work")]
+    read = [command for command in mailbox.commands if command[0] == "fetch" and "BODY.PEEK[]" in command[3]]
+    assert [folder for _, folder, *_ in read] == (["Work"] if headers else ["Projects", "Work"])
 
 
 @pytest.mark.parametrize(

@@ -5,6 +5,7 @@ import imaplib
 import re
 import time
 from dataclasses import replace
+from email.parser import BytesHeaderParser
 
 from ownmail import roles
 from ownmail.live import LiveLookupError, LiveMessage
@@ -12,7 +13,7 @@ from ownmail.providers import live_imap
 from ownmail.threads import message_identifiers
 
 FLAG_CHECK_SECONDS = 300  # Between searches of ordinary folders for messages flagged as drafts
-_HEADERS = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)])"
+_LINK_HEADERS = "MESSAGE-ID REFERENCES IN-REPLY-TO"
 
 
 class ImapCleanup:
@@ -24,7 +25,7 @@ class ImapCleanup:
         self._identifiers = {}  # Folder -> (UIDVALIDITY, {uid: identifiers}) of its Active mail
         self._checked = {}  # Ordinary folder -> when its flags were last searched
         self._uids = {}  # Folder -> its UIDVALIDITY and UIDs when has_left first asked about it
-        self._places = None  # Identifiers -> IDs of the messages that have them, and the folders not read
+        self._places = None  # What _traits returns -> IDs of the messages with it, and the folders not read
 
     def verify(self):
         """Require a server that can move one message to a Trash folder without erasing another."""
@@ -81,7 +82,7 @@ class ImapCleanup:
         if known_validity != validity:
             known = {}
         found = {uid: known[uid] for uid in uids if uid in known}
-        found |= self._fetch_identifiers([uid for uid in uids if uid not in known])
+        found |= self._fetch_headers([uid for uid in uids if uid not in known])
         self._identifiers[folder] = (validity, found)
         if not is_active(state):
             self._checked[folder] = time.monotonic()
@@ -103,13 +104,15 @@ class ImapCleanup:
             raise LiveLookupError("IMAP UIDVALIDITY changed during state checks")
         return uids
 
-    def _fetch_identifiers(self, uids):
+    def _fetch_headers(self, uids, names=_LINK_HEADERS, read=message_identifiers):
+        """Return what read finds in these headers of each message."""
         from ownmail.providers.imap import FETCH_BATCH_SIZE
 
         found = {}
+        fields = f"(UID BODY.PEEK[HEADER.FIELDS ({names})])"
         for offset in range(0, len(uids), FETCH_BATCH_SIZE):
             batch = uids[offset : offset + FETCH_BATCH_SIZE]
-            status, data = self._provider._conn.uid("fetch", ",".join(map(str, batch)), _HEADERS)
+            status, data = self._provider._conn.uid("fetch", ",".join(map(str, batch)), fields)
             if status != "OK" or not isinstance(data, list):
                 raise LiveLookupError("IMAP fetch failed")
             for index, item in enumerate(data):
@@ -125,7 +128,7 @@ class ImapCleanup:
                     raise LiveLookupError("IMAP message headers are incomplete")
                 if int(uid[1]) in found:
                     raise LiveLookupError("IMAP fetch returned a duplicate identity")
-                found[int(uid[1])] = message_identifiers(item[1])
+                found[int(uid[1])] = read(item[1])
             if found.keys() ^ set(uids[: offset + len(batch)]):
                 raise LiveLookupError("IMAP message headers are incomplete")
         return found
@@ -152,7 +155,7 @@ class ImapCleanup:
         if self._places is None:
             self._places = self._list_places()
         places, unread = self._places
-        candidates = [places.get(message_identifiers(raw), []) for raw in contents]
+        candidates = [places.get(_traits(raw), []) for raw in contents]
         current = live_imap.read_messages(self._provider, list(dict.fromkeys(sum(candidates, []))))
         found = []
         for raw, message_ids in zip(contents, candidates):
@@ -164,7 +167,7 @@ class ImapCleanup:
         return found
 
     def _list_places(self):
-        """List all messages once by the identifiers in their headers, which equal contents share."""
+        """List all messages once by headers that are equal if the contents are."""
         provider = self._provider
         places, unread = {}, set()
         for folder, state in provider._live_folders.items():
@@ -172,13 +175,13 @@ class ImapCleanup:
                 continue
             try:
                 validity = live_imap._select(provider, folder)
-                found = self._fetch_identifiers(live_imap._uids(provider, complete=True))
+                uids = live_imap._uids(provider, complete=True)
+                found = self._fetch_headers(uids, f"{_LINK_HEADERS} DATE", _traits)
             except (LiveLookupError, imaplib.IMAP4.error):
                 unread.add(folder)
                 continue
-            for uid, identifiers in found.items():
-                if identifiers:
-                    places.setdefault(identifiers, []).append(live_imap._message_id(folder, validity, uid))
+            for uid, traits in found.items():
+                places.setdefault(traits, []).append(live_imap._message_id(folder, validity, uid))
         return places, unread
 
     def select_for_move(self, message_id):
@@ -248,6 +251,11 @@ class ImapCleanup:
         # A set of one UID can be written as a range. imaplib reads up to the last bracket in the line.
         proof = re.match(rb"[1-9][0-9]* ([1-9][0-9]*)(?::\1)? ([1-9][0-9]*)(?::\2)?(?:\]|$)", copied)
         return proof is not None and int(proof[1]) == uid
+
+
+def _traits(raw):
+    """Identify a message well enough to read few others. Some messages have no Message-ID, so use the date too."""
+    return message_identifiers(raw), tuple(map(str, BytesHeaderParser().parsebytes(raw).get_all("Date", [])))
 
 
 def is_view(provider, folder):

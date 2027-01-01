@@ -17,7 +17,6 @@ from ownmail.cleanup_verify import (
 from ownmail.live import IdentityLost, LiveLookupError
 from ownmail.providers.base import ConnectionLost
 from ownmail.providers.live_imap import saved_locator
-from ownmail.threads import message_identifiers
 
 
 def _confirm(archive_root, source, email_id, current, db_path, *, moved=False):
@@ -49,10 +48,8 @@ def _confirm(archive_root, source, email_id, current, db_path, *, moved=False):
     sidecar.write_metadata(path, metadata)
 
 
-def _only_copy(owned, copies, unread):
+def _only_copy(copies, unread):
     """Return the one message that the server has in place of an absent one, or hold with the reason."""
-    if not message_identifiers(owned.raw):
-        raise CleanupHold("Server copy is absent, and without a Message-ID no other folder can be searched for it")
     if unread:
         raise CleanupHold("Server copy is absent, and these folders could not be searched: " + ", ".join(unread))
     if not copies:
@@ -132,7 +129,7 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
                 ready(owned.email_id)  # Most likely, an earlier cleanup moved it
                 continue
             try:
-                current = _only_copy(owned, copies, unread)
+                current = _only_copy(copies, unread)
             except CleanupHold as error:
                 hold(owned.email_id, error)
                 settled.append(True)

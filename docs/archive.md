@@ -360,8 +360,8 @@ renamed. `prepare-cleanup` looks for these messages in all folders except Trash,
 and those that only show mail from other folders. It does this for every archived
 message that left its place, also if it was confirmed before or has a newer capture.
 
-It reads the identifiers in the headers of all messages once, such as `Message-ID`, and
-then compares the full contents of each message with the same identifiers. If exactly one
+It reads a few headers of all messages once, such as `Message-ID` and `Date`, and then
+compares the full contents of each message where they are the same. If exactly one
 message has the same contents, the `confirmed` entry records its new place, and `cleanup`
 checks that place as it checks any other. The archived labels stay as they are, because
 changes on the server after the download do not change the archive. An older message
@@ -373,9 +373,8 @@ The message stays held, and the reason names the folders, if:
 - A folder could not be searched, because it could have a second copy.
 - `exclude_folders` has the new folder.
 
-An absent message without these identifiers is not looked for. Messages that were already
-confirmed and are in no other folder count as confirmed without a further note, because
-`cleanup` itself moves messages to Trash.
+Messages that were already confirmed and are in no other folder count as confirmed without
+a further note, because `cleanup` itself moves messages to Trash.
 
 Because only the contents count, a copy that you made in another folder becomes the
 message's new place once the original is gone, for example after a cleanup. If you
