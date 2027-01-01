@@ -667,7 +667,8 @@ retains prior copies and remains incomplete.
 ### Messages that a server cuts short
 
 An IMAP server can send only the first part of a message. If the contents do not have
-the size that the server reports, or it reports none, ownmail asks for the next byte:
+the size that the server reports, or the server reports no size or adds a warning,
+ownmail asks for the next byte:
 
 - If the server sends one, the message was cut short. A download reports an error,
   saves nothing of the message, and tries it again on the next run. `cleanup` and

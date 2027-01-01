@@ -101,9 +101,20 @@ DOUBTS = pytest.mark.parametrize(
         (lambda raw: None, False, literal, None),
         (lambda raw: None, False, nothing, WRONG_SIZE),
         (lambda raw: CUT - 1, False, nothing, WRONG_SIZE),
-        (lambda raw: CUT, True, literal, WARNED),
+        (lambda raw: CUT, True, literal, None),
+        (lambda raw: CUT, True, nothing, WARNED),
     ],
-    ids=["more", "more, quoted", "no more", "no answer", "no size, more", "no size", "small size", "warning"],
+    ids=[
+        "more",
+        "more, quoted",
+        "no more",
+        "no answer",
+        "no size, more",
+        "no size",
+        "small size",
+        "warning, more",
+        "warning",
+    ],
 )
 
 
@@ -117,6 +128,7 @@ def test_cleanup_keeps_a_message_of_which_only_the_first_part_was_compared(archi
 
     unverified = ("error", "Current server account or message state could not be verified")
     assert clean(archive, server)[1] == [("held", outcome) if outcome else unverified]
+    assert len(server.asked_for_more()) == 1
     assert server.changes() == []
 
 
@@ -128,17 +140,19 @@ def test_first_part_of_a_message_is_never_confirmed(archive, server, folder, siz
     server.add(folder, whole)
     server.sends, server.size, server.warns, server.rest = CUT, size, warns, rest
 
-    status, reason = prepare(archive, server)[1][0]
-    assert status == ("held" if outcome else "error")
-    assert outcome in (None, reason)
+    place = "this message" if folder == "Archive" else "a message with the same headers"
+    unread = ("error", f"The server could not return {place}")
+    assert prepare(archive, server)[1] == [("held", outcome) if outcome else unread]
+    assert server.asked_for_more()
     assert "confirmed" not in sidecar.read_metadata(path)
 
 
 @pytest.mark.parametrize("rest", [literal, nothing])
-def test_another_copy_that_was_cut_short_is_not_ignored(archive, server, rest):
+@pytest.mark.parametrize("kept", [None, CUT], ids=["whole", "first part"])
+def test_another_copy_that_was_cut_short_is_not_ignored(archive, server, rest, kept):
     """It can be equal to the moved message, and then neither of the two is the only copy."""
     whole = long("older")
-    save_legacy(archive, connect(server), "Archive:1", labels=("Archive",), raw=whole)
+    save_legacy(archive, connect(server), "Archive:1", labels=("Archive",), raw=whole[:kept])
     server.add("Projects", whole)
     server.add("Work", whole)
     ordinary, server.rest = server._fetch, rest
@@ -148,7 +162,9 @@ def test_another_copy_that_was_cut_short_is_not_ignored(archive, server, rest):
         return ordinary(uids, fields)
 
     server._fetch = fetch
-    assert prepare(archive, server)[1] == [("error", "The server could not return a message with the same headers")]
+    unread = ("error", "The server could not return a message with the same headers")
+    # The copy that equals the saved first part can itself be the whole message
+    assert prepare(archive, server)[1] == [("held", WRONG_SIZE) if kept and rest is nothing else unread]
 
 
 @pytest.mark.parametrize("batch_size", [1, 50])
@@ -237,6 +253,39 @@ def test_right_size_needs_no_second_request(archive, server, active, size_last):
     assert server.asked_for_more() == []
 
 
+def size_apart(number, head, size):
+    return [b"%d (UID %d%s)" % (number, number, size), (head.replace(size, b""), None)]
+
+
+def small_letters(number, head, size):
+    return [(head.replace(size, size.lower()), None)]
+
+
+@ACTIVE
+@pytest.mark.parametrize("form,requests", [(size_apart, 2), (small_letters, 0)])
+def test_other_forms_of_the_size(archive, server, active, form, requests):
+    messages = [mail("one"), mail("two")]
+    for raw in messages:
+        server.add("Archive", raw)
+    ordinary, server.rest = server._fetch, nothing
+
+    def fetch(uids, fields):
+        status, rows = ordinary(uids, fields)
+        if fields.count("BODY.PEEK[]") != 1 or "<" in fields:
+            return status, rows
+        found = []
+        for number, (head, raw) in enumerate(rows[::2], 1):
+            size = re.search(rb" RFC822\.SIZE [0-9]+", head)[0]
+            for answer in form(number, head, size):
+                found += [(answer[0], raw), b")"] if isinstance(answer, tuple) else [answer]
+        return status, found
+
+    server._fetch = fetch
+    assert (sync if active else EmailArchive.backup)(archive, connect(server))["error_count"] == 0
+    assert saved(archive) == sorted(messages)
+    assert len(server.asked_for_more()) == requests
+
+
 @pytest.mark.parametrize(
     "answer,cut",
     [
@@ -244,6 +293,13 @@ def test_right_size_needs_no_second_request(archive, server, active, size_last):
         (("OK", [(b"1 (BODY[]<5> {1}", b"x"), b" UID 1)"]), True),
         (("OK", [rb'1 (UID 1 BODY[]<5> "\"")']), True),
         (("OK", [b"2 (FLAGS ())", (b"1 (UID 1 BODY[]<5> {1}", b"x"), b")"]), True),
+        (("OK", [(b"1 (uid 1 body[]<5> {1}", b"x"), b")"]), True),
+        (("OK", [(b"2 (UID 2 BODY[]<5> {1}", b"x"), b")"]), False),  # Another message
+        (("OK", [(b"2 (BODY[]<5> {1}", b"x"), b" UID 2)"]), False),
+        (("OK", [(b"1 (BODY[]<5> {1}", b"x"), b")"]), False),  # Of no known message
+        (("OK", [(b"1 (UID 1 BODY[]<5> {2}", b"xy"), b")"]), False),  # More than requested
+        (("OK", [b'1 (UID 1 BODY[]<5> "xy")']), False),
+        (("OK", [(b"1 (UID 1 BODY[]<5> {1}", b""), b")"]), False),
         (("OK", [(b"1 (UID 1 BODY[]<5> {0}", b""), b")"]), False),
         (("OK", [b'1 (UID 1 BODY[]<5> "")']), False),
         (("OK", [b"1 (UID 1 BODY[]<5> NIL)"]), False),
@@ -287,3 +343,17 @@ def test_connection_that_ends_during_the_check_keeps_the_earlier_batches(archive
     server.rest = nothing
     assert download(archive, connect(server))["error_count"] == 0
     assert saved(archive) == sorted(messages)
+
+
+def test_connection_that_ends_during_the_check_keeps_the_rest_of_the_batch(archive, server):
+    messages = [mail(name) for name in ("one", "two")]
+    for raw in messages:
+        server.add("Archive", raw)
+    server.size = lambda raw: len(raw) + (raw == messages[0])
+
+    def lose(*_):
+        raise ConnectionLost("The connection ended")
+
+    server.rest = lose
+    archive.backup(connect(server))
+    assert saved(archive) == messages[1:]

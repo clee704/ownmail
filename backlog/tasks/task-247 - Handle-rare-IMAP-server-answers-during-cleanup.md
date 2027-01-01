@@ -4,7 +4,7 @@ title: Handle rare IMAP server answers during cleanup
 status: To Do
 assignee: []
 created_date: '2027-01-01 01:37'
-updated_date: '2027-01-01 04:00'
+updated_date: '2027-01-01 04:18'
 labels:
   - imap
   - cleanup
@@ -22,6 +22,7 @@ Findings from the reviews of TASK-246. All existed before it, all need a server 
 - A server can send the UID and FLAGS after the BODY[] literal. The parser for full messages refuses this order, so the message stays held although the answer is valid. The parser for headers accepts a UID after the literal.
 - While cleanup checks the flags for the last time, a server can report on its own that the message became a draft. Cleanup looks only at the answer to its own command.
 - If a folder does not say whether it keeps the Draft flag, cleanup searches all its messages for drafts. It does not check that the search result is complete, so a linked draft could be missed. The search for moved messages compares the result with the message count of the folder.
+- An ordinary download looks for the UID only before the contents. If the server sends it after them, the message is reported as missing on each run.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -30,6 +31,7 @@ Findings from the reviews of TASK-246. All existed before it, all need a server 
 - [x] #2 A full message whose UID or FLAGS follow the contents is read, and an answer with parts of two messages is still refused
 - [ ] #3 A message that becomes a draft during the last flag check is not moved
 - [ ] #4 An incomplete search for drafts holds the message
+- [ ] #5 An ordinary download saves a message whose UID follows the contents
 <!-- AC:END -->
 
 ## Implementation Notes

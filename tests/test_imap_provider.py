@@ -1199,6 +1199,7 @@ class TestImapDownloadMessage:
             "OK",
             [(b"1 (RFC822.SIZE 46 BODY[] {46}", b"From: test@example.com\r\nSubject: Hello\r\n\r\nBody"), b")"],
         )
+        provider._conn.untagged_responses = {}
 
         raw_data, labels = provider.download_message("INBOX:1")
         assert b"From: test@example.com" in raw_data
@@ -1623,6 +1624,7 @@ class TestImapBatchDownload:
         conn = MagicMock()
         conn.select.return_value = ("OK", [b"2"])
         conn.uid.return_value = ("OK", [(b"1 (UID 10 RFC822.SIZE 5 BODY[] {5}", b"body1")])
+        conn.untagged_responses = {}
         provider = _imap_provider(conn)
 
         provider.download_messages_batch(["INBOX:10"])
@@ -2525,6 +2527,7 @@ class _MailboxServer:
 
     def __init__(self, folders):
         self.folders = folders
+        self.untagged_responses = {}
         self.after_search = lambda: None
         self.refused = set()
         self.unsearchable = {}  # Folder -> start of the search criteria that fail there

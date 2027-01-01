@@ -67,7 +67,13 @@ def _request(name: str):
     @functools.wraps(method)
     def request(self, *args, **kwargs):
         try:
-            return method(self, *args, **kwargs)
+            result = method(self, *args, **kwargs)
+            # Callers look for warnings under NO. imaplib reads only the capital letters of a name such as
+            # No, and keeps what it does not know until the next select.
+            for kind in ("BAD", "N", "B"):
+                if kind in self.untagged_responses:
+                    self.untagged_responses.setdefault("NO", []).extend(self.untagged_responses.pop(kind))
+            return result
         except imaplib.IMAP4.readonly:
             # A kind of abort, but the connection still works. imaplib would refuse
             # every command until the next select.
@@ -185,9 +191,8 @@ def _reported_size(data, index) -> int | None:
     """The RFC822.SIZE that comes with the literal at this index of a FETCH answer."""
     rest = data[index + 1] if index + 1 < len(data) else None
     # A server may send the size after the literal instead
-    match = re.search(rb"RFC822\.SIZE (\d+)", data[index][0]) or (
-        re.search(rb"RFC822\.SIZE (\d+)", rest) if isinstance(rest, bytes) else None
-    )
+    size = re.compile(rb"RFC822\.SIZE (\d+)", re.IGNORECASE)
+    match = size.search(data[index][0]) or (size.search(rest) if isinstance(rest, bytes) else None)
     return int(match.group(1)) if match else None
 
 
@@ -1299,7 +1304,8 @@ class ImapProvider(EmailProvider):
 
         if raw_data is None:
             raise RuntimeError(f"No message data for {msg_id}")
-        if size != len(raw_data) and live_imap.is_cut_short(self._conn, uid, raw_data):
+        doubt = size != len(raw_data) or self._conn.untagged_responses.get("NO")
+        if doubt and live_imap.is_cut_short(self._conn, uid, raw_data):
             raise RuntimeError(live_imap.CUT_SHORT)
 
         # Labels = all folders this message appears in
@@ -1379,6 +1385,8 @@ class ImapProvider(EmailProvider):
                 # UID rather than position matters: iCloud returns the messages
                 # of a batch in whatever order it likes.
                 fetched_uids: set = set()
+                warned = self._conn.untagged_responses.get("NO")
+                unproven = {}  # Checked last, so that a lost connection does not cost the other messages
                 for index, item in enumerate(data):
                     if isinstance(item, tuple) and len(item) == 2:
                         uid_match = re.search(rb"UID (\d+)", item[0])
@@ -1386,13 +1394,14 @@ class ImapProvider(EmailProvider):
                             uid = int(uid_match.group(1))
                             mid = uid_map.get(uid)
                             if mid:
-                                if _reported_size(data, index) != len(item[1]) and live_imap.is_cut_short(
-                                    self._conn, uid, item[1]
-                                ):
-                                    results[mid] = (None, [], live_imap.CUT_SHORT)
-                                else:
+                                if _reported_size(data, index) == len(item[1]) and not warned:
                                     results[mid] = (item[1], None, None)  # labels resolved below
+                                else:
+                                    unproven[uid] = mid, item[1]
                                 fetched_uids.add(uid)
+                for uid, (mid, raw) in unproven.items():
+                    cut_short = live_imap.is_cut_short(self._conn, uid, raw)
+                    results[mid] = (None, [], live_imap.CUT_SHORT) if cut_short else (raw, None, None)
 
                 # Mark any missing UIDs as errors
                 for mid, uid in batch:
