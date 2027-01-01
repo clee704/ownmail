@@ -26,14 +26,38 @@ def is_locked(error: BaseException) -> bool:
     return isinstance(error, sqlite3.OperationalError) and str(error) == "database is locked"
 
 
-def set_db_labels(conn: sqlite3.Connection, rowid: int, labels: list[str], email_date) -> None:
-    """Replace an email's derived label rows."""
-    conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (rowid,))
+# The search index keeps the words of a row after its message is deleted or indexed again,
+# so no other message gets that row number.
+_UNUSED_ROWID = """(1 + max(ifnull((SELECT max(rowid) FROM emails), 0),
+                            ifnull((SELECT rowid FROM emails_fts ORDER BY rowid DESC LIMIT 1), 0)))"""
+
+
+def get_db_labels(conn: sqlite3.Connection, email_id: str) -> list[str]:
+    """Return an email's labels in the database, sorted."""
+    return [
+        row[0]
+        for row in conn.execute(
+            """SELECT el.label FROM email_labels el JOIN emails e ON e.rowid = el.email_rowid
+               WHERE e.email_id = ? ORDER BY el.label""",
+            (email_id,),
+        )
+    ]
+
+
+def set_db_labels(conn: sqlite3.Connection, email_id: str, labels: list[str]) -> bool:
+    """Replace an email's derived label rows. Returns False if the email is not in the database."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")  # Indexing the email again would change its row number
+    row = conn.execute("SELECT rowid, email_date FROM emails WHERE email_id = ?", (email_id,)).fetchone()
+    if row is None:
+        return False
+    conn.execute("DELETE FROM email_labels WHERE email_rowid = ?", (row[0],))
     for label in labels:
         conn.execute(
             "INSERT OR IGNORE INTO email_labels (email_rowid, label, email_date) VALUES (?, ?, ?)",
-            (rowid, label, email_date),
+            (row[0], label, row[1]),
         )
+    return True
 
 
 def record_index_format(conn: sqlite3.Connection) -> None:
@@ -90,7 +114,15 @@ def reset_search_index(conn: sqlite3.Connection) -> None:
 
 
 def insert_search_text(conn: sqlite3.Connection, rowid: int, *columns: str | None) -> None:
-    """Index one message's subject, sender, recipients, body and attachment names."""
+    """Index one message's subject, sender, recipients, body and attachment names.
+
+    A message that the index already has moves to a new row, so that its old words do not find it.
+    """
+    if conn.execute("SELECT 1 FROM emails_fts WHERE rowid = ?", (rowid,)).fetchone():
+        old, rowid = rowid, conn.execute(f"SELECT {_UNUSED_ROWID}").fetchone()[0]
+        conn.execute("UPDATE emails SET rowid = ? WHERE rowid = ?", (rowid, old))
+        conn.execute("UPDATE email_labels SET email_rowid = ? WHERE email_rowid = ?", (rowid, old))
+        conn.execute("UPDATE email_recipients SET email_rowid = ? WHERE email_rowid = ?", (rowid, old))
     conn.execute(
         "INSERT INTO emails_fts (rowid, subject, sender, recipients, body, attachments) VALUES (?, ?, ?, ?, ?, ?)",
         (rowid, *map(index_text, columns)),
@@ -281,10 +313,8 @@ class ArchiveDatabase:
 
             _create_search_index(conn)
 
-            # Note: With contentless FTS (content=''), we manually manage FTS entries
-            # in index_email() rather than using triggers. This is because:
-            # 1. body/attachments are not stored in emails table (too large)
-            # 2. Contentless FTS requires explicit insert/delete operations
+            # Triggers cannot fill the index, because the emails table does not hold
+            # bodies and attachments (too large). insert_search_text() does.
 
             # Normalized recipients table for fast recipient lookups
             # LIKE '%,email,%' on recipient_emails column requires full table scan
@@ -691,19 +721,13 @@ class ArchiveDatabase:
             List of label strings, or empty list if none found
         """
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            rows = conn.execute(
-                "SELECT el.label FROM email_labels el JOIN emails e ON e.rowid = el.email_rowid WHERE e.email_id = ?",
-                (email_id,),
-            ).fetchall()
-            return [row[0] for row in rows]
+            return get_db_labels(conn, email_id)
 
     def set_labels_for_email(self, email_id: str, labels: list[str]) -> None:
         """Update the label index after the authoritative sidecar is saved."""
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            row = conn.execute("SELECT rowid, email_date FROM emails WHERE email_id = ?", (email_id,)).fetchone()
-            if row is None:
+            if not set_db_labels(conn, email_id, labels):
                 raise sqlite3.IntegrityError("Archived message is no longer indexed.")
-            set_db_labels(conn, row[0], labels, row[1])
 
     def get_label_counts(self) -> dict[str, int]:
         """Count searchable emails per label, for the sidebar.
@@ -1051,14 +1075,11 @@ class ArchiveDatabase:
             conn = sqlite3.connect(self.db_path)
 
         try:
-            # The search index keeps the words of a deleted message, so its row number is not used again.
             conn.execute(
-                """
+                f"""
                 INSERT OR REPLACE INTO emails
                 (rowid, email_id, provider_id, filename, downloaded_at, content_hash, account, email_date)
-                VALUES (1 + max(ifnull((SELECT max(rowid) FROM emails), 0),
-                                ifnull((SELECT rowid FROM emails_fts ORDER BY rowid DESC LIMIT 1), 0)),
-                        ?, ?, ?, ?, ?, ?, ?)
+                VALUES ({_UNUSED_ROWID}, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (email_id, provider_id, filename, datetime.now().isoformat(), content_hash, account, email_date),
             )
@@ -1103,27 +1124,15 @@ class ArchiveDatabase:
         if isinstance(labels, str):
             raise TypeError("labels must be a list of strings, not a comma-separated string")
 
-        should_close = conn is None
-        if conn is None:
-            conn = sqlite3.connect(self.db_path)
-
         if snippet is None:
             snippet = body[:200] + "..." if len(body) > 200 else body
 
-        try:
-            # Check if already indexed BEFORE updating (for FTS delete logic)
-            row = conn.execute(
-                "SELECT rowid, subject, email_date FROM emails WHERE email_id = ?", (email_id,)
-            ).fetchone()
+        with self.writing(conn) as conn:
+            row = conn.execute("SELECT rowid FROM emails WHERE email_id = ?", (email_id,)).fetchone()
             if not row:
                 # Message not in database yet - can't index
-                if should_close:
-                    conn.close()
                 return
-
             rowid = row[0]
-            was_indexed = row[1] is not None  # Had subject before
-            existing_email_date = row[2]  # For email_labels table
 
             # Extract email addresses for indexed lookups
             sender_email = self._extract_email(sender)
@@ -1164,34 +1173,15 @@ class ArchiveDatabase:
 
             # Missing sidecars must not erase labels from older archives.
             if labels is None:
-                labels = [
-                    row[0] for row in conn.execute("SELECT label FROM email_labels WHERE email_rowid = ?", (rowid,))
-                ]
-            label_date = email_date or existing_email_date
-            set_db_labels(conn, rowid, labels, label_date)
+                labels = get_db_labels(conn, email_id)
+            set_db_labels(conn, email_id, labels)
 
             if thread_inputs is None:
                 conn.execute("DELETE FROM thread_inputs WHERE email_id = ?", (email_id,))
             else:
                 set_thread_inputs(conn, email_id, thread_inputs)
 
-            # Update FTS (contentless mode - we manage manually)
-            if was_indexed:
-                # Delete old FTS entry (contentless FTS requires exact content)
-                # We don't have the old content, so we need a different approach
-                # Option 1: Store old content - too expensive
-                # Option 2: Just insert (may cause duplicates - not ideal for rebuild)
-                # Option 3: Use delete-all for this rowid and rebuild
-                # For simplicity, we skip delete and just insert. Rebuild handles cleanup.
-                pass
-            # Insert new FTS entry
             insert_search_text(conn, rowid, subject, sender, recipients, body, attachments)
-
-            if should_close:
-                conn.commit()
-        finally:
-            if should_close:
-                conn.close()
 
     def is_indexed(self, email_id: str) -> bool:
         """Check if a message is in the search index (has metadata populated)."""

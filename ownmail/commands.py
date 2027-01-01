@@ -34,6 +34,7 @@ from ownmail.archive import (
 from ownmail.attachment_text import AttachmentReader, reader_or_new
 from ownmail.database import (
     ArchiveDatabase,
+    get_db_labels,
     insert_search_text,
     interruptible_batch,
     reset_search_index,
@@ -554,10 +555,10 @@ def _reconcile_label_sidecars(
     with closing(sqlite3.connect(db_path)) as conn, conn:
         if like_pattern:
             emails = conn.execute(
-                "SELECT rowid, email_id, filename, email_date FROM emails WHERE filename LIKE ?", (like_pattern,)
+                "SELECT email_id, filename FROM emails WHERE filename LIKE ?", (like_pattern,)
             ).fetchall()
         else:
-            emails = conn.execute("SELECT rowid, email_id, filename, email_date FROM emails").fetchall()
+            emails = conn.execute("SELECT email_id, filename FROM emails").fetchall()
     print(f" {len(emails)} emails ({time.time() - t0:.1f}s)")
 
     if not emails:
@@ -573,19 +574,13 @@ def _reconcile_label_sidecars(
 
     conn = sqlite3.connect(db_path)
     try:
-        for i, (rowid, _email_id, filename, email_date) in enumerate(emails, 1):
+        for i, (email_id, filename) in enumerate(emails, 1):
             filepath = archive.archive_dir / filename
             if not filepath.exists():
                 missing_files += 1
                 continue
 
-            db_labels = [
-                row[0]
-                for row in conn.execute(
-                    "SELECT label FROM email_labels WHERE email_rowid = ? ORDER BY label", (rowid,)
-                ).fetchall()
-            ]
-
+            db_labels = get_db_labels(conn, email_id)
             sidecar_labels = sidecar.read_labels(filepath)
             changed = False
 
@@ -610,7 +605,7 @@ def _reconcile_label_sidecars(
 
             if sorted(sidecar_labels) != sorted(db_labels):
                 # Sidecar wins - rewrite the DB to match it.
-                set_db_labels(conn, rowid, sidecar_labels, email_date)
+                set_db_labels(conn, email_id, sidecar_labels)
                 reconciled += 1
                 changed = True
                 if debug:
@@ -723,11 +718,7 @@ def _index_email_for_rebuild(
     try:
         labels_list = sidecar.read_labels(filepath)
         if labels_list is None:
-            existing_labels_rows = conn.execute(
-                "SELECT el.label FROM email_labels el JOIN emails e ON e.rowid = el.email_rowid WHERE e.email_id = ?",
-                (email_id,),
-            ).fetchall()
-            labels_list = [row[0] for row in existing_labels_rows]
+            labels_list = get_db_labels(conn, email_id)
         recipients = parsed["recipients"]
 
         # recipient_emails normalized table is populated below
@@ -781,10 +772,6 @@ def _index_email_for_rebuild(
         if row:
             rowid = row[0]
 
-            insert_search_text(
-                conn, rowid, parsed["subject"], parsed["sender"], recipients, parsed["body"], attachments
-            )
-
             # Populate email_recipients normalized table
             conn.execute("DELETE FROM email_recipients WHERE email_rowid = ?", (rowid,))
             if recipients:
@@ -798,13 +785,11 @@ def _index_email_for_rebuild(
                                 (rowid, email_addr),
                             )
 
-            # Populate email_labels normalized table
-            # Get email_date from emails table for the covering index
-            email_date_row = conn.execute("SELECT email_date FROM emails WHERE rowid = ?", (rowid,)).fetchone()
-            email_date = email_date_row[0] if email_date_row else None
-
-            set_db_labels(conn, rowid, labels_list, email_date)
+            set_db_labels(conn, email_id, labels_list)
             set_thread_inputs(conn, email_id, parsed["thread_inputs"])
+            insert_search_text(
+                conn, rowid, parsed["subject"], parsed["sender"], recipients, parsed["body"], attachments
+            )
 
         return True
     except Exception as e:
@@ -841,7 +826,7 @@ def _remove_duplicates(conn: sqlite3.Connection, archive_dir: Path) -> tuple[int
         """SELECT rowid, filename, content_hash FROM emails
            WHERE content_hash IN (SELECT content_hash FROM emails GROUP BY content_hash HAVING COUNT(*) > 1)
              AND filename IS NOT NULL
-           ORDER BY trashed_at IS NOT NULL, trashed_at DESC, rowid DESC"""
+           ORDER BY trashed_at IS NOT NULL, trashed_at DESC, downloaded_at DESC, rowid DESC"""
     ).fetchall():
         try:
             contents = _file_digest(archive_dir, filename)
@@ -1688,27 +1673,17 @@ def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> No
                 skip_count += 1
                 continue
 
-            row = conn.execute(
-                "SELECT rowid, email_date FROM emails WHERE email_id = ?",
-                (email_id,),
-            ).fetchone()
-            if not row:
-                skip_count += 1
-                continue
-            rowid, email_date = row
-
             filepath = archive.archive_dir / filename
             sidecar_labels = sidecar.read_labels(filepath)
-            if sidecar_labels is not None:
-                # Files are the source of truth — rebuild the DB from disk
-                # rather than flattening disk to one folder name.
-                set_db_labels(conn, rowid, sidecar_labels, email_date)
+            # Files are the source of truth — rebuild the DB from disk
+            # rather than flattening disk to one folder name.
+            if not set_db_labels(conn, email_id, [folder] if sidecar_labels is None else sidecar_labels):
+                skip_count += 1
+            elif sidecar_labels is None:
+                sidecar.write_labels(filepath, [folder])
+                success_count += 1
+            else:
                 restored_count += 1
-                continue
-
-            set_db_labels(conn, rowid, [folder], email_date)
-            sidecar.write_labels(filepath, [folder])
-            success_count += 1
 
     print("\n" + "-" * 50)
     print("Update Labels Complete!")
@@ -1780,16 +1755,9 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
                         # so rebuild it from disk without asking the server.
                         labels = sidecar_labels
 
-                    row = conn.execute(
-                        "SELECT rowid, email_date FROM emails WHERE email_id = ?",
-                        (email_id,),
-                    ).fetchone()
-                    if not row:
+                    if not set_db_labels(conn, email_id, labels):
                         skip_count += 1
                         continue
-                    rowid, email_date = row
-
-                    set_db_labels(conn, rowid, labels, email_date)
 
                     if sidecar_labels is None:
                         sidecar.write_labels(filepath, labels)
@@ -1823,7 +1791,7 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
     return not interrupted
 
 
-def _current_labels(conn, rowid: int, filepath: Path) -> list[str]:
+def _current_labels(conn, email_id: str, filepath: Path) -> list[str]:
     """An email's labels as they stand, sidecar first.
 
     Files are the source of truth (invariant #1), so the sidecar wins wherever
@@ -1831,7 +1799,7 @@ def _current_labels(conn, rowid: int, filepath: Path) -> list[str]:
     """
     labels = sidecar.read_labels(filepath)
     if labels is None:
-        labels = [row[0] for row in conn.execute("SELECT label FROM email_labels WHERE email_rowid = ?", (rowid,))]
+        labels = get_db_labels(conn, email_id)
     return list(dict.fromkeys(labels))
 
 
@@ -1937,7 +1905,7 @@ def _relabel_source(
 
     with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
         emails = conn.execute(
-            "SELECT rowid, provider_id, filename, email_date FROM emails WHERE account = ?",
+            "SELECT email_id, provider_id, filename FROM emails WHERE account = ?",
             (account,),
         ).fetchall()
 
@@ -1962,7 +1930,7 @@ def _relabel_source(
 
         original_handler = signal.signal(signal.SIGINT, signal_handler)
         try:
-            for rowid, provider_id, filename, email_date in emails:
+            for email_id, provider_id, filename in emails:
                 if interrupted:
                     break
 
@@ -1975,7 +1943,7 @@ def _relabel_source(
                 matched += 1
                 folders = list(dict.fromkeys(folders))
                 filepath = archive.archive_dir / filename
-                current = _current_labels(conn, rowid, filepath)
+                current = _current_labels(conn, email_id, filepath)
 
                 if strategy == "server":
                     new_labels = folders
@@ -1992,7 +1960,7 @@ def _relabel_source(
                     # interrupt between the two writes leaves the repair on
                     # disk and only the rebuildable index behind.
                     sidecar.update_labels(filepath, new_labels)
-                    set_db_labels(conn, rowid, new_labels, email_date)
+                    set_db_labels(conn, email_id, new_labels)
                     if len(changed) % 500 == 0:
                         conn.commit()
                         print(f"  Rewritten {len(changed)}...\033[K", end="\r", flush=True)

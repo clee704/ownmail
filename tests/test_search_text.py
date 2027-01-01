@@ -127,6 +127,27 @@ def test_lists_keep_the_original_spelling(tmp_path):
     assert [(row[2], row[5]) for row in db.search("lodz")] == [("Ｓtraße 会議", "Meeting in Łódź")]
 
 
+def test_old_words_do_not_find_a_message_indexed_again(tmp_path):
+    db = ArchiveDatabase(tmp_path)
+    add(db, "other", body="draft", recipients="ann@example.com")
+    add(db, "message", body="draft", recipients="ann@example.com")
+    db.set_labels_for_email("message", ["Work"])
+    for body in ("second", "final"):
+        db.index_email("message", "", "", "bob@example.com", "", body, "")
+    assert found(db, "draft") == {"other"}
+    assert found(db, "second") == set()
+    assert found(db, "final") == found(db, "-draft") == {"message"}
+    assert found(db, "label:Work") == found(db, "label:Work final to:bob@example.com") == {"message"}
+    assert found(db, "to:ann@example.com") == {"other"}
+    assert db.get_label_counts() == {"Work": 1}
+
+    with closing(sqlite3.connect(db.db_path)) as conn, conn:
+        conn.execute("DELETE FROM emails WHERE email_id = 'message'")
+    add(db, "newcomer", body="hello")
+    assert found(db, "final") == found(db, "second") == set()
+    assert found(db, "hello") == {"newcomer"}
+
+
 @pytest.fixture
 def old_archive(tmp_path):
     """An archive whose index an older version wrote."""
@@ -164,6 +185,18 @@ def test_partial_rebuild_leaves_an_older_index_marked(old_archive):
     cmd_rebuild(old_archive, pattern="*.eml")
     assert found(old_archive.db, "資料") == {first}
     assert old_archive.db.has_outdated_index()
+
+
+def test_partial_rebuild_clears_old_words(old_archive):
+    cmd_rebuild(old_archive)
+    with closing(sqlite3.connect(old_archive.db.db_path)) as conn, conn:
+        first, filename = conn.execute("SELECT email_id, filename FROM emails WHERE subject = 'first'").fetchone()
+    old_archive.db.set_labels_for_email(first, ["Work"])
+    path = old_archive.archive_dir / filename
+    path.write_bytes(path.read_bytes().replace("会議資料".encode(), b"minutes"))
+    cmd_rebuild(old_archive, pattern=filename, force=True)
+    assert found(old_archive.db, "minutes") == found(old_archive.db, "label:Work") == {first}
+    assert len(found(old_archive.db, "資料") - {first}) == len(found(old_archive.db, "資料")) == 1
 
 
 def test_rebuild_includes_mail_added_just_before_the_reset(old_archive, tmp_path):

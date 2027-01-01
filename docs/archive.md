@@ -809,6 +809,10 @@ Ctrl-C pauses `ownmail rebuild`, and the next plain `ownmail rebuild` continues,
 also after `--force` or `--pattern`. With `--date-only` or `--threads-only`,
 `--force` starts over on each run.
 
+When only some messages are indexed again, for example with `--pattern`, search uses
+their new text. The space of their old text in the index is not freed until
+`ownmail rebuild --force` indexes all mail again.
+
 An IMAP server that rebuilds a folder gives its messages new IDs. The next download
 reads that folder again and skips each message whose file is already archived, byte for
 byte. A copy that differs, for example in its `Received` headers, can be archived as a

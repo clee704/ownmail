@@ -2240,7 +2240,7 @@ class TestCmdVerifyDedup:
             assert count == 1
 
     def test_verify_fix_keeps_newest_entry(self, temp_dir, capsys):
-        """Test that verify --fix keeps the newest (highest rowid) entry."""
+        """Test that verify --fix keeps the entry added last, also when an older one was indexed after it."""
         import hashlib
 
         archive = EmailArchive(temp_dir, {})
@@ -2263,6 +2263,8 @@ class TestCmdVerifyDedup:
         archive.db.mark_downloaded(_eid("INBOX:1"), "INBOX:1", rel1, content_hash=content_hash)
         # Second entry (newer)
         archive.db.mark_downloaded(_eid("AllMail:100"), "AllMail:100", rel2, content_hash=content_hash)
+        for _ in range(2):
+            archive.db.index_email(_eid("INBOX:1"), "Dup", "a@b.com", "", "", "Body", "")
 
         cmd_verify(archive, fix=True)
 
@@ -3053,6 +3055,29 @@ class TestReconcileLabelSidecars:
         assert labels == ["NEW_LABEL"]
         captured = capsys.readouterr()
         assert "Reconciled (DB updated from sidecar): 1" in captured.out
+
+    @pytest.mark.parametrize("saved,expected", [(None, ["Work"]), (["Home"], ["Home"])])
+    def test_keeps_labels_of_mail_that_is_indexed_again_meanwhile(self, temp_dir, saved, expected):
+        archive = EmailArchive(temp_dir, {})
+        keys = [_make_email(archive, temp_dir, n) for n in (1, 2)]
+        for key in keys:
+            archive.db.index_email(key, "", "", "", "", "", "", labels=["Work"])
+
+        waiting = list(keys)
+
+        def index_again(filepath):
+            while waiting:
+                archive.db.index_email(waiting.pop(), "", "", "", "", "", "")
+            return saved
+
+        with patch("ownmail.commands.sidecar.read_labels", side_effect=index_again):
+            _reconcile_label_sidecars(archive)
+
+        assert [archive.db.get_labels_for_email(key) for key in keys] == [expected] * 2
+        assert archive.db.get_label_counts() == {expected[0]: 2}
+        if saved is None:
+            files = [archive.db.get_email_by_id(key)[1] for key in keys]
+            assert [sidecar.read_labels(temp_dir / name) for name in files] == [expected] * 2
 
     def test_unchanged_when_sidecar_matches_db(self, temp_dir, capsys):
         archive = EmailArchive(temp_dir, {})
