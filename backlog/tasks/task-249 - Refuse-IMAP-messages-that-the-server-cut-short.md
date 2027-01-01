@@ -46,7 +46,13 @@ To settle before building it: some servers are known to give a wrong RFC822.SIZE
 
 **Lost connection:** if the connection ends during the extra request, an ordinary download keeps the messages of the batch that needed no such request, and gets the others again on the next run. Active mail loses the unfinished batch, as with any other request, and the next run gets it again.
 
-**Contradictions:** if the answer with the contents has two different sizes, the size counts as missing. In Active mail, cleanup and prepare-cleanup, this is also so if the server sends the size in an answer of its own; an ordinary download ignores that answer. If a server sends a message twice in one answer, the copy with the right size is saved.
+**Contradictions:** if the answer with the contents has two different sizes, the size counts as missing. If the server sends the size in an answer of its own, Active mail, cleanup and prepare-cleanup compare it for that message, and an ordinary download ignores it. If a server sends a message twice in one answer, the copy with the right size is saved.
 
 **Reviews:** three reviews found that warnings named No or BAD were missed, that the answer to the extra request was not checked for the message and the number of bytes, that data from a refused request could disturb the next answer, and that a doubtful copy of a moved message could be ignored. All are fixed and tested. An answer that gives the UID only after the contents is filed in TASK-247 for ordinary downloads.
+
+**Left as is:** these answers were found in the last review. Each needs a server that contradicts itself or a flag with the name of a protocol field, and none was seen.
+
+- A size in an answer of its own is missed if the server writes FETCH there in mixed letters.
+- If a server sends a message twice in one answer, the download of a single message takes the first copy.
+- A flag named RFC822.SIZE or UID, followed by a flag that is a number, can hide that a download was cut short. Cleanup still compares the message again.
 <!-- SECTION:NOTES:END -->

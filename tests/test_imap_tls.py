@@ -402,7 +402,7 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
     )
 
 
-@pytest.mark.parametrize("warning", [b"NO", b"No", b"BAD", b"BAd", b"Bad"])
+@pytest.mark.parametrize("warning", [b"NO", b"No", b"BAD", b"BAd", b"Bad", b"OK [CORRUPTION]"])
 def test_a_warning_with_the_contents_is_noticed(server_for, authority, provider_for, warning):
     server = server_for(_certificate("localhost", authority))
     server.answer = lambda command: {

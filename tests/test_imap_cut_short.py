@@ -257,12 +257,33 @@ def size_apart(number, head, size):
     return [b"%d (UID %d%s)" % (number, number, size), (head.replace(size, b""), None)]
 
 
+def size_with_flags_apart(number, head, size):
+    return [b"%d (UID %d FLAGS ()%s)" % (number, number, size), (head.replace(size, b""), None)]
+
+
+def size_twice(number, head, size):
+    return [b"%d (%s UID %d)" % (number, size.strip(), number), (head, None)]
+
+
+def one_size_apart(number, head, size):
+    return (size_apart if number == 1 else small_letters)(number, head, size)
+
+
 def small_letters(number, head, size):
     return [(head.replace(size, size.lower()), None)]
 
 
 @ACTIVE
-@pytest.mark.parametrize("form,requests", [(size_apart, 2), (small_letters, 0)])
+@pytest.mark.parametrize(
+    "form,requests",
+    [
+        (size_apart, 2),
+        (size_with_flags_apart, 2),
+        (size_twice, 0),
+        (one_size_apart, 1),
+        (small_letters, 0),
+    ],
+)
 def test_other_forms_of_the_size(archive, server, active, form, requests):
     messages = [mail("one"), mail("two")]
     for raw in messages:
@@ -301,6 +322,7 @@ def test_other_forms_of_the_size(archive, server, active, form, requests):
         (("OK", [b'1 (UID 1 BODY[]<5> "xy")']), False),
         (("OK", [(b"1 (UID 1 BODY[]<5> {1}", b""), b")"]), False),
         (("OK", [(b"1 (UID 1 BODY[]<5> {1}", b")"), b""]), False),  # Counted, but not sent
+        (("OK", [(b"1 (BODY[]<5> {1}", b" "), b"UID 1)"]), False),
         (("OK", [(b"1 (UID 1 BODY[]<5> {01}", b"x"), b")"]), True),
         (("OK", [b'2 (UID 2 FLAGS (UID 1) BODY[]<5> "x")']), False),  # UID is also a valid flag
         (("OK", [(b"1 (UID 1 BODY[]<5> {0}", b""), b")"]), False),

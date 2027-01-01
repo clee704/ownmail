@@ -61,7 +61,8 @@ def _close_socket(conn: imaplib.IMAP4) -> None:
         pass
 
 
-_WARNINGS = ("BAD", "BA", "B", "N")  # What imaplib makes of BAD, BAd, Bad and No
+# What imaplib makes of BAD, BAd, Bad and No, and of OK [CORRUPTION]
+_WARNINGS = ("BAD", "BA", "B", "N", "CORRUPTION")
 
 
 def _request(name: str):

@@ -445,6 +445,7 @@ def test_imap_failed_protocol_steps_produce_partial_snapshot(attribute, value):
         ("OK", [(b"1 (UID 1 FLAGS () BODY[] {%d}" % len(RAW), RAW), b" UID 2)"]),
         ("OK", [(b"1 (UID 1 FLAGS () BODY[] {%d}" % len(RAW), RAW), b"2 (UID 2 FLAGS ())"]),
         ("OK", [(b"1 (FLAGS () BODY[] {%d}" % len(RAW), RAW), b"2 (UID 1)"]),
+        ("OK", [(b"1 (UID 1 FLAGS () BODY[] {%d}" % (len(RAW) + 1), RAW + b" "), b"RFC822.SIZE %d)" % (len(RAW) + 1)]),
         ("OK", [(b"1 (UID 1 BODY[] {%d}" % len(RAW), RAW), b"2 (FLAGS ())"]),
     ],
 )

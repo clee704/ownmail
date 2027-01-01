@@ -33,9 +33,11 @@ _GMAIL_ROLES = {
 }
 # A server can report changed flags in any response, also those of messages that were not requested
 _FLAG_UPDATE = re.compile(rb"[1-9][0-9]* \((?:UID ([1-9][0-9]*) )?FLAGS \([^()]*\)(?: UID ([1-9][0-9]*))?\)")
-# A server can send the size apart from the rest
-_SIZE_ALONE = re.compile(rb"[1-9][0-9]* \((?:UID [0-9]+ )?RFC822\.SIZE [0-9]+(?: UID [0-9]+)?\)", re.IGNORECASE)
-_BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> "(?:[^"\\]|\\.)"', re.IGNORECASE)
+# A server can send the size apart from the contents, here after the flags were removed
+_SIZE_APART = re.compile(
+    rb"[1-9][0-9]* \( *(?:UID ([0-9]+))? *RFC822\.SIZE ([0-9]+) *(?:UID ([0-9]+))? *\)", re.IGNORECASE
+)
+_BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> "(?:[^"\\]|\\.)"(?=[ )])', re.IGNORECASE)
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
 # \Archive marks a filing place, not a state; see roles.ROLES.
@@ -209,7 +211,7 @@ def is_cut_short(conn, uid, contents):
         if isinstance(entry, tuple) and len(entry[1]) == 1 and isinstance(rest, bytes):
             # A server can count a string or quote it. imaplib gives what follows a counted one separately.
             entry = re.sub(rb"\{[0-9]+\}$", b'"?"', entry[0]) + rest
-        byte = _BYTE_AT.search(entry) if isinstance(entry, bytes) and entry.endswith(b")") else None
+        byte = _BYTE_AT.search(entry) if isinstance(entry, bytes) else None
         if byte and int(byte[1]) == len(contents):
             attributes = entry[: byte.start()] + entry[byte.end() :]
             # A flag can have the name UID
@@ -226,7 +228,8 @@ def _split_contents(entry, rest):
     literal = re.search(rb"BODY\[\] \{([0-9]+)\}$", entry) if isinstance(entry, bytes) else None
     if literal is None or int(literal[1]) != len(content):
         raise LiveLookupError("IMAP message content is incomplete")
-    if not isinstance(rest, bytes):
+    # Otherwise the contents end with a part of what should follow them
+    if not isinstance(rest, bytes) or not rest.startswith((b" ", b")")):
         raise LiveLookupError("IMAP literal framing is incomplete")
     return entry[: literal.start()] + rest, content
 
@@ -365,7 +368,7 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     warned = raw and provider._conn.untagged_responses.get("NO")
     expected = {_message_id(folder, validity, uid): uid for uid in uids}
     found = {}
-    size_apart = None
+    sizes_apart = {}
     index = 0
     while index < len(data):
         entry = data[index]
@@ -374,10 +377,12 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
         if update and (fields != "UID FLAGS" or int(update[1] or update[2] or 0) not in uids):
             index += 1
             continue
-        if raw and isinstance(entry, bytes) and _SIZE_ALONE.fullmatch(entry):
-            size_apart = _WRONG_SIZE  # Not compared, so the whole answer is in doubt
-            index += 1
-            continue
+        if raw and isinstance(entry, bytes):
+            apart = _SIZE_APART.fullmatch(re.sub(rb"\bFLAGS \([^()]*\)", b"", entry))
+            if apart:
+                sizes_apart.setdefault(int(apart[1] or apart[3] or 0), set()).add(int(apart[2]))
+                index += 1
+                continue
         content = None
         if raw:
             index += 1
@@ -391,7 +396,9 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     for uid, message in found.items():
         if isinstance(message, Exception):
             continue
-        doubt = "The server gave a warning with the message contents" if warned else message.raw_doubt or size_apart
+        doubt = "The server gave a warning with the message contents" if warned else message.raw_doubt
+        if not doubt and uid in sizes_apart and sizes_apart[uid] != {len(message.raw)}:
+            doubt = _WRONG_SIZE
         if doubt:
             cut_short = is_cut_short(provider._conn, uid, message.raw)
             found[uid] = LiveLookupError(CUT_SHORT) if cut_short else replace(message, raw_doubt=doubt)
