@@ -259,6 +259,7 @@ class ImapProvider(EmailProvider):
         self._allow_cleanup = allow_cleanup
         cleanup = gmail_imap_cleanup.GmailImapCleanup if self._is_gmail() else imap_cleanup.ImapCleanup
         self._cleanup = cleanup(self)
+        self.follows_moves = not self._is_gmail()  # In Gmail, a message stays in All Mail
 
     @property
     def name(self) -> str:
@@ -317,6 +318,14 @@ class ImapProvider(EmailProvider):
     def verify_cleanup_account(self) -> None:
         """Check the server's cleanup support; the sign-in itself established the account."""
         self._cleanup.verify()
+
+    def has_left(self, message_id):
+        """Whether the folder in the ID no longer has the message."""
+        return self._cleanup.has_left(message_id)
+
+    def find_copies(self, contents):
+        """Find where the server has messages with these contents now."""
+        return self._cleanup.find_copies(contents)
 
     def check_thread_protection(self, message_id: str) -> ThreadProtection:
         """Report the state of the Gmail conversation, or on other servers what Inbox and Drafts refer to."""

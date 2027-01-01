@@ -12,6 +12,7 @@ from ownmail import sidecar
 from ownmail.archive import EmailArchive
 from ownmail.cleanup import run_cleanup
 from ownmail.cleanup_prepare import prepare_cleanup
+from ownmail.commands import cmd_rebuild
 from ownmail.live import LiveLookupError
 from ownmail.providers import imap_cleanup
 from ownmail.providers.base import ConnectionLost
@@ -172,13 +173,14 @@ class Mailbox:
         return "OK", [None]
 
 
-def connect(mailbox, *, allow_cleanup=True):
+def connect(mailbox, *, allow_cleanup=True, **options):
     provider = ImapProvider(
         "reader@example.test",
         MagicMock(),
         host="imap.example.test",
         source_name="mail",
         allow_cleanup=allow_cleanup,
+        **options,
     )
     provider._conn = mailbox
     return provider
@@ -926,8 +928,8 @@ def older(archive, mailbox):
     return save_legacy(archive, provider, f"Archive:{uid}", labels=("Archive",), raw=raw)
 
 
-def prepare(archive, mailbox):
-    provider = connect(mailbox)
+def prepare(archive, mailbox, **options):
+    provider = connect(mailbox, **options)
     events = []
     result = prepare_cleanup(
         archive.archive_dir,
@@ -1050,3 +1052,249 @@ def test_command_that_the_server_rejects_is_reported_by_the_preparation(archive,
     provider.verify_cleanup_account = lambda: setattr(mailbox, command, reject)
     result = prepare_cleanup(archive.archive_dir, source(provider), provider)
     assert (result["confirmed"], result["errors"]) == (0, 1)
+
+
+def refile(mailbox, folder="Projects", *, source="Archive"):
+    """Move the only message of a folder, as another mail program does."""
+    ((old, (raw, flags)),) = mailbox.folders[source].items()
+    uid = mailbox.add(folder, raw, *flags)
+    del mailbox.folders[source][old]
+    return uid
+
+
+@pytest.fixture(params=["older", "captured", "confirmed"])
+def owned(request, archive, mailbox):
+    """A copy from the Archive folder: without proof, with a complete capture, or confirmed later."""
+    if request.param == "captured":
+        mailbox.add("Archive", mail("older"))
+        capture(archive, mailbox)
+    else:
+        request.getfixturevalue("older")
+        if request.param == "confirmed":
+            assert prepare(archive, mailbox)[1] == [("confirmed", None)]
+    ((_, filename),) = owned_rows(archive)
+    return archive.archive_dir / filename
+
+
+@pytest.mark.parametrize("change", ["move", "rename"])
+def test_moved_message_is_confirmed_at_its_new_place_and_then_cleaned_up(archive, mailbox, owned, change):
+    uid = refile(mailbox)
+    if change == "rename":
+        for table in (mailbox.folders, mailbox.attributes, mailbox.validity):
+            del table["Archive"]
+    assert clean(archive, mailbox)[1][0][0] == "held"
+    before, metadata = files(archive.archive_dir), sidecar.read_metadata(owned)
+
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+
+    after = files(archive.archive_dir)
+    name = str(sidecar.sidecar_path(owned).relative_to(archive.archive_dir))
+    assert {key for key in before.keys() | after.keys() if before.get(key) != after.get(key)} == {name}
+    current = sidecar.read_metadata(owned)
+    assert current.pop("confirmed")["provider_id"] == _message_id("Projects", "10", uid)
+    metadata.pop("confirmed", None)
+    assert current == metadata
+    assert current["labels"] == ["Archive"]
+
+    cmd_rebuild(archive, force=True)
+    assert prepare(archive, mailbox)[1] == [("ready", None)]
+    mailbox.add("INBOX", mail("reply", in_reply_to="<older@example.test>"))
+    assert clean(archive, mailbox)[1] == [("held", "Linked to a message in Inbox or Drafts")]
+    mailbox.folders["INBOX"].clear()
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+    mailbox.commands.clear()
+    assert prepare(archive, mailbox)[1] == [("ready", None)]
+
+
+def test_new_place_of_a_capture_is_known_to_an_index_made_from_the_files(archive, mailbox):
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    refile(mailbox)
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+    archive.db.db_path.unlink()
+    restored = EmailArchive(archive.archive_dir)
+    assert restored.scan_archive()["imported_count"] == 1
+    assert clean(restored, mailbox)[1] == [("trashed", None)]
+
+
+def test_message_that_moves_again_is_confirmed_again(archive, mailbox, owned):
+    refile(mailbox)
+    prepare(archive, mailbox)
+    first = sidecar.read_metadata(owned)["confirmed"]
+    refile(mailbox, "Work", source="Projects")
+    assert clean(archive, mailbox)[1] == [("held", "Server copy is absent")]
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Work")]
+    assert sidecar.read_metadata(owned)["confirmed"]["moved_from"] == first["moved_from"]
+    refile(mailbox, source="Work")
+    refile(mailbox, "Archive", source="Projects")
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Archive")]
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
+ABSENT = "Server copy is absent"
+ACTIVE = "Server message is Active, discarded, or unconfirmed"
+
+
+@pytest.mark.parametrize(
+    "change,reason",
+    [
+        ("trashed", ABSENT),
+        ("junk", ABSENT),
+        ("same Message-ID", ABSENT),
+        ("two folders", ABSENT + ", and other folders have 2 copies: Projects, Work"),
+        ("twice in a folder", ABSENT + ", and other folders have 2 copies: Projects, Projects"),
+        ("also in Inbox", ABSENT + ", and other folders have 2 copies: INBOX, Projects"),
+        ("back in Inbox", ACTIVE),
+        ("draft", ACTIVE),
+        ("excluded", "Moved to a folder that the source excludes: Projects"),
+    ],
+)
+def test_message_without_one_finished_copy_elsewhere_stays(archive, mailbox, owned, change, reason):
+    raw = mail("older")
+    mailbox.folders["Archive"].clear()
+    mailbox.add("Work", mail("other"))
+    options = {}
+    places = {
+        "trashed": ["Trash"],
+        "junk": ["Junk"],
+        "two folders": ["Projects", "Work"],
+        "twice in a folder": ["Projects", "Projects"],
+        "also in Inbox": ["INBOX", "Projects"],
+        "back in Inbox": ["INBOX"],
+        "draft": ["Drafts"],
+        "excluded": ["Projects"],
+    }
+    for folder in places.get(change, []):
+        mailbox.add(folder, raw)
+    if change == "junk":
+        mailbox.attributes["Junk"] = r"\Junk"
+    elif change == "same Message-ID":
+        mailbox.add("Projects", raw + b" changed")
+    elif change == "excluded":
+        options["exclude_folders"] = ["Projects"]
+    before = files(archive.archive_dir)
+    proven = "confirmed" in sidecar.read_metadata(owned) or "capture" in sidecar.read_metadata(owned)
+    # Cleanup itself moves proven copies to Trash, so their absence is no news
+    expected = ("ready", None) if proven and reason == ABSENT else ("held", reason)
+    assert prepare(archive, mailbox, **options)[1] == [expected]
+    assert files(archive.archive_dir) == before
+    assert clean(archive, mailbox)[1][0][0] == "held"
+    assert mailbox.changes() == []
+
+
+@pytest.mark.parametrize("command", ["select", "search", "fetch headers", "fetch message"])
+def test_folder_that_cannot_be_read_is_named_while_a_second_copy_could_be_there(archive, mailbox, owned, command):
+    refile(mailbox)
+    mailbox.add("Work", mail("older"))
+
+    def fail(current, args):
+        folder = args[0] if current == "select" else mailbox.selected
+        kind = f"fetch {'headers' if 'HEADER' in args[1] else 'message'}" if current == "fetch" else current
+        if folder == "Work" and kind == command:
+            raise imaplib.IMAP4.error("NO")
+
+    mailbox.before = fail
+    before = files(archive.archive_dir)
+    assert prepare(archive, mailbox)[1] == [("held", ABSENT + ", and these folders could not be searched: Work")]
+    assert files(archive.archive_dir) == before
+
+
+def test_folder_that_shows_mail_of_other_folders_adds_no_second_copy(archive, mailbox, owned):
+    refile(mailbox)
+    for folder, attribute in (("Everything", r"\All"), ("Starred", r"\Flagged")):
+        mailbox.add(folder, mail("older"))
+        mailbox.attributes[folder] = attribute
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+
+
+def test_moved_message_needs_the_folder_it_was_saved_from_as_a_label(archive, mailbox, older):
+    refile(mailbox)
+    assert archive.set_local_labels(older[0], ["Projects"])
+    assert prepare(archive, mailbox)[1] == [("held", "The folder it was saved from is not a label: Archive")]
+    assert archive.set_local_labels(older[0], ["Archive", "Mine"])
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+    assert sidecar.read_metadata(older[1])["labels"] == ["Archive", "Mine"]
+
+
+def test_capture_in_a_rebuilt_folder_is_not_taken_for_a_moved_one(archive, mailbox):
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    refile(mailbox)
+    mailbox.validity["Archive"] = "11"
+    assert prepare(archive, mailbox)[1] == [("ready", None)]
+
+
+def test_captures_without_a_message_id_are_not_looked_for(archive, mailbox):
+    mailbox.add("Archive", mail("filed", message_id=None))
+    capture(archive, mailbox)
+    refile(mailbox)
+    assert prepare(archive, mailbox)[1] == [("ready", None)]
+    assert not [command for command in mailbox.commands if command[0] == "fetch" and "BODY.PEEK[]" in command[3]]
+
+
+def test_absent_message_without_a_message_id_cannot_be_looked_for(archive, mailbox):
+    raw = mail("older", message_id=None)
+    save_legacy(archive, connect(mailbox), "Archive:1", labels=("Archive",), raw=raw)
+    mailbox.add("Projects", raw)
+    reason = ABSENT + ", and without a Message-ID no other folder can be searched for it"
+    assert prepare(archive, mailbox)[1] == [("held", reason)]
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("moved_from", None),
+        ("moved_from", "Archive:2"),
+        ("source_name", "other"),
+        ("content_hash", "0" * 64),
+        ("labels_complete", False),
+        ("identity", "other"),
+        ("provider_id", "Projects:2"),
+        ("both IDs", "Projects:2"),
+        ("both IDs", ["Projects", "10", 2]),
+        ("both IDs", "imap:W10="),
+    ],
+)
+def test_wrong_proof_of_a_new_place_is_refused_and_can_be_replaced(archive, mailbox, owned, field, value):
+    refile(mailbox)
+    prepare(archive, mailbox)
+    metadata = sidecar.read_metadata(owned)
+    for name in ("provider_id", "identity") if field == "both IDs" else (field,):
+        metadata["confirmed"][name] = value
+    if value is None:
+        del metadata["confirmed"][field]
+    sidecar.write_metadata(owned, metadata)
+    assert clean(archive, mailbox)[1][0][0] == "held"
+    assert mailbox.changes() == []
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+    assert clean(archive, mailbox)[1] == [("trashed", None)]
+
+
+def test_folders_are_listed_once_for_all_messages_that_moved(archive, mailbox, monkeypatch):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    for number in range(4):
+        raw = mail(f"message-{number}")
+        uid = mailbox.add("Archive", raw)
+        if number % 2:
+            save_legacy(archive, connect(mailbox), f"Archive:{uid}", labels=("Archive",), raw=raw)
+    capture(archive, mailbox)
+    for uid, (raw, _) in list(mailbox.folders["Archive"].items()):
+        mailbox.add("Projects", raw)
+        del mailbox.folders["Archive"][uid]
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")] * len(owned_rows(archive))
+    fetched = [command for command in mailbox.commands if command[0] == "fetch" and command[1] == "Projects"]
+    assert len([uids for _, _, uids, fields in fetched if "HEADER" in fields]) == 1
+    assert all("," not in uids for _, _, uids, fields in fetched if "BODY.PEEK[]" in fields)
+
+
+def test_lost_connection_stops_the_search_for_moved_messages(archive, mailbox, owned):
+    refile(mailbox)
+
+    def lose(command, args):
+        if command == "fetch" and "HEADER" in args[1]:
+            raise ConnectionLost("The connection was lost")
+
+    mailbox.before = lose
+    result, events = prepare(archive, mailbox)
+    assert (result["confirmed"], result["errors"]) == (0, 1)
+    assert events[-1] == ("error", "The connection was lost")

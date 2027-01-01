@@ -9,7 +9,7 @@ import re
 import sqlite3
 import stat
 from contextlib import closing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ownmail.database import ArchiveDatabase
@@ -36,6 +36,13 @@ class VerifiedCopy:
     identity: str
     content_hash: str
     labels: tuple[str, ...]
+    saved_id: str  # The provider_id at the time of the download
+    raw: bytes = field(repr=False)
+
+    @property
+    def moved(self) -> bool:
+        """Whether provider_id names another place on the server than the one it was downloaded from."""
+        return self.provider_id != self.saved_id and not live_imap.names_saved(self.provider_id, self.saved_id)
 
 
 class UnconfirmedCopy(CleanupHold):
@@ -146,7 +153,7 @@ def confirmation(owned: VerifiedCopy) -> dict:
 
     It is kept apart from ``capture``, which also fixes the file's name.
     """
-    return {
+    proof = {
         "source_name": owned.source_name,
         "account": owned.account,
         "provider_id": owned.provider_id,
@@ -154,6 +161,7 @@ def confirmation(owned: VerifiedCopy) -> dict:
         "content_hash": owned.content_hash,
         "labels_complete": True,
     }
+    return {**proof, "moved_from": owned.saved_id} if owned.moved else proof
 
 
 def located(owned: VerifiedCopy, live_id: str, identity: str) -> VerifiedCopy:
@@ -164,7 +172,29 @@ def located(owned: VerifiedCopy, live_id: str, identity: str) -> VerifiedCopy:
     return owned
 
 
-def _legacy_copy(email_id, filename, source, provider_id, content_hash, metadata) -> VerifiedCopy:
+def relocated(owned: VerifiedCopy, live_id: str) -> VerifiedCopy:
+    """The same IMAP copy, at another place on the server."""
+    return replace(owned, provider_id=live_id, identity=live_id)
+
+
+def _confirmed(owned: VerifiedCopy, proof) -> VerifiedCopy | None:
+    """The copy at the place that its proof names, or None if the proof is not valid for it."""
+    if not isinstance(proof, dict) or proof.get("labels_complete") is not True:
+        return None
+    live_id = proof.get("provider_id")
+    if "moved_from" in proof:
+        if not live_imap.is_message_id(live_id):
+            return None
+        found = relocated(owned, live_id)
+    else:
+        found = located(owned, live_id, proof.get("identity"))
+        if found is owned and live_imap.saved_locator(owned.provider_id):
+            return None  # Without a UIDVALIDITY, the proof names no single message
+    valid = {key: value for key, value in proof.items() if key != "confirmed_at"} == confirmation(found)
+    return found if valid else None
+
+
+def _legacy_copy(email_id, filename, source, provider_id, content_hash, metadata, raw) -> VerifiedCopy:
     """Accept a copy saved before captures recorded their proof only once the server confirmed it."""
     source_name, account = _source(source)
     labels = metadata.get("labels")
@@ -189,14 +219,11 @@ def _legacy_copy(email_id, filename, source, provider_id, content_hash, metadata
         identity=provider_id if imap else "gmail:" + provider_id,
         content_hash=content_hash,
         labels=tuple(labels),
+        saved_id=provider_id,
+        raw=raw,
     )
-    proof = metadata.get("confirmed")
-    if not isinstance(proof, dict) or proof.get("labels_complete") is not True:
-        raise UnconfirmedCopy(owned)
-    confirmed = located(owned, proof.get("provider_id"), proof.get("identity")) if imap else owned
-    if imap and confirmed is owned:
-        raise UnconfirmedCopy(owned)  # Without a UIDVALIDITY, the proof names no single message
-    if {key: value for key, value in proof.items() if key != "confirmed_at"} != confirmation(confirmed):
+    confirmed = _confirmed(owned, metadata.get("confirmed"))
+    if confirmed is None:
         raise UnconfirmedCopy(owned)
     return confirmed
 
@@ -233,7 +260,7 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
             raise CleanupHold("Capture metadata is malformed")
         provenance = capture_provenance(_ArchivePaths(root), path, raw, metadata)
         if provenance is None:
-            return _legacy_copy(email_id, filename, source, indexed_id, content_hash, metadata)
+            return _legacy_copy(email_id, filename, source, indexed_id, content_hash, metadata, raw)
         if any(not label.strip() for label in metadata["labels"]):
             raise CleanupHold("Capture labels are malformed")
         capture = metadata["capture"]
@@ -246,7 +273,7 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
             or email_id != ArchiveDatabase.make_email_id(account, expected_id)
         ):
             raise CleanupHold("Capture identity does not match its index")
-        return VerifiedCopy(
+        owned = VerifiedCopy(
             email_id=email_id,
             filename=filename,
             source_name=source_name,
@@ -255,7 +282,11 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
             identity=capture["identity"],
             content_hash=content_hash,
             labels=tuple(metadata["labels"]),
+            saved_id=capture["provider_id"],
+            raw=raw,
         )
+        # A capture is its own proof, so an entry here only tells where the server has the message now
+        return _confirmed(owned, metadata.get("confirmed")) or owned
     except CleanupHold:
         raise
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError) as error:

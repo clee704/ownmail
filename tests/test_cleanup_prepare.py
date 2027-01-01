@@ -23,6 +23,7 @@ class Gmail(CleanupServer):
 
     live_batch_size = 2
     reads_labels = True
+    follows_moves = False
 
     def __init__(self, count=1):
         super().__init__(count)

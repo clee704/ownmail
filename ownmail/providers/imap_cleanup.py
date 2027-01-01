@@ -1,12 +1,13 @@
 """Protect unfinished conversations and move single finished messages to Trash over IMAP."""
 
+import hashlib
 import imaplib
 import re
 import time
 from dataclasses import replace
 
 from ownmail import roles
-from ownmail.live import LiveLookupError
+from ownmail.live import LiveLookupError, LiveMessage
 from ownmail.providers import live_imap
 from ownmail.threads import message_identifiers
 
@@ -22,6 +23,8 @@ class ImapCleanup:
         self._features = None
         self._identifiers = {}  # Folder -> (UIDVALIDITY, {uid: identifiers}) of its Active mail
         self._checked = {}  # Ordinary folder -> when its flags were last searched
+        self._uids = {}  # Folder -> its UIDVALIDITY and UIDs when has_left first asked about it
+        self._places = None  # Identifiers -> IDs of the messages that have them, and the folders not read
 
     def verify(self):
         """Require a server that can move one message to a Trash folder without erasing another."""
@@ -126,6 +129,57 @@ class ImapCleanup:
             if found.keys() ^ set(uids[: offset + len(batch)]):
                 raise LiveLookupError("IMAP message headers are incomplete")
         return found
+
+    def has_left(self, message_id):
+        """Whether the folder no longer has the message. A folder that cannot tell, or was rebuilt, counts as no."""
+        provider = self._provider
+        folder, validity, uid = live_imap._locator(message_id)
+        if folder not in provider._live_folders:
+            return True
+        if folder not in self._uids:
+            try:
+                self._uids[folder] = live_imap._select(provider, folder), set(live_imap._uids(provider, complete=True))
+            except (LiveLookupError, imaplib.IMAP4.error):
+                self._uids[folder] = None, set()
+        current, uids = self._uids[folder]
+        return current == validity and uid not in uids
+
+    def find_copies(self, contents):
+        """Look for messages with exactly these contents in every folder except Trash, Junk and views.
+
+        Return, for each of them, the messages and the names of the folders that could not be read.
+        """
+        if self._places is None:
+            self._places = self._list_places()
+        places, unread = self._places
+        candidates = [places.get(message_identifiers(raw), []) for raw in contents]
+        current = live_imap.read_messages(self._provider, list(dict.fromkeys(sum(candidates, []))))
+        found = []
+        for raw, message_ids in zip(contents, candidates):
+            failed = {live_imap._locator(each)[0] for each in message_ids if isinstance(current[each], Exception)}
+            digest = hashlib.sha256(raw).digest()
+            messages = [current[each] for each in message_ids if isinstance(current[each], LiveMessage)]
+            same = [message for message in messages if hashlib.sha256(message.raw).digest() == digest]
+            found.append((same, sorted(unread | failed)))
+        return found
+
+    def _list_places(self):
+        """List all messages once by the identifiers in their headers, which equal contents share."""
+        provider = self._provider
+        places, unread = {}, set()
+        for folder, state in provider._live_folders.items():
+            if state.roles & {roles.TRASH, roles.SPAM} or is_view(provider, folder):
+                continue
+            try:
+                validity = live_imap._select(provider, folder)
+                found = self._fetch_identifiers(live_imap._uids(provider, complete=True))
+            except (LiveLookupError, imaplib.IMAP4.error):
+                unread.add(folder)
+                continue
+            for uid, identifiers in found.items():
+                if identifiers:
+                    places.setdefault(identifiers, []).append(live_imap._message_id(folder, validity, uid))
+        return places, unread
 
     def select_for_move(self, message_id):
         """Open the folder for changes, and return the message after one more check of its identity and flags."""
