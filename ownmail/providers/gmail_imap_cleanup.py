@@ -35,10 +35,9 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         missing = {"X-GM-EXT-1", "MOVE"} - features
         if missing:
             raise LiveLookupError(f"Gmail does not list the features that cleanup needs: {', '.join(sorted(missing))}")
-        folders = self._list_folders()
+        folders = live_imap._folders(self._provider)
         imap_cleanup.check_folders(folders)
         self._open(_all_mail(folders))
-        self._names = frozenset(folders)
         self._features = features
 
     def check(self, result):
@@ -108,6 +107,12 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         if left == [uid] and not in_trash:
             return "uncertain", "Gmail did not move the message"
         return "denied", "All Mail and Trash do not show whether the message was moved"
+
+    def _list_messages(self, folder):
+        listed = super()._list_messages(folder)
+        if len(listed[1]) in FOLDER_SIZE_LIMITS:  # It can have reached the limit since _open checked it
+            raise LiveLookupError("The folder has exactly as many messages as one of Gmail's folder size limits")
+        return listed
 
     def _open(self, all_mail):
         """Open All Mail and return its UIDVALIDITY, unless an account setting can hide messages."""

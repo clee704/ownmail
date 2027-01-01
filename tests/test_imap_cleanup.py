@@ -94,21 +94,19 @@ class Mailbox:
             raise imaplib.IMAP4.readonly("not writable")
         self.selected, self.writable = name, not readonly
         self.untagged_responses.clear()
+        self.untagged_responses["UIDNEXT"] = [str(self.next_uid()).encode()]
+        self.untagged_responses["EXISTS"] = [str(len(self.folders[name])).encode()]
         self.commands.append(("select", name))
-        return "OK", [str(len(self.folders[name])).encode()]
+        return "OK", self.untagged_responses["EXISTS"]
 
     def response(self, code):
         if code == "COPYUID":
             answer, self.copied = self.copied, None
             return code, [answer]
-        if code == "EXISTS":
-            return code, [str(len(self.folders[self.selected])).encode()]
         if code == "NO":
             return code, [None]  # imaplib never returns a warning here
-        if code in ("EXPUNGE", "ESEARCH"):
+        if code in ("EXISTS", "EXPUNGE", "ESEARCH", "UIDNEXT"):
             return code, self.untagged_responses.pop(code, [None])
-        if code == "UIDNEXT":
-            return code, [str(self.next_uid()).encode()]
         if code == "FLAGS":
             return code, [rb"(\Seen \Answered \Flagged \Deleted \Draft)"]
         return code, [self.validity[self.selected].encode()]
@@ -117,7 +115,10 @@ class Mailbox:
         self.commands.append((command, self.selected, *args))
         self.untagged_responses.pop("NO", None)
         self.tagnum += 1
+        count = len(self.folders[self.selected])
         self.before(command, args)
+        if len(self.folders[self.selected]) != count:
+            self.untagged_responses["EXISTS"] = [str(len(self.folders[self.selected])).encode()]
         assert self.writable or command not in CHANGES
         answer = self.transform(command, getattr(self, "_" + command)(*args))
         self.after(command, args)
@@ -692,7 +693,7 @@ def test_messages_that_are_gone_need_one_listing_of_their_folder(archive, mailbo
     result, events = clean(archive, mailbox, apply=apply)
     assert events == [("held", "Server copy is absent")] * 9
     assert (result["checked"], result["held"], result["errors"]) == (9, 9, 0)
-    assert lists == ["list"]
+    assert lists == ["list"] * 2  # The second one confirms that the folder Old is gone
     assert sorted(mailbox.commands, key=lambda command: (command[1], command[0] != "select")) == [
         ("select", "Archive"),
         ("search", "Archive", None, "ALL"),
@@ -701,39 +702,57 @@ def test_messages_that_are_gone_need_one_listing_of_their_folder(archive, mailbo
     ]
 
 
-@pytest.mark.parametrize("damage", ["refused", "warning", "count", "UIDVALIDITY", "UIDNEXT"])
-def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, damage):
+@pytest.mark.parametrize("damage", ["refused", "warning", "warning on opening", "count", "UIDVALIDITY", "size"])
+def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, monkeypatch, damage):
     """Only the listing of its folder is wrong. A search for the message alone still finds it."""
     mailbox.add("Archive", mail("filed"))
     capture(archive, mailbox)
-    respond, listed = mailbox.response, []
+    respond, open_folder = mailbox.response, mailbox.select
 
     def is_listing():
-        return mailbox.commands[-1:] == [("search", "Archive", None, "ALL")]
+        return mailbox.selected == "Archive" and mailbox.commands.count(("select", "Archive")) == 1
+
+    def select(folder, readonly):
+        answer = open_folder(folder, readonly)
+        return warned(mailbox, answer) if damage == "warning on opening" and is_listing() else answer
+
+    def response(code):
+        if is_listing():
+            if code == damage == "UIDVALIDITY":
+                return code, [b"9"]
+            if code == "EXISTS" and damage != "count":
+                return code, [b"10" if damage == "size" and mailbox.commands[-1][0] == "select" else b"0"]
+        return respond(code)
 
     def search(command, answer):
         if command != "search" or not is_listing():
             return answer
-        listed.append(command)
         if damage == "refused":
             raise imaplib.IMAP4.error("NO")
         return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])
 
-    def response(code):
-        if code == "UIDVALIDITY" and damage == code and mailbox.selected == "Archive" and not listed:
-            return code, [b"9"]
-        if code == "UIDNEXT" and damage == code:
-            return code, [None]
-        if code == "EXISTS" and damage != "count" and is_listing():
-            return code, [b"0"]
-        return respond(code)
-
-    mailbox.transform, mailbox.response = search, response
+    mailbox.select, mailbox.response, mailbox.transform = select, response, search
+    monkeypatch.setattr(imap_cleanup, "SEARCH_BYTES", 19)  # Less than 10 UIDs of one digit need
     assert clean(archive, mailbox)[1] == [("trashed", None)]
-    assert listed == ["search"]
 
 
-def test_message_that_arrived_after_the_listing_is_looked_up(archive, mailbox, monkeypatch):
+def test_folder_that_returns_to_the_list_is_read_again(archive, mailbox):
+    """A shared folder can be out of reach for a while, and a folder can get another name."""
+    uid = mailbox.add("Archive", mail("filed"))
+    flags = mailbox.attributes.pop("Archive")
+    provider, message_id = connect(mailbox), _message_id("Archive", "10", uid)
+    provider.verify_cleanup_account()
+    assert provider.has_left(message_id)
+    mailbox.attributes["Archive"] = flags
+    assert provider.read_live_message(message_id)
+    assert not provider.has_left(message_id)
+    del mailbox.attributes["Archive"]
+    assert provider.read_live_message(message_id) is None
+    assert provider.has_left(message_id)
+
+
+@pytest.mark.parametrize("folder", ["Archive", "New"])
+def test_message_that_arrived_after_the_listing_is_looked_up(archive, mailbox, monkeypatch, folder):
     uid = mailbox.add("Archive", mail("gone"))
     capture(archive, mailbox)
     del mailbox.folders["Archive"][uid]
@@ -742,7 +761,7 @@ def test_message_that_arrived_after_the_listing_is_looked_up(archive, mailbox, m
         """The index is read in batches, so a later one can have mail that was downloaded during the run."""
         first = list(iter_candidate_ids(*args, **kwargs))
         yield from first
-        mailbox.add("Archive", mail("new"))
+        mailbox.add(folder, mail("new"))
         capture(archive, mailbox)
         yield from (email_id for email_id in iter_candidate_ids(*args, **kwargs) if email_id not in first)
 
@@ -1385,6 +1404,13 @@ def test_original_folder_that_cannot_be_read_is_an_error(archive, mailbox, owned
         if proven
         else [("error", "The server could not return this message")]
     )
+
+
+def test_moved_message_is_followed_if_the_server_reports_no_next_uid(archive, mailbox, owned):
+    refile(mailbox)
+    respond = mailbox.response
+    mailbox.response = lambda code: (code, [None]) if code == "UIDNEXT" else respond(code)
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
 
 
 @pytest.mark.parametrize("number", [1, 2])
