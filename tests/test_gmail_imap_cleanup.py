@@ -383,6 +383,32 @@ def test_unproven_move_is_reported(archive, mailbox, filed, monkeypatch, labels,
     assert clean(archive, mailbox)[1] == [(status, reason)]
 
 
+@pytest.mark.parametrize(
+    "rest,event",
+    [
+        (b"", ("held", "Server contents do not have the size that the server reports")),
+        (b"!", ("error", "Current server account or message state could not be verified")),
+    ],
+)
+def test_message_that_the_server_cuts_short_is_not_moved(archive, mailbox, filed, monkeypatch, rest, event):
+    fetch = mailbox._fetch
+    size = len(mailbox.messages[filed].raw)
+
+    def cut_short(uids, fields):
+        if "]<" in fields:
+            return "OK", [(b"1 (UID %d BODY[]<%d> {%d}" % (filed, size, len(rest)), rest), b")"]
+        status, rows = fetch(uids, fields)
+        larger = b"RFC822.SIZE %d" % (size + 1)
+        return status, [
+            (row[0].replace(b"RFC822.SIZE %d" % size, larger), row[1]) if isinstance(row, tuple) else row
+            for row in rows
+        ]
+
+    monkeypatch.setattr(mailbox, "_fetch", cut_short)
+    assert clean(archive, mailbox)[1] == [event]
+    assert mailbox.changes() == []
+
+
 def test_message_in_both_all_mail_and_trash_stops_the_run(archive, mailbox, filed):
     mailbox.put(mail("another"), thread=2)
     capture(archive, mailbox)
