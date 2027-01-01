@@ -4,7 +4,7 @@ title: Confirm IMAP mail that was moved to another folder after it was downloade
 status: Done
 assignee: []
 created_date: '2027-01-01 00:16'
-updated_date: '2027-01-01 01:19'
+updated_date: '2027-01-01 06:58'
 labels:
   - imap
   - cleanup
@@ -70,4 +70,6 @@ To settle before building it:
 **Left as it is:** a folder that only has the name All Mail, without the mark from the server, is searched, and a message there can be confirmed, but cleanup holds it as before. A sidecar edited by hand to name another message with the same contents is accepted, because the contents are still checked. TASK-247 has rare server answers, TASK-248 folder names that `exclude_folders` does not match, and TASK-249 messages that the server cuts short. All existed before this change.
 
 **Checked against real archives, read-only, with the sidecar writes replaced by a record:** on one server the run would confirm every moved message, and a separate comparison by size and contents found the same messages. On a second server, where nothing had moved, it would confirm none. No sidecar changed. A real cleanup of a moved message has not been done.
+
+**First real cleanup of moved messages (2026-12-31), approved by the maintainer:** prepare-cleanup confirmed every moved message that was left on the server, and changed only the proof in their sidecars. The preview found all of them ready. One was moved to Trash and checked first, then the others. A separate read-only connection confirmed each time that every message is in Trash with the archived contents and gone from its folder, and that no other message left a folder.
 <!-- SECTION:NOTES:END -->

@@ -4,7 +4,7 @@ title: Move verified mail to Trash on IMAP servers
 status: In Progress
 assignee: []
 created_date: '2026-12-31 04:13'
-updated_date: '2026-12-31 23:04'
+updated_date: '2027-01-01 06:58'
 labels:
   - imap
   - cleanup
@@ -117,4 +117,7 @@ First full run on a real mailbox.org account, approved by the maintainer (2026-1
 Every archived message that stayed had a reason in the output. A few were linked to a message in Inbox or Drafts. The others are now in another folder than the one they were downloaded from, so prepare-cleanup could not confirm them. docs/archive.md lists this as a limit, and TASK-246 is about removing it.
 Trash after the first full run on mailbox.org (2026-12-31): about two hours later, a part of the moved messages was no longer in Trash. All of these were from before the current month, and newer messages that were moved in the same part of the run were still there. What erased them is unknown; it can be a setting of the server or a mail program. So Trash can lose older mail soon after a cleanup, and the time does not always count from the move. Each of these messages had been compared with its archived copy after the run. Criterion 7 stays open.
 
+Later look at Trash on mailbox.org (2026-12-31, about seven hours after the full run): by now every moved message with a date more than about a month in the past is gone from Trash, and every newer one is still there, without an exception on either side. So the time in Trash counts from the message date in this account. What erases them, a setting of the server or a mail program, is unknown. docs/archive.md now says this.
+
+iCloud on the same day, about eight hours after the two test moves: both messages are still in Trash, although they are years old. Too early for criterion 7; look again from 2027-01-02.
 <!-- SECTION:NOTES:END -->

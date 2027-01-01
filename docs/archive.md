@@ -610,6 +610,9 @@ removal, and after the provider empties Trash only the archived copy is left.
   except from Trash when automatic deletion is configured. Mail clients can
   apply their own deletion settings. There is no universal Trash retention
   interval. See [mailbox.org's retention policy](https://kb.mailbox.org/en/private/e-mail/will-e-mails-get-deleted-automatically/).
+  In one real account, messages with a date more than about a month in the past
+  were erased within hours after the move, and newer ones stayed. What erased them,
+  the server or a mail client, is unknown.
 - **iCloud:** Apple documents that messages in Trash are erased after 30 days, or
   sooner if another mail app is set to do so. Some users report that the 30 days
   count from the date of the message, so older mail would be erased soon after the
