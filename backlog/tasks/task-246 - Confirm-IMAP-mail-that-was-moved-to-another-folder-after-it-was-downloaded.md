@@ -1,7 +1,7 @@
 ---
 id: TASK-246
 title: Confirm IMAP mail that was moved to another folder after it was downloaded
-status: In Progress
+status: Done
 assignee: []
 created_date: '2027-01-01 00:16'
 updated_date: '2027-01-01 01:19'
