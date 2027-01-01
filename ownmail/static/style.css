@@ -361,8 +361,8 @@ span.ownmail-email-sender { pointer-events: none; }
 html.ownmail-dark #ownmail-email-content.ownmail-email-content-plain { background: transparent !important; color: var(--ownmail-text) !important; color-scheme: dark; }
 
 /* Settings and help use the same type and controls as the archive. */
-.ownmail-help-page, .ownmail-settings-page { max-width: 840px; margin: 0 auto; padding: var(--ownmail-space-5) var(--ownmail-space-6); }
-.ownmail-help-page h2, .ownmail-settings-page h2 { font-size: var(--ownmail-text-lg); font-weight: 600; letter-spacing: -.3px; margin: 0 0 var(--ownmail-space-4); }
+.ownmail-help-page, .ownmail-settings-page, .ownmail-unavailable-page { max-width: 840px; margin: 0 auto; padding: var(--ownmail-space-5) var(--ownmail-space-6); }
+.ownmail-help-page h2, .ownmail-settings-page h2, .ownmail-unavailable-page h2 { font-size: var(--ownmail-text-lg); font-weight: 600; letter-spacing: -.3px; margin: 0 0 var(--ownmail-space-4); }
 .ownmail-help-page h3 { font-size: var(--ownmail-text-md); font-weight: 500; margin: var(--ownmail-space-5) 0 var(--ownmail-space-2); }
 .ownmail-help-note { color: var(--ownmail-secondary); margin: 0 0 var(--ownmail-space-3); }
 .ownmail-help-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
@@ -486,7 +486,7 @@ html.ownmail-dark #ownmail-email-content.ownmail-email-content-plain { backgroun
     #ownmail-email-content.ownmail-email-content-plain { font-size: 17px; }
     .ownmail-attachments { margin-top: var(--ownmail-space-4); padding-top: var(--ownmail-space-3); }
     .ownmail-email-header-top h2 { font-size: 20px; }
-    .ownmail-help-page, .ownmail-settings-page { padding: var(--ownmail-space-4); }
+    .ownmail-help-page, .ownmail-settings-page, .ownmail-unavailable-page { padding: var(--ownmail-space-4); }
     .ownmail-help-table td { padding: var(--ownmail-space-3) var(--ownmail-space-1); }
     .ownmail-help-table td:first-child { width: 49%; }
     .ownmail-settings-field :is(input[type="text"], input[type="number"], textarea, select) { min-height: 44px; font-size: 16px; }

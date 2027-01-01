@@ -9,7 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 from lxml import html
 
-from tests import test_ui_shell
+from tests import test_email_contrast, test_ui_shell
 from tests.conftest import create_test_app, message_content, mock_archive_db
 
 shell_browser = test_ui_shell.shell_browser
@@ -493,6 +493,25 @@ def test_missing_reader_keeps_a_safe_return_view(reader, missing):
     assert b"ownmail-reader-unavailable" not in client.get("/raw/message").data
     unsafe = client.get("/email/message", query_string={"return_to": "https://foreign.test"})
     assert html.fromstring(unsafe.data).get_element_by_id("ownmail-back-to-results").get("href") == "/search"
+
+
+def test_missing_reader_keeps_its_text_off_the_edges(reader, browser_node):
+    client, archive = reader
+    archive.db.get_email_by_id.return_value = None
+    test_email_contrast.run_contrast_browser(
+        client.application,
+        browser_node,
+        "",
+        "",
+        """
+for (const width of [1180, 390]) {
+    await page.setViewportSize({width, height: 844});
+    const left = selector => page.locator(selector).evaluate(node => node.getBoundingClientRect().left);
+    assert(await left('#ownmail-reader-unavailable p') - await left('.ownmail-main') >= 12, `at ${width}`);
+}
+""",
+        rendered_page=client.get("/email/message").data.decode(),
+    )
 
 
 def test_reader_version_changes_when_the_message_file_changes(reader):
