@@ -51,13 +51,11 @@ def _confirm(archive_root, source, email_id, current, db_path, *, moved=False):
 def _only_copy(copies, unread):
     """Return the one message that the server has in place of an absent one, or hold with the reason."""
     if unread:
-        raise CleanupHold("Server copy is absent, and these folders could not be searched: " + ", ".join(unread))
+        raise CleanupHold("Server copy is absent, and these folders could not be fully searched: " + ", ".join(unread))
     if not copies:
         raise CleanupHold("Server copy is absent")
     if len(copies) > 1:
         raise CleanupHold(f"Server copy is absent, and other folders have {len(copies)} copies: " + _folders(copies))
-    if not copies[0].download_allowed:
-        raise CleanupHold("Moved to a folder that the source excludes: " + _folders(copies))
     return copies[0]
 
 
@@ -74,6 +72,8 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
     summary = {"checked": 0, "confirmed": 0, "ready": 0, "held": 0, "errors": 0, "interrupted": False}
 
     def emit(email_id, status, reason=None):
+        if email_id:
+            summary["checked"] += 1
         if report:
             report(email_id, status, reason, summary)
 
@@ -127,6 +127,7 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
         for owned, (copies, unread) in zip(absent, provider.find_copies([owned.raw for owned in absent])):
             if proven and not copies:
                 ready(owned.email_id)  # Most likely, an earlier cleanup moved it
+                settled.append(True)
                 continue
             try:
                 current = _only_copy(copies, unread)
@@ -146,7 +147,6 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
         batch, absent = [], []
         try:
             for email_id in iter_candidate_ids(archive_root, source, db_path=db_path):
-                summary["checked"] += 1
                 try:
                     owned = verify_local(archive_root, source, email_id, db_path=db_path)
                 except UnconfirmedCopy as unconfirmed:
@@ -159,7 +159,8 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
                     else:
                         ready(email_id)
                 if len(absent) == provider.live_batch_size:
-                    follow(absent, proven=True)
+                    if not any(follow(absent, proven=True)):
+                        raise LiveLookupError("None of the last messages could be checked")
                     absent = []
                 if len(batch) == provider.live_batch_size:
                     if not compare(batch):
@@ -170,6 +171,12 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
         follow(absent, proven=True)
         if batch:
             compare(batch)
+        if provider.unread_folders:
+            names = ", ".join(sorted(provider.unread_folders))
+            fail(
+                None,
+                f"Messages that were moved can be missed, because these folders could not be fully searched: {names}",
+            )
     except KeyboardInterrupt:
         summary["interrupted"] = True
     except (CleanupHold, LiveLookupError, ConnectionLost) as error:

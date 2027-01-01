@@ -60,6 +60,7 @@ class _FolderState:
     unfinished: bool = False
     uncertain: bool = False
     marked_trash: bool = False  # The server itself calls it Trash and nothing else; the role can come from the name
+    marked_all: bool = False  # The same for a folder that shows the mail of all folders
 
 
 def _unquote(value):
@@ -105,6 +106,7 @@ def _folders(provider):
             "\\scheduled" in attributes,
             bool(unknown),
             "\\trash" in attributes and current_roles == {roles.TRASH},
+            "\\all" in attributes,
         )
     if set(provider._active_exclude_folders) - found.keys():
         raise LiveLookupError("An Active exclusion names an unavailable IMAP folder")

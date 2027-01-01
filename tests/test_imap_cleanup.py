@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ownmail import sidecar
+from ownmail import cli, sidecar
 from ownmail.archive import EmailArchive
 from ownmail.cleanup import run_cleanup
 from ownmail.cleanup_prepare import prepare_cleanup
@@ -76,7 +76,11 @@ class Mailbox:
         return "OK", [self.features.encode()]
 
     def list(self):
-        return "OK", [f'({flags}) "/" "{name}"'.encode() for name, flags in self.attributes.items()]
+        self.untagged_responses.pop("NO", None)
+        return self.transform("list", ("OK", self._list()))
+
+    def _list(self):
+        return [f'({flags}) "/" "{name}"'.encode() for name, flags in self.attributes.items()]
 
     def select(self, folder, readonly):
         name = folder[1:-1]
@@ -139,7 +143,7 @@ class Mailbox:
             raw, flags = self.folders[self.selected][uid]
             if "HEADER.FIELDS" in fields:
                 names = re.search(r"FIELDS \(([^)]*)\)", fields)[1].lower().split()
-                header = raw.split(b"\r\n\r\n")[0].split(b"\r\n")
+                header = re.split(rb"\r\n(?![ \t])", raw.split(b"\r\n\r\n")[0])
                 kept = [line for line in header if line.split(b":")[0].decode().lower() in names]
                 raw = b"".join(line + b"\r\n" for line in kept) + b"\r\n"
                 metadata = f"1 (UID {uid} BODY[HEADER.FIELDS ({' '.join(names).upper()})]"
@@ -405,8 +409,11 @@ def test_ordinary_folders_are_searched_for_drafts_again_after_a_while(archive, m
         lambda rows: [(rows[0][0].replace(b"UID ", b"ID "), rows[0][1]), *rows[1:]],
         lambda rows: [(rows[0][0].replace(b"UID 2", b"UID 9"), rows[0][1]), *rows[1:]],
         lambda rows: [*rows, (rows[0][0][:-4] + b"{2}", b"\r\n"), b")"],
-        lambda rows: [b'1 (BODY[HEADER.FIELDS (REFERENCES)] "")', b"2 (UID 2 FLAGS ())", *rows[2:]],
-        lambda rows: [b"1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] NIL)", *rows[2:]],
+        lambda rows: [rows[0][0].replace(b"UID 2 ", b"")[:-4] + b'"")', b"2 (UID 2 FLAGS ())", *rows[2:]],
+        lambda rows: [(rows[0][0].replace(b"UID 2 ", b""), rows[0][1]), b"2 (UID 2 FLAGS ())", *rows[2:]],
+        lambda rows: [rows[0][0][:-4] + b"NIL)", *rows[2:]],
+        lambda rows: [(rows[0][0].replace(b" REFERENCES", b""), rows[0][1]), *rows[1:]],
+        lambda rows: [(re.sub(rb"HEADER[^]]*", b"TEXT", rows[0][0]), rows[0][1]), *rows[1:]],
     ],
 )
 def test_unread_inbox_headers_hold_everything(archive, damage):
@@ -431,8 +438,8 @@ def test_unread_inbox_headers_hold_everything(archive, damage):
 @pytest.mark.parametrize(
     "row",
     [
-        b'1 (UID 2 BODY[HEADER.FIELDS (REFERENCES)] "")',
-        b'1 (BODY[HEADER.FIELDS ()] "" UID 2)',
+        b'1 (UID 2 BODY[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)] "")',
+        b'1 (BODY[HEADER.FIELDS ("in-reply-to" "message-id" "references")] "" UID 2)',
     ],
 )
 def test_inbox_message_without_link_headers_can_be_answered_with_an_empty_string(archive, row):
@@ -1132,6 +1139,8 @@ def test_message_that_moves_again_is_confirmed_again(archive, mailbox, owned):
 
 
 ABSENT = "Server copy is absent"
+UNREAD = "these folders could not be fully searched: "
+MISSED = "Messages that were moved can be missed, because " + UNREAD
 ACTIVE = "Server message is Active, discarded, or unconfirmed"
 
 
@@ -1195,8 +1204,156 @@ def test_folder_that_cannot_be_read_is_named_while_a_second_copy_could_be_there(
 
     mailbox.before = fail
     before = files(archive.archive_dir)
-    assert prepare(archive, mailbox)[1] == [("held", ABSENT + ", and these folders could not be searched: Work")]
+    assert prepare(archive, mailbox)[1] == [("held", f"{ABSENT}, and {UNREAD}Work"), ("error", MISSED + "Work")]
     assert files(archive.archive_dir) == before
+
+
+@pytest.mark.parametrize("change", ["refused", "incomplete", "erased", "message moves", "folder is renamed"])
+def test_moved_message_that_can_be_in_an_unread_folder_is_an_error(archive, mailbox, owned, change):
+    """An absent message with a proof is normally no news, because cleanup itself moves these."""
+    moved = refile(mailbox)
+    other = mailbox.add("Projects", mail("other"))
+
+    def before(command, args):
+        if command == "select" and args[0] == "Projects" and change == "refused":
+            raise imaplib.IMAP4.error("NO")
+        if command == "search" and mailbox.selected == "Projects" and change == "erased":
+            mailbox.untagged_responses["EXPUNGE"] = [b"1"]
+        if command == "fetch" and mailbox.selected == "Projects" and "BODY.PEEK[]" in args[1]:
+            if change == "message moves":
+                mailbox.add("Sent", mailbox.folders["Projects"].pop(moved)[0])
+
+    def after(command, args):
+        if command == "fetch" and mailbox.selected == "Projects" and "HEADER" in args[1]:
+            if change == "folder is renamed":
+                mailbox.folders["Renamed"] = mailbox.folders["Projects"]
+                mailbox.folders["Projects"] = {}
+                mailbox.validity["Projects"] = "11"
+
+    mailbox.before, mailbox.after = before, after
+    if change == "incomplete":
+        mailbox.transform = lambda command, answer: (
+            ("OK", [str(other).encode()]) if command == "search" and mailbox.selected == "Projects" else answer
+        )
+    metadata = sidecar.read_metadata(owned)
+    proven = "confirmed" in metadata or "capture" in metadata
+    expected = ("ready", None) if proven else ("held", f"{ABSENT}, and {UNREAD}Projects")
+    result, events = prepare(archive, mailbox)
+    assert events == [expected, ("error", MISSED + "Projects")]
+    assert (result["checked"], result["errors"]) == (1, 1)
+    assert sidecar.read_metadata(owned) == metadata
+
+
+def test_original_folder_that_cannot_be_read_is_an_error(archive, mailbox, owned):
+    refile(mailbox)
+
+    def refuse(command, args):
+        if command == "select" and args[0] == "Archive":
+            raise imaplib.IMAP4.error("NO")
+
+    mailbox.before = refuse
+    metadata = sidecar.read_metadata(owned)
+    proven = "confirmed" in metadata or "capture" in metadata
+    assert prepare(archive, mailbox)[1] == (
+        [("ready", None), ("error", MISSED + "Archive")]
+        if proven
+        else [("error", "The server could not return this message")]
+    )
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_folder_list_with_a_warning_stops_the_preparation(archive, mailbox, owned, number):
+    """The first list is for the check of the account. The search reads a new one, because folders can change."""
+    refile(mailbox)
+    lists = []
+
+    def warn(command, answer):
+        if command == "list":
+            lists.append(command)
+            if len(lists) >= number:
+                return warned(mailbox, answer)
+        return answer
+
+    mailbox.transform = warn
+    reason = "The IMAP server gave a warning with the folder list, so a folder can be missing"
+    assert prepare(archive, mailbox)[1] == [("error", reason)]
+
+
+def test_folder_that_appears_during_the_run_is_searched(archive, mailbox, owned):
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    provider.verify_cleanup_account = lambda: refile(mailbox, "New")
+    assert prepare_cleanup(archive.archive_dir, source(provider), provider)["confirmed"] == 1
+
+
+def test_folder_that_is_only_named_all_mail_is_searched(archive, mailbox, owned):
+    refile(mailbox, "All Mail")
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to All Mail")]
+    assert clean(archive, mailbox)[1] == [("held", "The folder shows messages of other folders")]
+    mailbox.add("Projects", mail("older"))
+    refile(mailbox, "Work", source="All Mail")
+    mailbox.add("All Mail", mail("older"))
+    assert prepare(archive, mailbox)[1] == [
+        ("held", ABSENT + ", and other folders have 3 copies: All Mail, Projects, Work")
+    ]
+
+
+def test_message_erased_while_its_folder_is_listed_does_not_keep_the_others_from_being_found(archive, mailbox, owned):
+    refile(mailbox)
+    erased = mailbox.add("Projects", mail("other"))
+
+    def erase(command, args):
+        if command == "fetch" and "HEADER" in args[1] and mailbox.selected == "Projects":
+            mailbox.folders["Projects"].pop(erased, None)
+
+    mailbox.before = erase
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+
+
+def test_folder_that_is_excluded_after_the_confirmation_holds_the_message(archive, mailbox, owned):
+    refile(mailbox)
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+    reason = "Moved to a folder that the source excludes: Projects"
+    assert clean(archive, mailbox, exclude_folders=["Projects"])[1] == [("held", reason)]
+    assert mailbox.changes() == []
+
+
+@pytest.fixture
+def run_command(archive, mailbox, monkeypatch, capsys):
+    """Run a command with the real connection function, a config and this server; return what it prints."""
+
+    def run(*args, **settings):
+        secret = {"auth": {"secret_ref": "keychain:imap-password/reader@example.test"}}
+        config = {**source(connect(mailbox)), **secret, "allow_cleanup": True, **settings}
+        monkeypatch.setattr(
+            cli, "load_config", lambda *_: {"archive_root": str(archive.archive_dir), "sources": [config]}
+        )
+        monkeypatch.setattr(cli, "KeychainStorage", MagicMock())
+        monkeypatch.setattr(ImapProvider, "authenticate", lambda provider: setattr(provider, "_conn", mailbox))
+        monkeypatch.setattr(ImapProvider, "close", lambda provider: None)
+        monkeypatch.setattr("sys.argv", ["ownmail", *args, "--source", "mail"])
+        cli.main()
+        return capsys.readouterr().out
+
+    return run
+
+
+def test_commands_hold_a_moved_message_in_an_excluded_folder(mailbox, owned, run_command):
+    refile(mailbox)
+    excluded = {"exclude_folders": ["Projects"]}
+    reason = "Moved to a folder that the source excludes: Projects"
+    assert reason in run_command("prepare-cleanup", **excluded)
+    assert "Moved to Projects" in run_command("prepare-cleanup")
+    assert reason in run_command("cleanup", "--apply", **excluded)
+    assert mailbox.changes() == []
+
+
+def test_commands_see_a_linked_message_in_an_excluded_folder(archive, mailbox, run_command):
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.add("Drafts", mail("reply", in_reply_to="<filed@example.test>"))
+    assert "Linked to a message in Inbox or Drafts" in run_command("cleanup", "--apply", exclude_folders=["Drafts"])
+    assert mailbox.changes() == []
 
 
 def test_folder_that_shows_mail_of_other_folders_adds_no_second_copy(archive, mailbox, owned):
@@ -1224,6 +1381,26 @@ def test_capture_in_a_rebuilt_folder_is_not_taken_for_a_moved_one(archive, mailb
     assert prepare(archive, mailbox)[1] == [("ready", None)]
 
 
+@pytest.mark.parametrize("unfolds", [False, True])
+@pytest.mark.parametrize("name", ["message_id", "references", "date"])
+def test_moved_message_with_a_header_on_two_lines_is_found(archive, mailbox, name, unfolds):
+    value = "Mon, 01 Jan 2024\r\n 12:00:00 +0000" if name == "date" else "\r\n <one@example.test>"
+    mailbox.add("Archive", mail("filed", **{name: value}))
+    capture(archive, mailbox)
+    refile(mailbox)
+
+    def unfold(command, answer):
+        if command != "fetch" or b"HEADER" not in answer[1][0][0]:
+            return answer
+        [(metadata, raw), end] = answer[1]
+        raw = raw.replace(b"\r\n ", b" ")
+        return "OK", [(re.sub(rb"\{.*", b"{%d}" % len(raw), metadata), raw), end]
+
+    if unfolds:
+        mailbox.transform = unfold
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")]
+
+
 @pytest.mark.parametrize("headers", [{}, {"date": "Tue, 02 Jan 2024 12:00:00 +0000"}])
 def test_moved_message_without_a_message_id_is_found_by_its_contents(archive, mailbox, headers):
     raw = mail("older", message_id=None)
@@ -1233,6 +1410,67 @@ def test_moved_message_without_a_message_id_is_found_by_its_contents(archive, ma
     assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Work")]
     read = [command for command in mailbox.commands if command[0] == "fetch" and "BODY.PEEK[]" in command[3]]
     assert [folder for _, folder, *_ in read] == (["Work"] if headers else ["Projects", "Work"])
+
+
+def test_messages_with_equal_headers_are_read_in_batches(archive, mailbox, monkeypatch):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 2)
+    for number in range(3):
+        raw = mail("same", message_id=None) + b" %d" % number
+        save_legacy(archive, connect(mailbox), f"Archive:{number + 1}", labels=("Archive",), raw=raw)
+    for number in range(5):
+        mailbox.add("Projects", mail("same", message_id=None) + b" %d" % number)
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")] * 3
+    read = [command[2].split(",") for command in mailbox.commands if "BODY.PEEK[]" in command[-1]]
+    assert [len(uids) for uids in read] == [2, 2, 1, 1]  # Then only the one that the last copy needs
+
+
+@pytest.mark.parametrize("name", ["Archive:1", "imap:W10="])
+def test_capture_with_a_damaged_id_does_not_stop_the_others(archive, mailbox, name):
+    mailbox.add("Archive", mail("damaged"))
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    (path,) = [
+        archive.archive_dir / file for _, file in owned_rows(archive) if b"damaged" in files(archive.archive_dir)[file]
+    ]
+    metadata = sidecar.read_metadata(path)
+    metadata["capture"]["provider_id"] = name
+    sidecar.write_metadata(path, metadata)
+    assert sorted(prepare(archive, mailbox)[1]) == [
+        ("held", "Capture identity is not an IMAP message"),
+        ("ready", None),
+    ]
+
+
+def test_many_messages_that_cleanup_moved_do_not_stop_the_preparation(archive, mailbox, monkeypatch):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    capture(archive, mailbox)
+    assert clean(archive, mailbox)[0]["trashed"] == 2
+    mailbox.commands.clear()
+    assert prepare(archive, mailbox)[1] == [("ready", None)] * 2
+
+
+@pytest.mark.parametrize("error", [OSError(28, "No space left on device"), KeyboardInterrupt()])
+def test_proofs_that_cannot_be_saved_stop_the_run(archive, mailbox, monkeypatch, error):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    capture(archive, mailbox)
+    for uid in list(mailbox.folders["Archive"]):
+        mailbox.add("Projects", mailbox.folders["Archive"].pop(uid)[0])
+    monkeypatch.setattr(sidecar, "write_metadata", MagicMock(side_effect=error))
+    result, events = prepare(archive, mailbox)
+    stopped = isinstance(error, KeyboardInterrupt)
+    assert events == (
+        []
+        if stopped
+        else [
+            ("error", "The proof could not be saved: No space left on device"),
+            ("error", "None of the last messages could be checked"),
+        ]
+    )
+    assert (result["checked"], result["interrupted"]) == (0 if stopped else 1, stopped)
 
 
 @pytest.mark.parametrize(
@@ -1282,8 +1520,12 @@ def test_folders_are_listed_once_for_all_messages_that_moved(archive, mailbox, m
     assert all("," not in uids for _, _, uids, fields in fetched if "BODY.PEEK[]" in fields)
 
 
-def test_lost_connection_stops_the_search_for_moved_messages(archive, mailbox, owned):
-    refile(mailbox)
+def test_lost_connection_stops_the_search_for_moved_messages(archive, mailbox, monkeypatch, owned):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    mailbox.add("Archive", mail("second"))
+    capture(archive, mailbox)
+    for uid in list(mailbox.folders["Archive"]):
+        mailbox.add("Projects", mailbox.folders["Archive"].pop(uid)[0])
 
     def lose(command, args):
         if command == "fetch" and "HEADER" in args[1]:
@@ -1291,5 +1533,4 @@ def test_lost_connection_stops_the_search_for_moved_messages(archive, mailbox, o
 
     mailbox.before = lose
     result, events = prepare(archive, mailbox)
-    assert (result["confirmed"], result["errors"]) == (0, 1)
-    assert events[-1] == ("error", "The connection was lost")
+    assert (result["checked"], events) == (0, [("error", "The connection was lost")])

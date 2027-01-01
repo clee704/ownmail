@@ -26,6 +26,8 @@ class ImapCleanup:
         self._checked = {}  # Ordinary folder -> when its flags were last searched
         self._uids = {}  # Folder -> its UIDVALIDITY and UIDs when has_left first asked about it
         self._places = None  # What _traits returns -> IDs of the messages with it, and the folders not read
+        self._digests = {}  # ID -> SHA-256 of the messages that find_copies read
+        self.unread = set()  # Folders in which has_left or find_copies could not look
 
     def verify(self):
         """Require a server that can move one message to a Trash folder without erasing another."""
@@ -36,7 +38,7 @@ class ImapCleanup:
             raise LiveLookupError("This is a Gmail account; cleanup needs host: imap.gmail.com in its source")
         if "UIDPLUS" not in features:
             raise LiveLookupError("The IMAP server cannot confirm a move to Trash: it does not list UIDPLUS")
-        check_folders(live_imap._folders(self._provider))
+        check_folders(self._list_folders())
         self._features = features
 
     def check(self, result):
@@ -53,7 +55,7 @@ class ImapCleanup:
         contents as long as its UID, so only headers of new messages are read.
         """
         found = set()
-        folders = live_imap._folders(self._provider)
+        folders = self._list_folders()
         check_folders(folders)
         for folder, state in folders.items():
             if state.roles & {roles.TRASH, roles.SPAM}:
@@ -65,18 +67,30 @@ class ImapCleanup:
             found.update(*self._read_folder(folder, state).values())
         return frozenset(found)
 
-    def _read_folder(self, folder, state):
+    def _list_folders(self):
+        folders = live_imap._folders(self._provider)
+        if self._provider._conn.untagged_responses.get("NO"):
+            raise LiveLookupError("The IMAP server gave a warning with the folder list, so a folder can be missing")
+        return folders
+
+    def _list_messages(self, folder):
+        """Return the UIDVALIDITY of a folder and the UIDs of all its messages."""
         provider = self._provider
         validity = live_imap._select(provider, folder)
+        uids = live_imap._uids(provider, complete=True)
+        # Mail can arrive during the search, so use the latest count. It proves nothing if
+        # mail was also erased, because the list can then have a UID that is gone.
+        count = provider._conn.response("EXISTS")[1][-1]
+        erased = provider._conn.response("EXPUNGE")[1] != [None]
+        if erased or not isinstance(count, bytes) or len(uids) < int(count):
+            raise LiveLookupError("IMAP search is incomplete")
+        return validity, uids
+
+    def _read_folder(self, folder, state):
         if is_active(state):
-            uids = live_imap._uids(provider, complete=True)
-            # Mail can arrive during the search, so use the latest count. It proves nothing if
-            # mail was also erased, because the list can then have a UID that is gone.
-            count = provider._conn.response("EXISTS")[1][-1]
-            erased = provider._conn.response("EXPUNGE")[1] != [None]
-            if erased or not isinstance(count, bytes) or len(uids) < int(count):
-                raise LiveLookupError("IMAP search is incomplete")
+            validity, uids = self._list_messages(folder)
         else:
+            validity = live_imap._select(self._provider, folder)
             uids = self._flagged_uids(folder, validity, state)
         known_validity, known = self._identifiers.get(folder, (None, {}))
         if known_validity != validity:
@@ -118,10 +132,15 @@ class ImapCleanup:
             for index, item in enumerate(data):
                 # A server may send the UID after the headers instead
                 rest = data[index + 1] if index + 1 < len(data) and isinstance(data[index + 1], bytes) else b""
+                if re.match(rb"[0-9]+ \(", rest):
+                    rest = b""  # It starts the answer for another message
                 if isinstance(item, bytes) and re.search(rb"\bBODY\[HEADER\.FIELDS [^\]]*\] \"\"", item):
                     item, rest = (item + b" {0}", b""), b""  # None of the headers, and no literal
                 if not isinstance(item, tuple):
                     continue
+                section = re.search(rb"\bBODY\[HEADER\.FIELDS \(([^)]*)\)\]", item[0])
+                if section is None or set(section[1].upper().replace(b'"', b"").split()) != set(names.encode().split()):
+                    raise LiveLookupError("IMAP message headers are incomplete")
                 uid = re.search(rb"\bUID ([1-9][0-9]*)\b", item[0]) or re.search(rb"\bUID ([1-9][0-9]*)\b", rest)
                 size = re.search(rb"\{([0-9]+)\}$", item[0])
                 if uid is None or size is None or int(size[1]) != len(item[1]):
@@ -134,16 +153,17 @@ class ImapCleanup:
         return found
 
     def has_left(self, message_id):
-        """Whether the folder no longer has the message. A folder that cannot tell, or was rebuilt, counts as no."""
+        """Whether the folder no longer has the message. No if it was rebuilt or, as unread tells, not read."""
         provider = self._provider
         folder, validity, uid = live_imap._locator(message_id)
         if folder not in provider._live_folders:
             return True
         if folder not in self._uids:
             try:
-                self._uids[folder] = live_imap._select(provider, folder), set(live_imap._uids(provider, complete=True))
+                self._uids[folder] = self._list_messages(folder)
             except (LiveLookupError, imaplib.IMAP4.error):
-                self._uids[folder] = None, set()
+                self._uids[folder] = None, ()
+                self.unread.add(folder)
         current, uids = self._uids[folder]
         return current == validity and uid not in uids
 
@@ -155,33 +175,52 @@ class ImapCleanup:
         if self._places is None:
             self._places = self._list_places()
         places, unread = self._places
+        digests = [hashlib.sha256(raw).digest() for raw in contents]
         candidates = [places.get(_traits(raw), []) for raw in contents]
-        current = live_imap.read_messages(self._provider, list(dict.fromkeys(sum(candidates, []))))
+        current = self._read_same(dict.fromkeys(sum(candidates, [])), set(digests))
         found = []
-        for raw, message_ids in zip(contents, candidates):
-            failed = {live_imap._locator(each)[0] for each in message_ids if isinstance(current[each], Exception)}
-            digest = hashlib.sha256(raw).digest()
-            messages = [current[each] for each in message_ids if isinstance(current[each], LiveMessage)]
-            same = [message for message in messages if hashlib.sha256(message.raw).digest() == digest]
+        for digest, message_ids in zip(digests, candidates):
+            # A message that is gone since the listing can be in another folder now
+            failed = {live_imap._locator(each)[0] for each in message_ids if each not in self._digests}
+            same = [current[each] for each in message_ids if self._digests.get(each) == digest]
+            self.unread |= failed
             found.append((same, sorted(unread | failed)))
+        return found
+
+    def _read_same(self, message_ids, digests):
+        """Return the messages with these digests. Keep no others, because many can have the same headers."""
+        wanted = [each for each in message_ids if self._digests.get(each) in {None, *digests}]
+        found = {}
+        for offset in range(0, len(wanted), self._provider.live_batch_size):
+            batch = wanted[offset : offset + self._provider.live_batch_size]
+            for message_id, message in live_imap.read_messages(self._provider, batch).items():
+                self._digests.pop(message_id, None)
+                if isinstance(message, LiveMessage):
+                    digest = self._digests[message_id] = hashlib.sha256(message.raw).digest()
+                    if digest in digests:
+                        found[message_id] = message
         return found
 
     def _list_places(self):
         """List all messages once by headers that are equal if the contents are."""
         provider = self._provider
         places, unread = {}, set()
-        for folder, state in provider._live_folders.items():
-            if state.roles & {roles.TRASH, roles.SPAM} or is_view(provider, folder):
+        for folder, state in self._list_folders().items():
+            # A folder with a name such as All Mail can also be an ordinary one
+            if state.roles & {roles.TRASH, roles.SPAM} or state.marked_all or folder in provider._status_folders:
                 continue
-            try:
-                validity = live_imap._select(provider, folder)
-                uids = live_imap._uids(provider, complete=True)
-                found = self._fetch_headers(uids, f"{_LINK_HEADERS} DATE", _traits)
-            except (LiveLookupError, imaplib.IMAP4.error):
+            for _ in range(2):  # Again if it fails, as it does when a message is erased in between
+                try:
+                    validity, uids = self._list_messages(folder)
+                    found = self._fetch_headers(uids, f"{_LINK_HEADERS} DATE", _traits)
+                except (LiveLookupError, imaplib.IMAP4.error):
+                    continue
+                for uid, traits in found.items():
+                    places.setdefault(traits, []).append(live_imap._message_id(folder, validity, uid))
+                break
+            else:
                 unread.add(folder)
-                continue
-            for uid, traits in found.items():
-                places.setdefault(traits, []).append(live_imap._message_id(folder, validity, uid))
+        self.unread |= unread
         return places, unread
 
     def select_for_move(self, message_id):
@@ -255,7 +294,8 @@ class ImapCleanup:
 
 def _traits(raw):
     """Identify a message well enough to read few others. Some messages have no Message-ID, so use the date too."""
-    return message_identifiers(raw), tuple(map(str, BytesHeaderParser().parsebytes(raw).get_all("Date", [])))
+    dates = BytesHeaderParser().parsebytes(raw).get_all("Date", [])
+    return message_identifiers(raw), tuple(" ".join(str(date).split()) for date in dates)
 
 
 def is_view(provider, folder):

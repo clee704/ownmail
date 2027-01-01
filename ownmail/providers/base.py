@@ -174,6 +174,7 @@ class EmailProvider(ABC):
         return self.read_live_messages(provider_ids)
 
     follows_moves = False  # Whether has_left and find_copies work, for IDs that change when a message moves
+    unread_folders: frozenset[str] = frozenset()  # Where has_left or find_copies could not look
 
     def has_left(self, message_id: str) -> bool:
         """Whether the message is known to be gone from the place that its ID names."""

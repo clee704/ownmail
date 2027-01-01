@@ -51,5 +51,13 @@ To settle before building it:
 
 **A proven message that is nowhere else counts as ready,** because cleanup itself moves messages to Trash. A copy in another folder becomes the new place once the original is gone, so a message restored from Trash can be confirmed and moved again. docs/archive.md says so.
 
+**A folder that cannot be searched completely is an error at the end of the run.** A proven message that is nowhere else is no news, so without the error a moved one could be missed without a word. "Completely" means that the folder list has no warning, the search result has as many messages as the folder, and no message was erased in between. A folder that fails is tried once more.
+
+**exclude_folders** applies to a moved message in prepare-cleanup and again in cleanup. The commands did not pass this setting to the connection before; they do now, and messages linked to mail in an excluded folder are still held.
+
+**Three reviews** found the points above, and also: a message that left its folder between the listing and the reading was taken for a missing one; an answer without all requested headers was accepted; a damaged capture ID stopped the whole run; a full batch of proofs that could not be saved did not stop it. All are fixed, each with a test that fails without the fix.
+
+**Left as it is:** a folder that only has the name All Mail, without the mark from the server, is searched, and a message there can be confirmed, but cleanup holds it as before. A sidecar edited by hand to name another message with the same contents is accepted, because the contents are still checked. TASK-247 has two rare server answers that existed before this change.
+
 **Checked against real archives, read-only, with the sidecar writes replaced by a record:** on one server the run would confirm every moved message, and a separate comparison by size and contents found the same messages. On a second server, where nothing had moved, it would confirm none. No sidecar changed. A real cleanup of a moved message has not been done.
 <!-- SECTION:NOTES:END -->

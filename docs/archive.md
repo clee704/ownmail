@@ -363,18 +363,26 @@ message that left its place, also if it was confirmed before or has a newer capt
 It reads a few headers of all messages once, such as `Message-ID` and `Date`, and then
 compares the full contents of each message where they are the same. If exactly one
 message has the same contents, the `confirmed` entry records its new place, and `cleanup`
-checks that place as it checks any other. The archived labels stay as they are, because
+checks that place as it checks any other, and also that `exclude_folders` still does not
+have the folder. The archived labels stay as they are, because
 changes on the server after the download do not change the archive. An older message
 needs the folder that it was saved from as a label; the new folder is not added.
 
 The message stays held, and the reason names the folders, if:
 
 - Several messages have the same contents.
-- A folder could not be searched, because it could have a second copy.
+- A folder could not be searched completely, because it could have a second copy.
 - `exclude_folders` has the new folder.
 
 Messages that were already confirmed and are in no other folder count as confirmed without
 a further note, because `cleanup` itself moves messages to Trash.
+
+If a folder could not be searched completely, the run ends with an error that names it,
+because a moved message can be missed. Run the command again. This also happens if a
+message leaves its folder during the run.
+
+A message is not found if the server changed its contents, or if its headers are so damaged
+that ownmail and the server read them differently. It then stays on the server.
 
 Because only the contents count, a copy that you made in another folder becomes the
 message's new place once the original is gone, for example after a cleanup. If you

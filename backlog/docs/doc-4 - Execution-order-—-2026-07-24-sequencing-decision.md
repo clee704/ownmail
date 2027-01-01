@@ -341,6 +341,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzz | TASK-244 | medium | Follow-up to TASK-243, which must land first: an open list still waits for the schedule; decide where the checks run before starting |
 | 23zzzz | TASK-245 | low | Found in the review of the iCloud fix in TASK-236: a server warning or a flag update during a search can disturb the live view until the next refresh |
 | 23zzzzz | TASK-246 | medium | Found in the first full IMAP cleanup in TASK-236: mail moved to another folder after its download stays on the server |
+| 23zzzzzz | TASK-247 | low | Found in the reviews of TASK-246: two rare IMAP server answers, which existed before it |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

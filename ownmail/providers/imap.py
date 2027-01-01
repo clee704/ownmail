@@ -319,6 +319,10 @@ class ImapProvider(EmailProvider):
         """Check the server's cleanup support; the sign-in itself established the account."""
         self._cleanup.verify()
 
+    @property
+    def unread_folders(self):
+        return self._cleanup.unread if self.follows_moves else frozenset()
+
     def has_left(self, message_id):
         """Whether the folder in the ID no longer has the message."""
         return self._cleanup.has_left(message_id)
