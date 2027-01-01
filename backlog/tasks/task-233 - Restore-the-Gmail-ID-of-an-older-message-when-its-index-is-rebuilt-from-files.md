@@ -19,7 +19,7 @@ ordinal: 203000
 <!-- SECTION:DESCRIPTION:BEGIN -->
 When the database is lost, scan registers a message saved before captures recorded their identity under a local ID and the account in its From header. Its Gmail message ID and account are gone, so cleanup holds it and prepare-cleanup cannot look it up.
 
-prepare-cleanup (TASK-232) now writes the source, account and Gmail ID to the sidecar. scan can restore them from there, as it does for newer captures. Messages that were never confirmed stay as they are now.
+prepare-cleanup (TASK-232) now writes the source, account and Gmail ID to the sidecar. scan can restore them from there, as it does for newer captures. For IMAP mail that was moved after its download, `moved_from` in the same entry has the ID from the download (TASK-246). Messages that were never confirmed stay as they are now.
 
 Found by reading register_scanned_email in ownmail/archive.py during TASK-232; not reproduced.
 <!-- SECTION:DESCRIPTION:END -->

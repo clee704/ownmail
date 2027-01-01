@@ -4,7 +4,7 @@ title: Confirm IMAP mail that was moved to another folder after it was downloade
 status: In Progress
 assignee: []
 created_date: '2027-01-01 00:16'
-updated_date: '2027-01-01 01:14'
+updated_date: '2027-01-01 01:19'
 labels:
   - imap
   - cleanup
@@ -30,10 +30,26 @@ To settle before building it:
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 prepare-cleanup confirms a moved message when exactly one server message outside Trash and Junk has the same full contents
-- [ ] #2 A message with no such copy, with several, or with a folder that cannot be read stays held with a reason that says which
-- [ ] #3 Cleanup checks the new place as it checks any other, including the links to Inbox and Drafts
-- [ ] #4 The owned labels do not change without the user's decision
-- [ ] #5 The new place survives a rebuild of the index from the files
-- [ ] #6 docs/archive.md describes what is still not found
+- [x] #1 prepare-cleanup confirms a moved message when exactly one server message outside Trash and Junk has the same full contents
+- [x] #2 A message with no such copy, with several, or with a folder that cannot be read stays held with a reason that says which
+- [x] #3 Cleanup checks the new place as it checks any other, including the links to Inbox and Drafts
+- [x] #4 The owned labels do not change without the user's decision
+- [x] #5 The new place survives a rebuild of the index from the files
+- [x] #6 docs/archive.md describes what is still not found
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+**Labels (decided by the user):** the archived labels stay exactly as they are. An archived message is not updated from the server, so a move there only tells ownmail where the copy is now. The new folder is reported and never added, and there is no option to add it. An older copy still needs the folder it was saved from as a label.
+
+**Finding the new place:** the search lists a few headers (Message-ID, References, In-Reply-To, Date) of all folders once per run, except Trash, Junk and folders that only show other mail. They only narrow down what to read; the SHA-256 of the full contents decides. Date is in the list because reports that mail servers send can have no Message-ID.
+
+**Where it is kept:** in the `confirmed` entry of the sidecar, with the ID from the download as `moved_from`. Older copies, newer captures and messages confirmed before are all followed, also when they move again. An index made from the files finds the new place of a capture, and `ownmail rebuild` keeps that of an older copy. An older copy that is scanned into an empty database has lost its server ID in any case, which is TASK-233.
+
+**Gmail over IMAP is left out:** its messages stay in All Mail when their labels change.
+
+**A proven message that is nowhere else counts as ready,** because cleanup itself moves messages to Trash. A copy in another folder becomes the new place once the original is gone, so a message restored from Trash can be confirmed and moved again. docs/archive.md says so.
+
+**Checked against real archives, read-only, with the sidecar writes replaced by a record:** on one server the run would confirm every moved message, and a separate comparison by size and contents found the same messages. On a second server, where nothing had moved, it would confirm none. No sidecar changed. A real cleanup of a moved message has not been done.
+<!-- SECTION:NOTES:END -->
