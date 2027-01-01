@@ -111,4 +111,8 @@ Criterion 7 is still open. The moved message is much older than 30 days, so if i
 Second move on the real iCloud account, with the fix, one message approved by the maintainer (2026-12-31): cleanup reported it as trashed. It is gone from its folder, and Trash has one copy with the same contents and the original date. The same run went on to the message of the first move and reported it as absent, so a run no longer stops after a move. A separate read-only connection confirmed both. Trash now has two messages for the check of criterion 7, both much older than 30 days.
 
 First move on a real mailbox.org account, one message approved by the maintainer (2026-12-31): this server lists MOVE, so cleanup used UID MOVE and reported the message as trashed. It is gone from its folder, and Trash has one copy with the same contents and the original date. A second pass over the same message in that run reported it as absent. A separate read-only connection confirmed the result. Both ways to move a message have now worked on a real server.
+
+First full run on a real mailbox.org account, approved by the maintainer (2026-12-31): it finished without errors. A separate read-only connection then compared the folders before and after the run. Every message reported as trashed is in Trash with the archived contents and gone from its folder, no other message left a folder, and the local files are unchanged.
+
+Every archived message that stayed had a reason in the output. A few were linked to a message in Inbox or Drafts. The others are now in another folder than the one they were downloaded from, so prepare-cleanup could not confirm them. docs/archive.md lists this as a limit, and TASK-246 is about removing it.
 <!-- SECTION:NOTES:END -->
