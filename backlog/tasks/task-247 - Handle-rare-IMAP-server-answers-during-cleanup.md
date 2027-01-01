@@ -24,8 +24,9 @@ Findings from the reviews of TASK-246 and TASK-250. All existed before them, all
 - If a folder does not say whether it keeps the Draft flag, cleanup searches all its messages for drafts. It does not check that the search result is complete, so a linked draft could be missed. The search for moved messages compares the result with the message count of the folder.
 - An ordinary download looks for the UID only before the contents. If the server sends it after them, the message is reported as missing on each run.
 - An ordinary download trusts a search result that came with a warning. If the result lacks a message with a lower UID than another one in it, later downloads never ask for that message.
-- A search sends the UIDs of all messages in one line, and imaplib cannot read past a line of more than 1,000,000 bytes. A folder with about 125,000 messages can reach that, and then a download or a search for drafts fails. Lists that cleanup makes of whole folders are refused before the search (TASK-250). A higher limit alone is not enough, because results that are refused now would then be trusted without a check that they are complete.
+- A search sends the UIDs of all messages in one line, and imaplib cannot read past a line of more than 1,000,000 bytes. A folder with about 125,000 messages can reach that, and then a download, a search for drafts or the check of a large Inbox fails. Only the listing that cleanup uses to skip mail that is gone avoids this (TASK-250). A higher limit alone is not enough, because results that are refused now would then be trusted without a check that they are complete.
 - prepare-cleanup lists the headers of all folders once per run. If a folder was out of reach then and returns, a message in it can be confirmed at an identical copy in another folder. A message that was downloaded and moved after this list is reported as ready; the next run finds it.
+- Cleanup does not notice a warning that comes when it opens Inbox or Drafts, and neither does prepare-cleanup for the folders that it searches. If the message count is too low as well, a linked message could be missed.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
@@ -38,6 +39,7 @@ Findings from the reviews of TASK-246 and TASK-250. All existed before them, all
 - [ ] #6 A download does not move its position past messages that a search result with a warning can lack
 - [ ] #7 A folder whose search result is longer than imaplib accepts is downloaded and searched for drafts completely
 - [ ] #8 prepare-cleanup does not use a list of headers that is older than the return of a folder or than the message
+- [ ] #9 Cleanup and prepare-cleanup treat a folder as not read if the server gave a warning on opening it
 <!-- AC:END -->
 
 ## Implementation Notes

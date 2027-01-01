@@ -31,7 +31,7 @@ class CleanupServer(MailServer):
         if self.account_failure:
             raise self.account_failure
 
-    def has_left(self, message_id):
+    def is_absent(self, message_id):
         return False
 
     def check_thread_protection(self, message_id):
