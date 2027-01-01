@@ -352,6 +352,47 @@ only on the server, add it to the archived message or remove it on the server,
 then run the command again. Mail from `import`, and mail that `scan` added without
 a capture record, has no server message ID and stays held.
 
+#### Messages that were moved to another folder
+
+On an IMAP server other than Gmail, the folder and UID name a message, so they no longer
+find one that was moved to another folder after the download, or whose folder was
+renamed. `prepare-cleanup` looks for these messages in all folders except Trash, Junk
+and those that only show mail from other folders. It does this for every archived
+message that left its place, also if it was confirmed before or has a newer capture.
+
+It reads a few headers of all messages once, such as `Message-ID` and `Date`, and then
+compares the full contents of each message where they are the same. If exactly one
+message has the same contents, the `confirmed` entry records its new place, and `cleanup`
+checks that place as it checks any other, and also that `exclude_folders` still does not
+have the folder. This setting does not hold a message that never left the folder it was
+downloaded from. The archived labels stay as they are, because changes on the server after
+the download do not change the archive. An older message needs the folder that it was
+saved from as a label; the new folder is not added.
+
+The message stays held, and the reason names the folders, if:
+
+- Several messages have the same contents.
+- A folder could not be searched completely, because it could have a second copy.
+- `exclude_folders` has the new folder.
+
+Messages that were already confirmed and are in no other folder count as confirmed without
+a further note, because `cleanup` itself moves messages to Trash.
+
+If a folder could not be searched completely, the run ends with an error that names it,
+because a moved message can be missed. A message is reported as an error if the server
+could not return one that has the same headers, for example because it was moved during
+the run. In both cases, run the command again.
+
+A message is not found if the server changed its contents, or if its headers are so damaged
+that ownmail and the server read them differently. It then stays on the server.
+
+Because only the contents count, a copy that you made in another folder becomes the
+message's new place once the original is gone, for example after a cleanup. If you
+restore a message from Trash to another folder, the next `prepare-cleanup` also confirms
+it there, and `cleanup` can move it again.
+
+#### Stopping and continuing
+
 You can stop the command with Ctrl-C. The next run continues with the messages
 that are not confirmed yet. It stops when a full batch of messages fails (50 for the
 Gmail API, 25 for IMAP), for example without a network connection or free disk space.
@@ -449,9 +490,9 @@ leave another copy in Trash. If the copy method stops halfway, one of these can 
 
 On these servers, the following messages stay:
 
-- A message moved to another folder after it was archived. Its folder and UID no
-  longer name it.
-- Copies of an archived message in other folders. Cleanup moves only the copy
+- A message moved to another folder after it was archived, until `prepare-cleanup`
+  [finds its new place](#messages-that-were-moved-to-another-folder).
+- Copies of an archived message in other folders. Cleanup moves only the one
   that the archive recorded.
 - Messages from a folder that the server rebuilt with a new UIDVALIDITY.
 - Messages in a folder that only shows mail from other folders, such as one with

@@ -60,6 +60,7 @@ class _FolderState:
     unfinished: bool = False
     uncertain: bool = False
     marked_trash: bool = False  # The server itself calls it Trash and nothing else; the role can come from the name
+    marked_all: bool = False  # The same for a folder that shows the mail of all folders
 
 
 def _unquote(value):
@@ -105,6 +106,7 @@ def _folders(provider):
             "\\scheduled" in attributes,
             bool(unknown),
             "\\trash" in attributes and current_roles == {roles.TRASH},
+            "\\all" in attributes,
         )
     if set(provider._active_exclude_folders) - found.keys():
         raise LiveLookupError("An Active exclusion names an unavailable IMAP folder")
@@ -611,6 +613,14 @@ def _locator(message_id):
     return folder, validity, uid
 
 
+def is_message_id(value):
+    """Whether a value is a live ID, with a folder, UIDVALIDITY and UID."""
+    try:
+        return bool(_locator(value))
+    except (LiveLookupError, TypeError, ValueError):
+        return False
+
+
 def saved_locator(provider_id):
     """The folder, UIDVALIDITY and UID in "folder:uid" or "folder:uid@uidvalidity", or None for another ID."""
     match = re.fullmatch(r"(.+):([0-9]+)(?:@([0-9]+))?", provider_id, re.DOTALL)
@@ -619,10 +629,9 @@ def saved_locator(provider_id):
 
 def names_saved(message_id, provider_id):
     """Whether a live ID has the folder and UID of a saved one, and its UIDVALIDITY if that is known."""
-    try:
-        folder, validity, uid = _locator(message_id)
-    except (LiveLookupError, TypeError, ValueError):
+    if not is_message_id(message_id):
         return False
+    folder, validity, uid = _locator(message_id)
     return saved_locator(provider_id) in {(folder, validity, uid), (folder, None, uid)}
 
 

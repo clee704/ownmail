@@ -197,7 +197,7 @@ def imap_cli(cleanup_cli, monkeypatch):
 
 
 @pytest.mark.parametrize("args", [["prepare-cleanup"], ["cleanup"], ["cleanup", "--apply"]])
-def test_imap_commands_see_folders_that_downloads_skip(imap_cli, monkeypatch, args):
+def test_imap_commands_use_the_settings_of_the_source(imap_cli, monkeypatch, args):
     case = imap_cli
     apply = "--apply" in args
     case.source.update(exclude_folders=["Drafts"], active_exclude_folders=["INBOX"], port=1993)
@@ -218,6 +218,7 @@ def test_imap_commands_see_folders_that_downloads_skip(imap_cli, monkeypatch, ar
         host="imap.example.test",
         port=1993,
         source_name="mail",
+        exclude_folders=["Drafts"],
         allow_cleanup=apply,
     )
     case.imap.authenticate.assert_called_once_with()

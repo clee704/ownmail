@@ -732,13 +732,15 @@ def _connect_imap_for_cleanup(source: dict, *, apply: bool):
     if apply and not allowed:
         print(f"Error: To let cleanup move mail of source '{source['name']}', set allow_cleanup: true in the config.")
         return None
-    # No filters: a folder that downloads skip can hold a linked message
+    # exclude_folders only marks messages here. Cleanup still sees every folder, because one that
+    # downloads skip can hold a linked message.
     provider = ImapProvider(
         account=source["account"],
         keychain=KeychainStorage(),
         host=source["host"],
         port=source.get("port", 993),
         source_name=source["name"],
+        exclude_folders=source.get("exclude_folders"),
         allow_cleanup=apply and allowed,
     )
     try:

@@ -42,6 +42,8 @@ def test_valid_copy_returns_frozen_remote_identity_and_local_labels(owned):
         identity="gmail:abc",
         content_hash=sidecar.read_metadata(path)["capture"]["content_hash"],
         labels=("Saved",),
+        saved_id="abc",
+        raw=path.read_bytes(),
     )
     with pytest.raises(FrozenInstanceError):
         verified.identity = "other"

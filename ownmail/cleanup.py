@@ -20,6 +20,8 @@ def match_remote(owned, current):
         raise CleanupHold("Server message identity does not match the owned copy")
     if current.state != "eligible" or current.roles.intersection({roles.INBOX, roles.DRAFTS, roles.TRASH, roles.SPAM}):
         raise CleanupHold("Server message is Active, discarded, or unconfirmed")
+    if owned.moved and not current.download_allowed:
+        raise CleanupHold("Moved to a folder that the source excludes: " + ", ".join(current.labels))
     if not isinstance(current.raw, bytes) or hashlib.sha256(current.raw).hexdigest() != owned.content_hash:
         raise CleanupHold("Server contents do not match the owned copy")
 

@@ -423,3 +423,14 @@ def test_older_copy_that_cannot_be_confirmed_stays_held(archive, mailbox, folder
     save_legacy(archive, connect(mailbox), saved, labels=labels, raw=raw)
     assert prepare(archive, mailbox) == [("held", reason)]
     assert clean(archive, mailbox)[1][0][0] == "held"
+
+
+@pytest.mark.parametrize("proven,event", [(True, ("ready", None)), (False, ("held", "Server copy is absent"))])
+def test_absent_message_is_not_looked_for_in_label_folders(archive, mailbox, proven, event):
+    raw = mail("older")
+    uid = mailbox.put(raw, "Work")
+    save_legacy(archive, connect(mailbox), f"{ALL}:{uid}", labels=(ALL, "Work"), raw=raw)
+    if proven:
+        assert prepare(archive, mailbox) == [("confirmed", None)]
+    mailbox.messages[uid + 1] = mailbox.messages.pop(uid)
+    assert prepare(archive, mailbox) == [event]

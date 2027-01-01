@@ -173,6 +173,20 @@ class EmailProvider(ABC):
         """Read messages by the IDs that owned copies have in the index."""
         return self.read_live_messages(provider_ids)
 
+    follows_moves = False  # Whether has_left and find_copies work, for IDs that change when a message moves
+    unread_folders: frozenset[str] = frozenset()  # What has_left or find_copies could not list
+
+    def has_left(self, message_id: str) -> bool:
+        """Whether the message is known to be gone from the place that its ID names."""
+        raise LiveLookupError("Provider cannot tell whether a message was moved")
+
+    def find_copies(self, contents: list[bytes]) -> list[tuple[list[LiveMessage | Exception], list[str]]]:
+        """Find messages with exactly these contents, and name the folders that could not be searched.
+
+        An error stands for a message that can have these contents but could not be read.
+        """
+        raise LiveLookupError("Provider cannot tell whether a message was moved")
+
     def read_live_message(self, message_id: str) -> LiveMessage | None:
         """Read current state and content; None means confirmed absence."""
         raise LiveLookupError("Provider does not support live message lookup")
