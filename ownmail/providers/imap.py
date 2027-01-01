@@ -61,16 +61,21 @@ def _close_socket(conn: imaplib.IMAP4) -> None:
         pass
 
 
+_WARNINGS = ("BAD", "BA", "B", "N")  # What imaplib makes of BAD, BAd, Bad and No
+
+
 def _request(name: str):
     method = getattr(imaplib.IMAP4_SSL, name)
 
     @functools.wraps(method)
     def request(self, *args, **kwargs):
+        # Callers look for warnings under NO. imaplib reads only the capital letters of a name such as No,
+        # and keeps what it does not know until the next select.
+        for kind in _WARNINGS:
+            self.untagged_responses.pop(kind, None)
         try:
             result = method(self, *args, **kwargs)
-            # Callers look for warnings under NO. imaplib reads only the capital letters of a name such as
-            # No, and keeps what it does not know until the next select.
-            for kind in ("BAD", "N", "B"):
+            for kind in _WARNINGS:
                 if kind in self.untagged_responses:
                     self.untagged_responses.setdefault("NO", []).extend(self.untagged_responses.pop(kind))
             return result
@@ -188,12 +193,12 @@ def discover_role_folders(conn, wanted: frozenset[str]) -> list[str]:
 
 
 def _reported_size(data, index) -> int | None:
-    """The RFC822.SIZE that comes with the literal at this index of a FETCH answer."""
+    """The RFC822.SIZE that comes with the literal at this index of a FETCH answer, if it is clear."""
     rest = data[index + 1] if index + 1 < len(data) else None
-    # A server may send the size after the literal instead
-    size = re.compile(rb"RFC822\.SIZE (\d+)", re.IGNORECASE)
-    match = size.search(data[index][0]) or (size.search(rest) if isinstance(rest, bytes) else None)
-    return int(match.group(1)) if match else None
+    # A server may send the size after the literal instead. A flag can have the same name.
+    answer = data[index][0] + (rest if isinstance(rest, bytes) else b"")
+    sizes = {int(size) for size in re.findall(rb"RFC822\.SIZE (\d+)", answer, re.IGNORECASE)}
+    return sizes.pop() if len(sizes) == 1 else None
 
 
 @dataclass
@@ -1400,6 +1405,8 @@ class ImapProvider(EmailProvider):
                                     unproven[uid] = mid, item[1]
                                 fetched_uids.add(uid)
                 for uid, (mid, raw) in unproven.items():
+                    if mid in results:
+                        continue  # The server also sent a copy with the right size
                     cut_short = live_imap.is_cut_short(self._conn, uid, raw)
                     results[mid] = (None, [], live_imap.CUT_SHORT) if cut_short else (raw, None, None)
 

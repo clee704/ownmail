@@ -44,7 +44,9 @@ To settle before building it: some servers are known to give a wrong RFC822.SIZE
 
 **Order of the attributes:** the parser for full messages now also reads attributes after the contents, since a size can come there. This settles criterion 2 of TASK-247.
 
-**Lost connection:** if the connection ends during the extra request, an ordinary download keeps the other messages of the batch. Active mail loses the unfinished batch, as with any other request, and the next run gets it again.
+**Lost connection:** if the connection ends during the extra request, an ordinary download keeps the messages of the batch that needed no such request, and gets the others again on the next run. Active mail loses the unfinished batch, as with any other request, and the next run gets it again.
+
+**Contradictions:** if the answer with the contents has two different sizes, the size counts as missing. In Active mail, cleanup and prepare-cleanup, this is also so if the server sends the size in an answer of its own; an ordinary download ignores that answer. If a server sends a message twice in one answer, the copy with the right size is saved.
 
 **Reviews:** three reviews found that warnings named No or BAD were missed, that the answer to the extra request was not checked for the message and the number of bytes, that data from a refused request could disturb the next answer, and that a doubtful copy of a moved message could be ignored. All are fixed and tested. An answer that gives the UID only after the contents is filed in TASK-247 for ordinary downloads.
 <!-- SECTION:NOTES:END -->

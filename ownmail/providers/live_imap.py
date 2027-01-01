@@ -19,6 +19,7 @@ from ownmail.live import IdentityLost, LiveLookupError, LiveMessage, LiveSnapsho
 from ownmail.providers.base import ConnectionLost
 
 CUT_SHORT = "The IMAP server sent only the first part of the message"
+_WRONG_SIZE = "Server contents do not have the size that the server reports"
 _STRING = r'"(?:[^"\\]|\\.)*"|[^\s()"]+'
 _LIST = re.compile(r'^\(([^)]*)\) ("(?:[^"\\]|\\.)*"|NIL) (' + _STRING + r")$")
 _GMAIL_ROLES = {
@@ -32,10 +33,9 @@ _GMAIL_ROLES = {
 }
 # A server can report changed flags in any response, also those of messages that were not requested
 _FLAG_UPDATE = re.compile(rb"[1-9][0-9]* \((?:UID ([1-9][0-9]*) )?FLAGS \([^()]*\)(?: UID ([1-9][0-9]*))?\)")
-# A server can send the size apart from the rest. The message then counts as one without a size.
+# A server can send the size apart from the rest
 _SIZE_ALONE = re.compile(rb"[1-9][0-9]* \((?:UID [0-9]+ )?RFC822\.SIZE [0-9]+(?: UID [0-9]+)?\)", re.IGNORECASE)
-# The one byte at a position in a message. A server can quote a short string instead of counting it.
-_BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> (?:\{1\}|"(?:[^"\\]|\\.)")', re.IGNORECASE)
+_BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> "(?:[^"\\]|\\.)"', re.IGNORECASE)
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
 # \Archive marks a filing place, not a state; see roles.ROLES.
@@ -206,12 +206,14 @@ def is_cut_short(conn, uid, contents):
     if status != "OK" or not isinstance(data, list):
         return False
     for entry, rest in zip(data, [*data[1:], b""]):
-        if isinstance(entry, tuple) and len(entry[1]) == 1:
-            entry = entry[0] + (rest if isinstance(rest, bytes) else b"")
-        byte = _BYTE_AT.search(entry) if isinstance(entry, bytes) else None
+        if isinstance(entry, tuple) and len(entry[1]) == 1 and isinstance(rest, bytes):
+            # A server can count a string or quote it. imaplib gives what follows a counted one separately.
+            entry = re.sub(rb"\{[0-9]+\}$", b'"?"', entry[0]) + rest
+        byte = _BYTE_AT.search(entry) if isinstance(entry, bytes) and entry.endswith(b")") else None
         if byte and int(byte[1]) == len(contents):
             attributes = entry[: byte.start()] + entry[byte.end() :]
-            if re.search(rb"\bUID %d\b" % uid, attributes, re.IGNORECASE):
+            # A flag can have the name UID
+            if {int(found) for found in re.findall(rb"\bUID ([0-9]+)", attributes, re.IGNORECASE)} == {uid}:
                 return True
     return False
 
@@ -300,7 +302,7 @@ def _parse_message(provider, folder, validity, folder_state, entry, *, content=N
         if size:
             remaining = remaining[: size.start()] + remaining[size.end() :]
         if size is None or int(size[1]) != len(content):
-            doubt = "Server contents do not have the size that the server reports"
+            doubt = _WRONG_SIZE
     if remaining.strip():
         raise LiveLookupError("IMAP fetch attributes are malformed")
     current_roles = frozenset(current_roles)
@@ -363,6 +365,7 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     warned = raw and provider._conn.untagged_responses.get("NO")
     expected = {_message_id(folder, validity, uid): uid for uid in uids}
     found = {}
+    size_apart = None
     index = 0
     while index < len(data):
         entry = data[index]
@@ -372,6 +375,7 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
             index += 1
             continue
         if raw and isinstance(entry, bytes) and _SIZE_ALONE.fullmatch(entry):
+            size_apart = _WRONG_SIZE  # Not compared, so the whole answer is in doubt
             index += 1
             continue
         content = None
@@ -387,7 +391,7 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     for uid, message in found.items():
         if isinstance(message, Exception):
             continue
-        doubt = "The server gave a warning with the message contents" if warned else message.raw_doubt
+        doubt = "The server gave a warning with the message contents" if warned else message.raw_doubt or size_apart
         if doubt:
             cut_short = is_cut_short(provider._conn, uid, message.raw)
             found[uid] = LiveLookupError(CUT_SHORT) if cut_short else replace(message, raw_doubt=doubt)

@@ -402,7 +402,7 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
     )
 
 
-@pytest.mark.parametrize("warning", [b"NO", b"No", b"BAD", b"Bad"])
+@pytest.mark.parametrize("warning", [b"NO", b"No", b"BAD", b"BAd", b"Bad"])
 def test_a_warning_with_the_contents_is_noticed(server_for, authority, provider_for, warning):
     server = server_for(_certificate("localhost", authority))
     server.answer = lambda command: {
@@ -416,6 +416,18 @@ def test_a_warning_with_the_contents_is_noticed(server_for, authority, provider_
     assert provider.download_messages_batch(["First:5"]) == {"First:5": (None, [], CUT_SHORT)}
     with pytest.raises(RuntimeError, match=CUT_SHORT):
         provider.download_message("First:5")
+
+
+def test_a_warning_with_a_refused_request_does_not_count_for_the_next_one(server_for, authority, provider_for):
+    server = server_for(_certificate("localhost", authority))
+    server.answer = {b"UID FETCH 5 (FLAGS)": b"* No cannot read\r\nTAG BAD refused\r\n"}.get
+    provider = provider_for(server)
+    provider.authenticate()
+    provider._conn.select("First", readonly=True)
+    with pytest.raises(imaplib.IMAP4.error, match="refused"):
+        provider._conn.uid("fetch", "5", "(FLAGS)")
+    provider._conn.list()
+    assert "NO" not in provider._conn.untagged_responses
 
 
 def test_a_refused_request_leaves_nothing_in_the_next_answer(server_for, authority, provider_for, monkeypatch):

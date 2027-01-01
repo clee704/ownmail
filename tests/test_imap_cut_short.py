@@ -300,6 +300,9 @@ def test_other_forms_of_the_size(archive, server, active, form, requests):
         (("OK", [(b"1 (UID 1 BODY[]<5> {2}", b"xy"), b")"]), False),  # More than requested
         (("OK", [b'1 (UID 1 BODY[]<5> "xy")']), False),
         (("OK", [(b"1 (UID 1 BODY[]<5> {1}", b""), b")"]), False),
+        (("OK", [(b"1 (UID 1 BODY[]<5> {1}", b")"), b""]), False),  # Counted, but not sent
+        (("OK", [(b"1 (UID 1 BODY[]<5> {01}", b"x"), b")"]), True),
+        (("OK", [b'2 (UID 2 FLAGS (UID 1) BODY[]<5> "x")']), False),  # UID is also a valid flag
         (("OK", [(b"1 (UID 1 BODY[]<5> {0}", b""), b")"]), False),
         (("OK", [b'1 (UID 1 BODY[]<5> "")']), False),
         (("OK", [b"1 (UID 1 BODY[]<5> NIL)"]), False),
@@ -356,4 +359,61 @@ def test_connection_that_ends_during_the_check_keeps_the_rest_of_the_batch(archi
 
     server.rest = lose
     archive.backup(connect(server))
+    assert len(server.asked_for_more()) == 1
     assert saved(archive) == messages[1:]
+
+
+def test_two_sizes_that_differ_are_no_proof_of_a_whole_message(archive, server):
+    whole = long("filed")
+    uid = server.add("Archive", whole[:CUT])
+    capture(archive, server)
+    server.folders["Archive"][uid] = (whole, set())
+    server.sends, server.size, server.rest = CUT, lambda raw: CUT, nothing
+    ordinary = server._fetch
+
+    def fetch(uids, fields):
+        status, rows = ordinary(uids, fields)
+        apart = [b"1 (UID %d RFC822.SIZE %d)" % (uid, len(whole))] if "RFC822.SIZE" in fields else []
+        return status, apart + rows
+
+    server._fetch = fetch
+    assert clean(archive, server)[1] == [("held", WRONG_SIZE)]
+    assert server.changes() == []
+
+
+def test_download_does_not_take_the_size_from_a_flag(archive, server):
+    whole = long("filed")
+    server.add("Archive", whole)
+    server.sends = CUT
+    ordinary = server._fetch
+
+    def fetch(uids, fields):
+        status, rows = ordinary(uids, fields)
+        if "RFC822.SIZE" in fields:
+            rows = [(rows[0][0].replace(b"(", b"(FLAGS (rfc822.size %d) " % CUT, 1), rows[0][1]), rows[1]]
+        return status, rows
+
+    server._fetch = fetch
+    assert archive.backup(connect(server))["error_count"] == 1
+    with pytest.raises(RuntimeError, match=CUT_SHORT):
+        connect(server).download_message("Archive:1")
+
+
+@pytest.mark.parametrize("rest", [literal, nothing])
+def test_whole_copy_in_the_same_answer_is_saved(archive, server, rest):
+    whole = long("filed")
+    for raw in (whole, mail("other")):
+        server.add("Archive", raw)
+    server.rest = rest
+    ordinary = server._fetch
+
+    def fetch(uids, fields):
+        status, rows = ordinary(uids, fields)
+        if "RFC822.SIZE" in fields:
+            head = rows[0][0].replace(b"BODY[] {%d}" % len(whole), b"BODY[] {%d}" % CUT)
+            rows = [(head, whole[:CUT]), b")", *rows]
+        return status, rows
+
+    server._fetch = fetch
+    assert archive.backup(connect(server))["error_count"] == 0
+    assert saved(archive) == sorted([whole, mail("other")])
