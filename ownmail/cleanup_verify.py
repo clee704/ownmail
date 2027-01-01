@@ -273,8 +273,11 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
             or email_id != ArchiveDatabase.make_email_id(account, expected_id)
         ):
             raise CleanupHold("Capture identity does not match its index")
-        if source.get("type") == "imap" and not live_imap.is_message_id(capture["provider_id"]):
-            raise CleanupHold("Capture identity is not an IMAP message")
+        if source.get("type") == "imap" and not (
+            live_imap.is_message_id(capture["provider_id"])
+            and (capture["identity"] == capture["provider_id"] or capture["identity"].startswith("gmail:"))
+        ):
+            raise CleanupHold("Capture metadata does not name one IMAP message")
         owned = VerifiedCopy(
             email_id=email_id,
             filename=filename,

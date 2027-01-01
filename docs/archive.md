@@ -364,9 +364,10 @@ It reads a few headers of all messages once, such as `Message-ID` and `Date`, an
 compares the full contents of each message where they are the same. If exactly one
 message has the same contents, the `confirmed` entry records its new place, and `cleanup`
 checks that place as it checks any other, and also that `exclude_folders` still does not
-have the folder. The archived labels stay as they are, because
-changes on the server after the download do not change the archive. An older message
-needs the folder that it was saved from as a label; the new folder is not added.
+have the folder. This setting does not hold a message that is in the folder it was
+downloaded from. The archived labels stay as they are, because changes on the server after
+the download do not change the archive. An older message needs the folder that it was
+saved from as a label; the new folder is not added.
 
 The message stays held, and the reason names the folders, if:
 
@@ -378,8 +379,9 @@ Messages that were already confirmed and are in no other folder count as confirm
 a further note, because `cleanup` itself moves messages to Trash.
 
 If a folder could not be searched completely, the run ends with an error that names it,
-because a moved message can be missed. Run the command again. This also happens if a
-message leaves its folder during the run.
+because a moved message can be missed. A message is reported as an error if the server
+could not return one that has the same headers, for example because it was moved during
+the run. In both cases, run the command again.
 
 A message is not found if the server changed its contents, or if its headers are so damaged
 that ownmail and the server read them differently. It then stays on the server.

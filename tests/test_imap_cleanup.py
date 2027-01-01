@@ -412,6 +412,7 @@ def test_ordinary_folders_are_searched_for_drafts_again_after_a_while(archive, m
         lambda rows: [rows[0][0].replace(b"UID 2 ", b"")[:-4] + b'"")', b"2 (UID 2 FLAGS ())", *rows[2:]],
         lambda rows: [(rows[0][0].replace(b"UID 2 ", b""), rows[0][1]), b"2 (UID 2 FLAGS ())", *rows[2:]],
         lambda rows: [rows[0][0][:-4] + b"NIL)", *rows[2:]],
+        lambda rows: [(rows[0][0].replace(b")] {", b")]<0> {"), rows[0][1]), *rows[1:]],
         lambda rows: [(rows[0][0].replace(b" REFERENCES", b""), rows[0][1]), *rows[1:]],
         lambda rows: [(re.sub(rb"HEADER[^]]*", b"TEXT", rows[0][0]), rows[0][1]), *rows[1:]],
     ],
@@ -440,6 +441,7 @@ def test_unread_inbox_headers_hold_everything(archive, damage):
     [
         b'1 (UID 2 BODY[HEADER.FIELDS (MESSAGE-ID REFERENCES IN-REPLY-TO)] "")',
         b'1 (BODY[HEADER.FIELDS ("in-reply-to" "message-id" "references")] "" UID 2)',
+        b'1 (body[header.fields (message-id references in-reply-to)] "" UID 2)',
     ],
 )
 def test_inbox_message_without_link_headers_can_be_answered_with_an_empty_string(archive, row):
@@ -1085,10 +1087,12 @@ def owned(request, archive, mailbox):
 
 @pytest.mark.parametrize("change", ["move", "rename"])
 def test_moved_message_is_confirmed_at_its_new_place_and_then_cleaned_up(archive, mailbox, owned, change):
-    uid = refile(mailbox)
     if change == "rename":
+        (uid,) = mailbox.folders["Archive"]
         for table in (mailbox.folders, mailbox.attributes, mailbox.validity):
-            del table["Archive"]
+            table["Projects"] = table.pop("Archive")
+    else:
+        uid = refile(mailbox)
     assert clean(archive, mailbox)[1][0][0] == "held"
     before, metadata = files(archive.archive_dir), sidecar.read_metadata(owned)
 
@@ -1141,6 +1145,7 @@ def test_message_that_moves_again_is_confirmed_again(archive, mailbox, owned):
 ABSENT = "Server copy is absent"
 UNREAD = "these folders could not be fully searched: "
 MISSED = "Messages that were moved can be missed, because " + UNREAD
+UNREADABLE = ("error", "The server could not return a message with the same headers")
 ACTIVE = "Server message is Active, discarded, or unconfirmed"
 
 
@@ -1204,7 +1209,11 @@ def test_folder_that_cannot_be_read_is_named_while_a_second_copy_could_be_there(
 
     mailbox.before = fail
     before = files(archive.archive_dir)
-    assert prepare(archive, mailbox)[1] == [("held", f"{ABSENT}, and {UNREAD}Work"), ("error", MISSED + "Work")]
+    assert prepare(archive, mailbox)[1] == (
+        [UNREADABLE]
+        if command == "fetch message"
+        else [("held", f"{ABSENT}, and {UNREAD}Work"), ("error", MISSED + "Work")]
+    )
     assert files(archive.archive_dir) == before
 
 
@@ -1239,7 +1248,10 @@ def test_moved_message_that_can_be_in_an_unread_folder_is_an_error(archive, mail
     proven = "confirmed" in metadata or "capture" in metadata
     expected = ("ready", None) if proven else ("held", f"{ABSENT}, and {UNREAD}Projects")
     result, events = prepare(archive, mailbox)
-    assert events == [expected, ("error", MISSED + "Projects")]
+    if change in {"message moves", "folder is renamed"}:  # After the listing
+        assert events == [UNREADABLE]
+    else:
+        assert events == [expected, ("error", MISSED + "Projects")]
     assert (result["checked"], result["errors"]) == (1, 1)
     assert sidecar.read_metadata(owned) == metadata
 
@@ -1277,6 +1289,48 @@ def test_folder_list_with_a_warning_stops_the_preparation(archive, mailbox, owne
     mailbox.transform = warn
     reason = "The IMAP server gave a warning with the folder list, so a folder can be missing"
     assert prepare(archive, mailbox)[1] == [("error", reason)]
+
+
+@pytest.mark.parametrize("damage", ["refused list", "warning", "count"])
+def test_bad_answer_during_the_search_is_reported(archive, mailbox, damage):
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    refile(mailbox)
+    lists = []
+
+    def change(command, answer):
+        if command == "list":
+            lists.append(command)
+            if damage == "refused list" and len(lists) == 2:
+                raise imaplib.IMAP4.error("BAD command")
+        if command == "fetch" and damage == "warning" and mailbox.selected == "Projects":
+            return warned(mailbox, answer)
+        return answer
+
+    respond = mailbox.response
+    broken = damage == "count"
+    mailbox.transform = change
+    mailbox.response = lambda code: (
+        (code, [b"many"]) if broken and code == "EXISTS" and mailbox.selected == "Projects" else respond(code)
+    )
+    assert prepare(archive, mailbox)[1] == (
+        [("error", "The IMAP server refused the folder list")]
+        if damage == "refused list"
+        else [("ready", None), ("error", MISSED + "Projects")]
+    )
+
+
+def test_second_copy_that_moves_while_its_folder_is_listed_is_found(archive, mailbox, owned):
+    """It goes to a folder that was listed before, so all of them have to be listed again."""
+    refile(mailbox)
+    copy = mailbox.add("Work", mail("older"))
+
+    def move(command, args):
+        if command == "fetch" and mailbox.selected == "Work" and mailbox.folders["Work"]:
+            mailbox.add("Sent", mailbox.folders["Work"].pop(copy)[0])
+
+    mailbox.before = move
+    assert prepare(archive, mailbox)[1] == [("held", ABSENT + ", and other folders have 2 copies: Projects, Sent")]
 
 
 def test_folder_that_appears_during_the_run_is_searched(archive, mailbox, owned):
@@ -1424,7 +1478,7 @@ def test_messages_with_equal_headers_are_read_in_batches(archive, mailbox, monke
     assert [len(uids) for uids in read] == [2, 2, 1, 1]  # Then only the one that the last copy needs
 
 
-@pytest.mark.parametrize("name", ["Archive:1", "imap:W10="])
+@pytest.mark.parametrize("name", ["Archive:1", "imap:W10=", _message_id("Sent", "10", 7)])
 def test_capture_with_a_damaged_id_does_not_stop_the_others(archive, mailbox, name):
     mailbox.add("Archive", mail("damaged"))
     mailbox.add("Archive", mail("filed"))
@@ -1436,9 +1490,42 @@ def test_capture_with_a_damaged_id_does_not_stop_the_others(archive, mailbox, na
     metadata["capture"]["provider_id"] = name
     sidecar.write_metadata(path, metadata)
     assert sorted(prepare(archive, mailbox)[1]) == [
-        ("held", "Capture identity is not an IMAP message"),
+        ("held", "Capture metadata does not name one IMAP message"),
         ("ready", None),
     ]
+
+
+def test_equal_messages_share_their_contents_in_memory(mailbox):
+    raw, provider = mail("same"), connect(mailbox)
+    for _ in range(provider.live_batch_size + 1):
+        mailbox.add("Projects", raw)
+    provider.verify_cleanup_account()
+    mailbox.transform = lambda command, answer: (
+        (answer[0], [(row[0], bytes(bytearray(row[1]))) if isinstance(row, tuple) else row for row in answer[1]])
+        if command == "fetch"
+        else answer
+    )
+    [(copies, unread)] = provider.find_copies([raw])
+    assert (len(copies), unread) == (provider.live_batch_size + 1, [])
+    assert all(copy.raw is raw for copy in copies)
+
+
+def test_run_stops_when_no_moved_message_can_be_read(archive, mailbox, monkeypatch):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    capture(archive, mailbox)
+    for uid in list(mailbox.folders["Archive"]):
+        mailbox.add("Projects", mailbox.folders["Archive"].pop(uid)[0])
+
+    def refuse(command, args):
+        if command == "fetch" and "BODY.PEEK[]" in args[1]:
+            raise imaplib.IMAP4.error("NO")
+
+    mailbox.before = refuse
+    result, events = prepare(archive, mailbox)
+    assert events == [UNREADABLE, ("error", "None of the last messages could be checked")]
+    assert (result["checked"], result["ready"]) == (1, 0)
 
 
 def test_many_messages_that_cleanup_moved_do_not_stop_the_preparation(archive, mailbox, monkeypatch):
