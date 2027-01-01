@@ -736,15 +736,29 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
 
 
 def test_listing_without_a_next_uid_answers_for_older_messages(mailbox):
-    gone, filed = (mailbox.add("Archive", mail(name)) for name in ("gone", "filed"))
-    del mailbox.folders["Archive"][gone]
+    gone = [mailbox.add("Archive", mail(name)) for name in ("one", "two", "three")]
+    mailbox.folders["Archive"].clear()
     respond = mailbox.response
     mailbox.response = lambda code: (code, [None]) if code == "UIDNEXT" else respond(code)
     provider = connect(mailbox)
     provider.verify_cleanup_account()
-    assert provider.has_left(_message_id("Archive", "10", gone))
-    assert not provider.has_left(_message_id("Archive", "10", filed))
+    assert all(provider.has_left(_message_id("Archive", "10", uid)) for uid in reversed(gone))
     assert mailbox.commands == [("select", "Archive"), ("search", "Archive", None, "ALL")]
+
+
+@pytest.mark.parametrize("next_uid,limit,listed", [(12, 10, True), (12, 9, False), (None, 44, True), (None, 43, False)])
+def test_folder_is_not_listed_if_imaplib_could_refuse_the_answer(mailbox, monkeypatch, next_uid, limit, listed):
+    mailbox.folders["Archive"] = {uid: (mail(str(uid)), set()) for uid in (8, 9, 10, 11)}  # "8 9 10 11 "
+    respond = mailbox.response
+    mailbox.response = lambda code: (
+        (code, [next_uid and str(next_uid).encode()]) if code == "UIDNEXT" else respond(code)
+    )
+    monkeypatch.setattr(imap_cleanup, "SEARCH_BYTES", limit)
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    assert provider.has_left(_message_id("Archive", "10", 7)) is listed
+    assert provider.unread_folders == (set() if listed else {"Archive"})
+    assert mailbox.commands == [("select", "Archive")] + [("search", "Archive", None, "ALL")] * listed
 
 
 def test_folder_that_returns_to_the_list_is_read_again(archive, mailbox, monkeypatch):

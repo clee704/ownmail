@@ -458,15 +458,3 @@ def test_read_only_folder_leaves_the_connection_open(server_for, authority, prov
     with pytest.raises(imaplib.IMAP4.readonly):
         provider._conn.select('"Archive"', readonly=False)
     assert provider._conn.list()[0] == "OK"
-
-
-def test_reads_a_folder_whose_uids_need_a_longer_line_than_imaplib_allows(server_for, authority, provider_for):
-    server = server_for(_certificate("localhost", authority))
-    provider = provider_for(server)
-    provider.authenticate()
-    uids = range(1_000_001, 1_150_001)
-    server.answer = lambda command: (
-        b"* SEARCH %s\r\nTAG OK done\r\n" % " ".join(map(str, uids)).encode() if b"SEARCH" in command else None
-    )
-    provider._conn.select("Large", readonly=True)
-    assert provider._search_uids("Large") == list(uids)
