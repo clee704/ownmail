@@ -175,14 +175,14 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
         follow(absent, proven=True)
         if batch:
             compare(batch)
-        if provider.unread_folders:
-            names = ", ".join(sorted(provider.unread_folders))
-            fail(
-                None,
-                f"Messages that were moved can be missed, because these folders could not be fully searched: {names}",
-            )
     except KeyboardInterrupt:
         summary["interrupted"] = True
     except (CleanupHold, LiveLookupError, ConnectionLost) as error:
         fail(None, str(error))
+    if provider.unread_folders and not summary["interrupted"]:
+        names = ", ".join(sorted(provider.unread_folders))
+        fail(
+            None,
+            f"Messages that were moved can be missed, because these folders could not be fully searched: {names}",
+        )
     return summary

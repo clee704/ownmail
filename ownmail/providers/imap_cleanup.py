@@ -206,7 +206,8 @@ class ImapCleanup:
                     if digest in contents:
                         found[message_id] = replace(message, raw=contents[digest])
                 else:  # If it is gone since the listing, it can be in another folder now
-                    found[message_id] = message or LiveLookupError("The message left its folder")
+                    # A new error, because the one from the batch keeps the contents that the batch read
+                    found[message_id] = LiveLookupError("The message could not be read")
         return found
 
     def _list_places(self):

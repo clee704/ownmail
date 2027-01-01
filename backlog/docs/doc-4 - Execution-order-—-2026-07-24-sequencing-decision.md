@@ -343,6 +343,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzzzz | TASK-246 | medium | Found in the first full IMAP cleanup in TASK-236: mail moved to another folder after its download stays on the server |
 | 23zzzzzz | TASK-247 | medium | Found in the reviews of TASK-246: rare IMAP server answers, which existed before it |
 | 23zzzzzzz | TASK-248 | medium | Found in the reviews of TASK-246: `exclude_folders` misses folder names with `&` or letters outside ASCII |
+| 23zzzzzzzz | TASK-249 | high | Found in the reviews of TASK-246: cleanup can move a message to Trash although the server sent only its first part; do it before more mail is cleaned up over IMAP |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
 | 24a | TASK-149 | medium | PDF export likely aborts on Ubuntu 23.10 and later, where AppArmor blocks the Chromium sandbox; CI lifts the restriction, so the suite no longer shows it |
 | 25 | TASK-64 | low | CLI Trash listing crashes when Trash is not empty; web Trash works |

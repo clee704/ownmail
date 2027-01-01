@@ -1518,14 +1518,32 @@ def test_run_stops_when_no_moved_message_can_be_read(archive, mailbox, monkeypat
     for uid in list(mailbox.folders["Archive"]):
         mailbox.add("Projects", mailbox.folders["Archive"].pop(uid)[0])
 
+    mailbox.add("Work", mail("other"))
+
+    def refuse(command, args):
+        if command == "fetch" and ("BODY.PEEK[]" in args[1] or mailbox.selected == "Work"):
+            raise imaplib.IMAP4.error("NO")
+
+    mailbox.before = refuse
+    result, events = prepare(archive, mailbox)
+    assert events[:2] == [UNREADABLE, ("error", "None of the last messages could be checked")]
+    assert [(status, reason.endswith(": Work")) for status, reason in events[2:]] == [("error", True)]
+    assert (result["checked"], result["ready"]) == (1, 0)
+
+
+def test_error_for_an_unreadable_copy_does_not_keep_the_contents_of_its_batch(mailbox):
+    raw, provider = mail("one"), connect(mailbox)
+    mailbox.add("Projects", raw)
+    provider.verify_cleanup_account()
+
     def refuse(command, args):
         if command == "fetch" and "BODY.PEEK[]" in args[1]:
             raise imaplib.IMAP4.error("NO")
 
     mailbox.before = refuse
-    result, events = prepare(archive, mailbox)
-    assert events == [UNREADABLE, ("error", "None of the last messages could be checked")]
-    assert (result["checked"], result["ready"]) == (1, 0)
+    [([error], unread)] = provider.find_copies([raw])
+    assert isinstance(error, LiveLookupError) and unread == []
+    assert (error.__traceback__, error.__context__) == (None, None)
 
 
 def test_many_messages_that_cleanup_moved_do_not_stop_the_preparation(archive, mailbox, monkeypatch):

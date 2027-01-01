@@ -364,7 +364,7 @@ It reads a few headers of all messages once, such as `Message-ID` and `Date`, an
 compares the full contents of each message where they are the same. If exactly one
 message has the same contents, the `confirmed` entry records its new place, and `cleanup`
 checks that place as it checks any other, and also that `exclude_folders` still does not
-have the folder. This setting does not hold a message that is in the folder it was
+have the folder. This setting does not hold a message that never left the folder it was
 downloaded from. The archived labels stay as they are, because changes on the server after
 the download do not change the archive. An older message needs the folder that it was
 saved from as a label; the new folder is not added.
