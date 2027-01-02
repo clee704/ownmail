@@ -104,8 +104,11 @@ sources:
   #   # Exact captured folder/label names, with the same omission limits above.
   #   exclude_labels: []
   #
-  #   # Skip contents from these exact folder names. Metadata checks still
-  #   # inspect visible folders, and exclusions mark the view incomplete.
+  #   # Skip contents from these folders. Write a name as your mail program
+  #   # shows it, or as IMAP sends it (R&D or R&-D), with exact letter case.
+  #   # Put a name in quotes if YAML could read it as a date or a number.
+  #   # Metadata checks still inspect visible folders, and exclusions mark
+  #   # the view incomplete.
   #   # Folder moves are reconsidered on later downloads. Owned messages
   #   # and their saved labels stay unchanged.
   #   exclude_folders:

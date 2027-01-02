@@ -285,6 +285,11 @@ def _decode_folder_name(name: str) -> str:
         return name
 
 
+def lists_folder(names, folder: str) -> bool:
+    """Whether configured names have a folder, by the name that IMAP sends or the one that mail programs show."""
+    return folder in names or _decode_folder_name(folder) in names
+
+
 def role_for_imap_folder(name: str, flags: str = "", delimiter: str = "/") -> str | None:
     """Resolve an IMAP folder to a canonical role.
 

@@ -324,6 +324,12 @@ def test_imap_current_folder_roles_and_flags_establish_ownership(folder, flags, 
     assert ("fetch", "1", "(UID FLAGS RFC822.SIZE BODY.PEEK[])") in provider._conn.commands
 
 
+@pytest.mark.parametrize("entry", ["R&D", "R&-D"])
+def test_imap_folder_exclusion_matches_the_name_that_people_see(entry):
+    (message,) = imap("R&-D", exclude_folders=[entry]).list_live_messages().messages
+    assert message.state == "eligible" and not message.download_allowed
+
+
 def test_imap_folder_exclusion_keeps_state_but_disables_downloads():
     provider = imap(exclude_folders=["INBOX"])
     message = provider.list_live_messages().messages[0]

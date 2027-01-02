@@ -338,7 +338,7 @@ def _parse_message(provider, folder, validity, folder_state, entry, *, content=N
         thread_id,
         content,
         "IMAP message state is unrecognized" if state == "unknown" else None,
-        folder not in provider._exclude_folders,
+        not roles.lists_folder(provider._exclude_folders, folder),
         content_revision=message_id,
         active_allowed=not set(_scope_names(provider, folder, labels)).intersection(provider._active_exclude_folders),
         active_scope=_scope_names(provider, folder, labels),

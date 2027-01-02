@@ -255,9 +255,10 @@ class ImapProvider(EmailProvider):
             keychain: KeychainStorage instance
             host: IMAP server hostname
             port: IMAP server port (default: 993 for SSL)
-            exclude_folders: Literal folder names to skip, ON TOP OF the role
-                exclusion rather than instead of it. The escape hatch for
-                folders no role describes.
+            exclude_folders: Names of folders to skip, as mail programs show
+                them or as IMAP sends them, ON TOP OF the role exclusion
+                rather than instead of it. The escape hatch for folders no
+                role describes.
             source_name: Source name from config
             exclude_roles: Canonical roles this source keeps out of the
                 archive, or None for the default. Trash and spam are added
@@ -272,7 +273,7 @@ class ImapProvider(EmailProvider):
         self._keychain = keychain
         self._host = host
         self._port = port
-        self._exclude_folders = exclude_folders or []
+        self._exclude_folders = [str(name) for name in exclude_folders or []]  # 2024 is a number in YAML
         self._active_exclude_folders = active_exclude_folders or []
         self._exclude_roles = roles.resolve_exclude_roles(exclude_roles)
         self._source_name = source_name
@@ -538,7 +539,7 @@ class ImapProvider(EmailProvider):
         way to opt into archiving trash — a configuration that no longer
         exists, because purge cannot converge against it.
         """
-        return folder_name in self._exclude_folders or role in self._excluded_roles()
+        return roles.lists_folder(self._exclude_folders, folder_name) or role in self._excluded_roles()
 
     def _is_label_source(self, role: str | None) -> bool:
         """Whether a folder may contribute its name as a label.

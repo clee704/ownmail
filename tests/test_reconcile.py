@@ -43,6 +43,13 @@ class TestSourceFilter:
         assert source_filter.rejects("Newsletters")
         assert not source_filter.rejects("newsletters")
 
+    def test_named_folders_are_matched_by_the_name_that_people_see(self):
+        config = {"sources": [{"name": "personal", "account": ACCOUNT, "exclude_folders": ["R&D", 2024]}]}
+        (source_filter,) = reconcile.source_filters(config)
+        assert source_filter.rejects("R&-D")
+        assert source_filter.rejects("2024")
+        assert "2024, R&D" in source_filter.describe()
+
     def test_one_filter_per_account(self):
         """Archived rows record the account, so a second source on it is moot."""
         config = {

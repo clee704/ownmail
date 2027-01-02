@@ -3012,6 +3012,12 @@ class TestImapRebuiltFolder:
             assert archived["Work:3"] == self.NEW
         assert self._backup(archive, server) == []
 
+    @pytest.mark.parametrize("entry, folder", [("R&D", "R&-D"), ("R&-D", "R&-D"), ("Büro", "B&APw-ro"), (2024, "2024")])
+    def test_an_excluded_folder_is_matched_by_the_name_that_people_see(self, server, entry, folder):
+        server.folders[folder] = {1: self.NEW}
+        provider = _imap_provider(server, host="imap.example.com", exclude_folders=[entry])
+        assert provider.get_all_message_ids() == ["Work:1", "Work:2"]
+
     @pytest.mark.parametrize("rebuilt", [False, True], ids=["same folder", "rebuilt folder"])
     def test_a_failed_search_of_an_excluded_folder_keeps_its_position(self, server, capsys, rebuilt):
         server.folders["Zoo"] = {1: self.NEW}

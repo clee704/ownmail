@@ -78,7 +78,7 @@ class SourceFilter:
         which is the accepted imprecision above. On Gmail that string is
         exact, so a user label named 'Trash' is never read as trash.
         """
-        if label in self.exclude_folders:
+        if roles.lists_folder(self.exclude_folders, label):
             return True
         return roles.role_for_label(label, gmail=self.gmail) in self.exclude_roles
 
@@ -129,7 +129,7 @@ def source_filters(config: dict) -> list[SourceFilter]:
             name=source.get("name", account),
             account=account,
             exclude_roles=roles.resolve_exclude_roles(source.get("exclude_roles")),
-            exclude_folders=frozenset(source.get("exclude_folders") or ()),
+            exclude_folders=frozenset(map(str, source.get("exclude_folders") or ())),
             gmail=account in gmail,
         )
     return list(filters.values())

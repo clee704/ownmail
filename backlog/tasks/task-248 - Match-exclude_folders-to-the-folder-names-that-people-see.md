@@ -1,9 +1,10 @@
 ---
 id: TASK-248
 title: Match exclude_folders to the folder names that people see
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 02:20'
+updated_date: '2027-01-02 05:14'
 labels:
   - imap
   - config
@@ -26,7 +27,15 @@ Cleanup uses the same setting to decide whether a moved message may be confirmed
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 An entry matches the folder by the name that mail programs show, in downloads, prepare-cleanup and cleanup
-- [ ] #2 Entries that use the encoded name continue to work
-- [ ] #3 An entry that is not text is either matched as text or refused with a message that names it
+- [x] #1 An entry matches the folder by the name that mail programs show, in downloads, prepare-cleanup and cleanup
+- [x] #2 Entries that use the encoded name continue to work
+- [x] #3 An entry that is not text is either matched as text or refused with a message that names it
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+An entry of exclude_folders matches a folder by the decoded name or by the name that IMAP sends. One function in roles.py does this for downloads, prepare-cleanup, cleanup and reconcile. A plain whole number such as 2024 is taken as text. Anything else that is not text (a date, true, an empty entry, or a number such as 0123, 1_000 or 2024.10) is refused with its position and the value that YAML read. A single name that is not in a list is refused too, because it matched parts of names before.
+
+Caveats: YAML reads +5 as the plain number 5, so that entry is taken as 5. reconcile now also finds archived mail of folders that an entry names by the decoded name. active_exclude_folders still needs the name that IMAP sends.
+<!-- SECTION:NOTES:END -->

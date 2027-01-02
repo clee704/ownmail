@@ -303,6 +303,7 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                 errors.append(f"Source '{name}': {e}")
 
         errors.extend(_validate_exclude_roles(name, source))
+        errors.extend(_validate_exclude_folders(name, source))
         if "active_downloads" in source and type(source["active_downloads"]) is not bool:
             errors.append(f"Source '{name}': active_downloads must be true or false")
         if "allow_cleanup" in source:
@@ -345,6 +346,25 @@ def _validate_active_scope(name: str, source: dict[str, Any]) -> list[str]:
             errors.append(f"Source '{name}': {key} cannot contain control characters")
         if kind == "gmail_api" and any('"' in value or "\\" in value for value in values):
             errors.append(f"Source '{name}': {key} cannot contain quotes or backslashes")
+    return errors
+
+
+def _validate_exclude_folders(name: str, source: dict[str, Any]) -> list[str]:
+    """Refuse an entry that YAML changed, because it would name no folder and the folder would not be excluded."""
+    entries = source.get("exclude_folders")
+    if entries is None:
+        return []
+    if not isinstance(entries, list):
+        return [f"Source '{name}': exclude_folders must be a list of folder names"]
+    errors = []
+    for number, entry in enumerate(entries, 1):
+        # A plain int has the text that was written. 0123 and 1_000 have types of their own in ruamel.yaml.
+        if isinstance(entry, str) or type(entry) is int:
+            continue
+        errors.append(
+            f"Source '{name}': exclude_folders entry {number} is not text: YAML reads it as {entry}. "
+            "Put the folder name in quotes"
+        )
     return errors
 
 

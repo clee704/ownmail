@@ -1560,6 +1560,19 @@ def test_commands_hold_a_moved_message_in_an_excluded_folder(mailbox, owned, run
     assert mailbox.changes() == []
 
 
+@pytest.mark.parametrize(
+    "folder,entry",
+    [("R&-D", "R&D"), ("R&-D", "R&-D"), ("B&APw-ro", "Büro"), ("&vPStAA-/2024", "보관/2024"), ("2024", 2024)],
+)
+def test_excluded_folder_is_matched_by_the_name_that_people_see(mailbox, owned, run_command, folder, entry):
+    refile(mailbox, folder)
+    reason = "Moved to a folder that the source excludes"
+    assert reason in run_command("prepare-cleanup", exclude_folders=[entry])
+    assert reason not in run_command("prepare-cleanup")
+    assert reason in run_command("cleanup", "--apply", exclude_folders=[entry])
+    assert mailbox.changes() == []
+
+
 def test_commands_see_a_linked_message_in_an_excluded_folder(archive, mailbox, run_command):
     mailbox.add("Archive", mail("filed"))
     capture(archive, mailbox)

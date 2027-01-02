@@ -129,6 +129,12 @@ Active mail is disabled by default. When `active_downloads` is omitted or
 Inbox, Drafts, Trash, and Spam. This path makes no Active requests and does not
 open, rebuild, or update the Active cache.
 
+An entry of `exclude_folders` is the full name of a folder, in exact letter case. It can
+be the name that mail programs show, such as `R&D`, or the encoded one that IMAP sends,
+such as `R&-D`. `cleanup`, `prepare-cleanup` and `reconcile` match it in the same way. An entry such as
+`2024` is taken as text. A date, `true`, or a number in another form, such as `0123`, is
+refused until it is in quotes.
+
 Set `active_downloads: true` per source in `config.yaml` to enable the following
 lifecycle. It caches **Inbox**, **Drafts**, other observed unfinished mail, and
 messages with unconfirmed state.
@@ -175,8 +181,8 @@ Re-enable with `true` and run a download to refresh the cache. Until then, its
 last-check timestamp still describes the earlier observation.
 
 For opted-in sources, `exclude_roles` remains accepted but cannot authorize
-capture of unfinished mail. IMAP `exclude_folders` stops downloads from exact
-folder names while lifecycle metadata checks continue. Use the separate Active
+capture of unfinished mail. IMAP `exclude_folders` stops downloads from the
+named folders while lifecycle metadata checks continue. Use the separate Active
 scope options when new eligible mail should still be archived:
 
 ```yaml
