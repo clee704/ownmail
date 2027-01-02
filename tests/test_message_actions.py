@@ -350,18 +350,18 @@ def test_empty_views_explain_state_and_offer_next_action(shell_app, path, headin
 @pytest.mark.parametrize(
     ("template", "call", "endpoint", "body", "confirmation"),
     [
-        ("search.html", "trashSelected()", "/trash-bulk", "ids=message", "Move 1 email(s) to trash?"),
-        ("trash.html", "restoreSelected()", "/restore-bulk", "ids=message", None),
+        ("search.html", "[data-list-action='trash']", "/trash-bulk", "ids=message", "Move 1 email(s) to trash?"),
+        ("trash.html", "[data-list-action='restore']", "/restore-bulk", "ids=message", None),
         (
             "trash.html",
-            "deleteForeverSelected()",
+            "[data-list-action='delete-forever']",
             "/delete-forever",
             "ids=message",
             "Permanently delete 1 email(s)? This cannot be undone.",
         ),
         (
             "trash.html",
-            "emptyTrash({preventDefault() {}})",
+            ".ownmail-empty-trash-btn",
             "/empty-trash",
             None,
             "Permanently delete all 1 email(s) in trash? This cannot be undone.",
@@ -407,6 +407,8 @@ def test_existing_action_requests_and_confirmations(
             "untrustSender": "untrust",
         }[call.split("(")[0]]
         call = f"document.querySelector('[data-reader-action=\"{action}\"]').click()"
+    else:
+        call = f'document.querySelector("{call}").click()'
     run_action_script(
         shell_browser,
         """
@@ -418,7 +420,7 @@ for (const script of document.querySelectorAll('script')) {
         if (source.endsWith('/message-actions.js')) continue; // Already loaded above.
         assert(Object.hasOwn(localScripts, source), 'Only checked-in app scripts may load');
         window.eval(localScripts[source]);
-    } else if (!script.type || script.type === 'text/javascript') window.eval(script.textContent);
+    } else assert.equal(script.type, 'application/json', 'No page runs an inline script');
 }
 if (checkbox) checkbox.checked = true;
 let captured;

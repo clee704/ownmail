@@ -1,9 +1,10 @@
 ---
 id: TASK-267
 title: Tighten response headers and the switches for remote content
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 17:48'
+updated_date: '2027-01-02 05:42'
 labels:
   - security
   - web
@@ -29,9 +30,21 @@ Found in the security audit of 2027-01-01 (web F4, F5, F6, F7, F8; content F6, F
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A DMARC pass counts only from a header of a server that the owner configured for the source, or the task notes say why the first header stays
-- [ ] #2 `?images=load` loads remote content only for a same-origin request from the reader, and sanitized media has no `autoplay`
-- [ ] #3 Every response that is not a static asset carries `Cache-Control: no-store` and `X-DNS-Prefetch-Control: off`, with and without sign-in
-- [ ] #4 List, Trash and Settings pages send `script-src 'self'` and have no inline script
-- [ ] #5 With sign-in on, the CSRF cookie has the `__Host-` prefix
+- [x] #1 A DMARC pass counts only from a header of a server that the owner configured for the source, or the task notes say why the first header stays
+- [x] #2 `?images=load` loads remote content only for a same-origin request from the reader, and sanitized media has no `autoplay`
+- [x] #3 Every response that is not a static asset carries `Cache-Control: no-store` and `X-DNS-Prefetch-Control: off`, with and without sign-in
+- [x] #4 List, Trash and Settings pages send `script-src 'self'` and have no inline script
+- [x] #5 With sign-in on, the CSRF cookie has the `__Host-` prefix
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The first `Authentication-Results` header stays. Its result decides one thing: whether remote content of a sender that the owner already trusts loads by itself, in the reader and on the Print page. The behavior is documented, and a required server name would turn it off for everyone until they configure it.
+
+`?images=load` counts only when the Referer names the reader. `Sec-Fetch-Site` cannot tell a link inside a message from the button of the reader, because both are same-origin; the links in a message carry `rel=noreferrer`. From elsewhere, the message opens with remote content blocked as usual and with the button. A browser or proxy that removes the Referer cannot load remote content with the button.
+
+`_protect_response` in `web.py` is the one place for the headers. Only the `static` and `favicon` endpoints are exempt, so the manifest is `no-store` too. Every response without its own policy now sends `script-src 'self'`; the passkey page keeps its inline script with a nonce policy.
+
+With sign-in on, the earlier cookie name is ignored, because accepting it would defeat the prefix. A page opened after the upgrade gets the new cookie, and the scripts of an open page recover through `/csrf-token`. A Settings form that was open during any restart still answers "This page expired", as before.
+<!-- SECTION:NOTES:END -->

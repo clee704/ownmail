@@ -12,8 +12,8 @@
     {% set matches_all = result.matching_count == result.message_count %}
     <li class="ownmail-conversation" data-row="{{ key }}" data-url="{{ url_for('conversation_messages', email_id=result.email_id, return_to=list_url) }}">
         <div class="ownmail-email-row{% if result.active %} ownmail-email-row-active{% endif %}">
-            <label class="ownmail-email-checkbox" onclick="event.stopPropagation()">
-                <input type="checkbox" autocomplete="off" aria-label="{% if result.selectable_ids %}Select {{ result.selectable_ids | length }} matching message{{ '' if result.selectable_ids | length == 1 else 's' }} in {{ subject }}{% else %}Manage these Active messages in your mail client{% endif %}" value="{{ result.selectable_ids | join(',') }}" onclick="onCheckboxChange(event, this)"{% if not result.selectable_ids %} disabled{% endif %}>
+            <label class="ownmail-email-checkbox">
+                <input type="checkbox" autocomplete="off" aria-label="{% if result.selectable_ids %}Select {{ result.selectable_ids | length }} matching message{{ '' if result.selectable_ids | length == 1 else 's' }} in {{ subject }}{% else %}Manage these Active messages in your mail client{% endif %}" value="{{ result.selectable_ids | join(',') }}"{% if not result.selectable_ids %} disabled{% endif %}>
             </label>
             <span class="ownmail-email-sender ownmail-conversation-summary">
                 <span class="ownmail-conversation-participants" id="sender-{{ key }}" title="{{ participants }}">{{ participants }}</span>

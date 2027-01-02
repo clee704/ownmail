@@ -21,7 +21,7 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
 (async () => {
     const browser = await playwright[process.env.OWNMAIL_BROWSER_ENGINE || 'chromium'].connect(process.env.OWNMAIL_BROWSER_WS_ENDPOINT);
     try {
-        const open = async (path, {script, delay = 0, width = 1280, theme = 'light', javaScriptEnabled = true, prepare} = {}) => {
+        const open = async (path, {script, delay = 0, width = 1280, theme = 'light', javaScriptEnabled = true, referer, prepare} = {}) => {
             const context = await browser.newContext({viewport: {width, height: 800}, javaScriptEnabled});
             const page = await context.newPage();
             page.on('pageerror', error => { throw error; });
@@ -50,7 +50,7 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
                 };
                 look();
             }, theme);
-            await page.goto(input.base + path, {waitUntil: 'commit'});
+            await page.goto(input.base + path, {waitUntil: 'commit', referer});
             return page;
         };
         const states = async page => {
@@ -135,7 +135,7 @@ def test_reader_does_not_wait_for_remote_images(check):
             const real = window.setTimeout;
             window.setTimeout = (callback, delay, ...rest) => delay === 400 ? 0 : real(callback, delay, ...rest);
         };
-        const page = await open('/email/image?images=load', {prepare: withoutDeadline});
+        const page = await open('/email/image?images=load', {referer: input.base + '/', prepare: withoutDeadline});
         await page.getByRole('heading', {name: 'Synthetic image'}).waitFor({timeout: 5000});
         await page.frameLocator('#ownmail-email-frame').getByText('Synthetic body').waitFor({timeout: 5000});
         assert.deepEqual((await page.evaluate(() => seen)).filter(state => !state.message), []);

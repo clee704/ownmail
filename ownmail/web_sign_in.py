@@ -21,29 +21,21 @@ from ownmail.passkey_ceremony import (
     json_object,
     passkey_page,
 )
-from ownmail.web_hosts import is_local_path
+from ownmail.web_hosts import is_local_path, is_navigation
 
 SESSION_COOKIE = "__Host-ownmail_session"
 # Far above any form the reader sends. Waitress would accept a gigabyte.
 MAX_REQUEST = 1024 * 1024
-# The program's own files, which are the same in every installation, and the app's name.
-ASSETS = frozenset({"static", "favicon", "web_manifest"})
-PUBLIC_ENDPOINTS = ASSETS | {"passkey_page", "passkey_options", "passkey_answer"}
+# The sign-in page, the program's own files, which are the same in every installation, and the app's name.
+PUBLIC_ENDPOINTS = frozenset({"passkey_page", "passkey_options", "passkey_answer", "static", "favicon", "web_manifest"})
 
 
 def _set_cookie(response, name, value, lifetime):
     response.set_cookie(name, value, max_age=lifetime, secure=True, httponly=True, samesite="Strict")
 
 
-def _is_navigation():
-    """Whether the browser would show the response as a page."""
-    if "Sec-Fetch-Mode" in request.headers:
-        return request.headers["Sec-Fetch-Mode"] == "navigate" and request.headers.get("Sec-Fetch-Dest") == "document"
-    return "text/html" in request.headers.get("Accept", "")
-
-
 def _refuse(status, message):
-    if _is_navigation():
+    if is_navigation():
         return Response(message + "\n", status=status, mimetype="text/plain")
     response = jsonify(error=message)
     response.status_code = status
@@ -84,19 +76,13 @@ class SignIn:
                 return None
             if self.store.use_session(self.host, request.cookies.get(SESSION_COOKIE)):
                 return None
-            if not _is_navigation():
+            if not is_navigation():
                 return _refuse(401, "You are signed out. Reload the page to sign in.")
             # request.url holds decoded characters that is_local_path would refuse, such as a backslash.
             query = request.query_string.decode("latin-1")
             target = quote(request.path) + (f"?{query}" if query else "")
             # A page that was not opened with GET cannot be opened again after sign-in.
             return redirect("/passkey" + ("?" + urlencode({"next": target}) if request.method == "GET" else ""), 303)
-
-        @app.after_request
-        def keep_out_of_caches(response):
-            if request.endpoint not in ASSETS:
-                response.headers["Cache-Control"] = "no-store"
-            return response
 
         enroll = (
             "run this on the server, with the --config and --archive-root options that ownmail serve uses: "

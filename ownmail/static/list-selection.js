@@ -1,3 +1,4 @@
+// Select messages in a list, and keep the toolbar in step with the selection.
 var lastChecked = null;
 
 // A conversation row stands for the messages its search matched. Once its
@@ -159,4 +160,12 @@ function clearSelection() {
             clearSuppression();
         }
     }, true);
+    // Rows arrive later too, when a conversation opens or the list refreshes.
+    list.addEventListener('click', function(event) {
+        var checkbox = event.target.closest('.ownmail-email-checkbox input');
+        if (checkbox) onCheckboxChange(event, checkbox);
+    });
+    document.getElementById('ownmail-select-all').addEventListener('change', function() { toggleSelectAll(this); });
+    document.getElementById('ownmail-refresh-results').addEventListener('click', function() { location.reload(); });
+    document.querySelector('[data-list-action="clear"]').addEventListener('click', clearSelection);
 })();

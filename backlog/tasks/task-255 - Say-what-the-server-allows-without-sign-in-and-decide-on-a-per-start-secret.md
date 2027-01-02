@@ -1,9 +1,10 @@
 ---
 id: TASK-255
 title: 'Say what the server allows without sign-in, and decide on a per-start secret'
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
+updated_date: '2027-01-02 05:28'
 labels:
   - security
   - web
@@ -28,8 +29,18 @@ Decision for the maintainer: add a secret for each start of the server (a token 
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 README and the setup guide say that, without sign-in, every local account and process can read and change the archive while the server runs
-- [ ] #2 The sentences at `README.md:662`, `README.md:690-693` and `docs/setup.md:301` claim no more than the code enforces
-- [ ] #3 The task notes record the decision on a per-start secret, and a task exists for it if the answer is to build it
-- [ ] #4 Without sign-in, a request marked `Sec-Fetch-Site: cross-site` that is not a top-level navigation is refused
+- [x] #1 README and the setup guide say that, without sign-in, every local account and process can read and change the archive while the server runs
+- [x] #2 The sentences at `README.md:662`, `README.md:690-693` and `docs/setup.md:301` claim no more than the code enforces
+- [x] #3 The task notes record the decision on a per-start secret, and a task exists for it if the answer is to build it
+- [x] #4 Without sign-in, a request marked `Sec-Fetch-Site: cross-site` that is not a top-level navigation is refused
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Decision of the maintainer, 2027-01-01: correct the text only. There is no secret per start and no Unix socket, so no further task exists. Passkey sign-in is the way to keep local accounts and programs out.
+
+Without sign-in, a request marked Sec-Fetch-Site: cross-site passes only when Sec-Fetch-Mode is navigate and Sec-Fetch-Dest is document. Requests without these headers pass as before. With sign-in, such requests carry no session cookie and the gate already refuses them.
+
+Checked in Chromium and WebKit: the message frame, its inline image and stylesheet, an image attachment in its tab, attachment downloads, the print page, the manifest, and a link from another site. WebKit marks a reload of an attachment tab as cross-site, because the tab has an opaque origin; it is a top-level navigation and passes. A 40 MB PDF opened in the PDF viewer of Chrome made no further requests. Saving an image from the context menu of its own tab, a link from a mail program and the installed Home Screen app were not run; the last two are top-level navigations.
+<!-- SECTION:NOTES:END -->

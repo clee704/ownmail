@@ -2,6 +2,8 @@
 
 import sqlite3
 
+import pytest
+
 from ownmail import reconcile, roles
 from ownmail.database import ArchiveDatabase
 
@@ -136,6 +138,32 @@ class TestClassify:
     def test_a_narrowed_filter_starts_rejecting(self):
         assert _classify(["Newsletters"], _filter(exclude_folders=["Newsletters"])).kept == ()
 
+    @pytest.mark.parametrize(
+        ("label", "gmail"),
+        [
+            ("INBOX", True),
+            ("DRAFT", True),
+            ("[Gmail]/Drafts", True),
+            ("Inbox", False),
+            ("INBOX.Drafts", False),
+            ("Entwürfe", False),
+            ("&x4TC3Lz0rQDVaA-", False),
+        ],
+    )
+    def test_every_spelling_of_inbox_and_drafts_is_stale(self, label, gmail):
+        assert _classify([label], _filter(gmail=gmail)).stale
+
+    @pytest.mark.parametrize("label", ["INBOX.Trash", "Junk", "Papierkorb"])
+    def test_trash_and_spam_are_not_stale(self, label):
+        assert not _classify([label]).stale
+
+    def test_naming_the_drafts_folder_does_not_make_it_movable(self):
+        """TASK-273: no setting moves old Inbox or Drafts mail."""
+        assert _classify(["Drafts"], _filter(exclude_roles=[], exclude_folders=["Drafts"])).stale
+
+    def test_a_gmail_user_label_named_drafts_is_an_ordinary_folder(self):
+        assert not _classify(["Drafts"], _filter(exclude_folders=["Drafts"], gmail=True)).stale
+
 
 class TestBuildPlan:
     """The whole sweep, against a real archive."""
@@ -176,24 +204,40 @@ class TestBuildPlan:
 
     def test_an_edited_filter_changes_the_answer(self, temp_dir):
         """AC #2: config, not code, decides what reconcile rejects."""
-        rows = [("m1", ACCOUNT, ["INBOX"])]
-        eager = {"sources": [{"name": "personal", "account": ACCOUNT, "exclude_roles": []}]}
-        plan, _ = self._plan(temp_dir, rows, eager)
+        rows = [("m1", ACCOUNT, ["Newsletters"])]
+        plan, _ = self._plan(temp_dir, rows)
         assert plan.sweep == []
 
-        plan, _ = self._plan(temp_dir / "narrowed", rows)
+        narrowed = {"sources": [{"name": "personal", "account": ACCOUNT, "exclude_folders": ["Newsletters"]}]}
+        plan, _ = self._plan(temp_dir / "narrowed", rows, narrowed)
         assert len(plan.sweep) == 1
+
+    def test_mail_with_only_an_old_inbox_or_drafts_label_stays(self, temp_dir):
+        """TASK-273: the label says where the message was when it was downloaded."""
+        plan, _ = self._plan(
+            temp_dir,
+            [
+                ("inbox", ACCOUNT, ["INBOX", "IMPORTANT"]),
+                ("draft", ACCOUNT, ["DRAFT", "INBOX"]),
+                ("trash", ACCOUNT, ["INBOX", "TRASH"]),
+                ("spam", ACCOUNT, ["SPAM"]),
+                ("filed", ACCOUNT, ["INBOX", "Receipts"]),
+            ],
+        )
+        assert [c.email_id for c in plan.stale] == [f"draft-{ACCOUNT}", f"inbox-{ACCOUNT}"]
+        assert [c.email_id for c in plan.sweep] == [f"spam-{ACCOUNT}", f"trash-{ACCOUNT}"]
+        assert [c.email_id for c in plan.reported] == [f"filed-{ACCOUNT}"]
 
     def test_each_account_is_read_against_its_own_filter(self, temp_dir):
         config = {
             "sources": [
-                {"name": "personal", "account": ACCOUNT},
-                {"name": "work", "account": "bob@work.com", "exclude_roles": []},
+                {"name": "personal", "account": ACCOUNT, "exclude_folders": ["Newsletters"]},
+                {"name": "work", "account": "bob@work.com"},
             ]
         }
         plan, _ = self._plan(
             temp_dir,
-            [("m1", ACCOUNT, ["INBOX"]), ("m2", "bob@work.com", ["INBOX"])],
+            [("m1", ACCOUNT, ["Newsletters"]), ("m2", "bob@work.com", ["Newsletters"])],
             config,
         )
         assert [c.account for c in plan.sweep] == [ACCOUNT]
