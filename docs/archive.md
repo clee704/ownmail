@@ -389,7 +389,7 @@ message.
 Other messages stay held and are listed with the reason. For a label that exists
 only on the server, add it to the archived message or remove it on the server,
 then run the command again. Mail from `import`, and mail that `scan` added without
-a capture record, has no server message ID and stays held.
+a capture record or a confirmation, has no server message ID and stays held.
 
 #### Messages that were moved to another folder
 
@@ -701,6 +701,19 @@ ownmail scan
 ```
 
 Run `ownmail <command> --help` for source selection and dry-run options.
+
+`scan` restores the account and server message ID of a file from its JSON sidecar.
+Newer captures record them, and `prepare-cleanup` adds them to an older message that
+it [confirms](#confirming-older-messages). A confirmation counts only if
+`cleanup` would accept it: the source and account are in `config.yaml`, and the file is
+in the folder of that source and has the confirmed contents. Any other message gets a
+local ID and the account from `--account` or its From header, and cleanup holds it. So
+does a message whose confirmed ID another message in the index already has, and a
+message that `prepare-cleanup` confirmed in
+[another folder](#messages-that-were-moved-to-another-folder) than the one it was
+downloaded from. After a lost index, the next IMAP download can fetch a restored message
+again, but it then finds the saved copy and stores no second one.
+
 After an interrupted import, run the same command again. It uses the files that
 are already saved and leaves no extra copies.
 
@@ -858,9 +871,9 @@ Two rare cases to know about:
 Everything else is only reported: files whose content changed, `.eml` files anywhere
 in the archive folder that are not in the index, and mail that carries a trash or spam label.
 
-`ownmail verify --fix` and `ownmail download` do not run at the same time on one
-archive. The one that starts second stops with exit code 75, and can be run again
-later.
+`ownmail verify --fix`, `ownmail scan` and `ownmail download` do not run at the same
+time on one archive. The one that starts second stops with exit code 75, and can be
+run again later.
 
 Ctrl-C pauses `ownmail rebuild`, and the next plain `ownmail rebuild` continues,
 also after `--force` or `--pattern`. With `--date-only` or `--threads-only`,

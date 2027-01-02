@@ -1254,6 +1254,21 @@ class EmailArchive:
                 with closing(conn):
                     conn.commit()
 
+    def _confirmed_identity(self, filepath: Path, raw_data: bytes, metadata: dict | None) -> tuple[str, str] | None:
+        """The ID and account that prepare-cleanup confirmed for a file, or None if cleanup would not accept them."""
+        from ownmail.cleanup_verify import CleanupHold, verify_unindexed
+
+        proof = metadata.get("confirmed") if metadata else None
+        source = get_source_by_name(self.config, proof.get("source_name")) if isinstance(proof, dict) else None
+        if source is None:
+            return None
+        filename = str(filepath.relative_to(self.archive_dir))
+        try:
+            owned = verify_unindexed(self.archive_dir, source, filename, hashlib.sha256(raw_data).hexdigest(), proof)
+        except CleanupHold:
+            return None
+        return owned.saved_id, owned.account
+
     def register_scanned_email(
         self,
         filepath: Path,
@@ -1263,12 +1278,14 @@ class EmailArchive:
     ) -> str:
         """Register an .eml file already sitting in the archive dir, in place.
 
-        No file is moved or copied - the file is indexed where it sits.
+        No file is moved or copied - the file is indexed where it sits. A
+        message whose sidecar has its server identity gets that ID and account,
+        unless another message in the index already has them.
 
         Args:
             filepath: Path to the (already archived) .eml file
-            account: Account to associate the email with. Defaults to the
-                address in the email's own From header.
+            account: Account to associate an email without a server identity
+                with. Defaults to the address in the email's own From header.
             conn: Optional shared connection for batching
             attachments: Optional shared reader for batching
 
@@ -1284,11 +1301,16 @@ class EmailArchive:
         from ownmail.live_sync import capture_provenance
 
         try:
-            provenance = capture_provenance(self, filepath, raw_data, sidecar.read_metadata(filepath))
+            metadata = sidecar.load_metadata(filepath)
+        except sidecar.UnreadableSidecar as error:
+            print(f"\n  Cannot use the sidecar of {printable(filepath.name)}: {printable(error)}")
+            metadata = None
+        try:
+            provenance = capture_provenance(self, filepath, raw_data, metadata)
         except (ValueError, TypeError, OSError) as error:
             print(f"\n  Incomplete capture: {printable(error)}")
             return "error"
-        fallback_date = None
+        fallback_date = confirmed = None
         if provenance:
             provider_id, account, fallback_date = provenance
         else:
@@ -1296,25 +1318,38 @@ class EmailArchive:
             provider_id = self._local_provider_id(email_msg, raw_data)
             if not account:
                 account = self._derive_account_from_from_header(email_msg)
+            confirmed = self._confirmed_identity(filepath, raw_data, metadata)
 
         should_close = conn is None
         if conn is None:
             conn = connect_index(self.db.db_path)
 
+        def untracked_identity() -> tuple[str | None, str]:
+            """The ID, or None if the archive has a copy, and its account."""
+            if confirmed:
+                row = conn.execute(
+                    "SELECT content_hash FROM emails WHERE provider_id = ? AND account = ?", confirmed
+                ).fetchone()
+                if row is None:
+                    return confirmed
+                if row[0] == hashlib.sha256(raw_data).hexdigest():
+                    return None, account
+            return self._untracked_provider_id(conn, provider_id, account, raw_data), account
+
         try:
-            untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
+            untracked_id, untracked_account = untracked_identity()
             parsed = None
             if (untracked_id or provenance) and not self._has_entry(filepath, conn):
                 parsed = self._parse_for_index(raw_data, filepath, conn, attachments)
             if not conn.in_transaction and untracked_id:
                 conn.execute("BEGIN IMMEDIATE")  # Wait for a command that is still saving the file
-                untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
+                untracked_id, untracked_account = untracked_identity()
             if self._has_entry(filepath, conn):
                 return "duplicate"
             if not provenance:
                 if not untracked_id:
                     return "duplicate"
-                provider_id = untracked_id
+                provider_id, account = untracked_id, untracked_account
             return self._register_and_index(
                 filepath, raw_data, provider_id, account, conn, fallback_date=fallback_date, parsed=parsed
             )

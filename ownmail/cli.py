@@ -1699,6 +1699,14 @@ Examples:
                 ):
                     sys.exit(1)
 
+        elif args.command == "scan":
+            from ownmail.commands import cmd_scan
+
+            archive_root.mkdir(mode=0o700, parents=True, exist_ok=True)  # As for a download
+            # A download can replace the entry that scan just made, or save its message twice
+            with nullcontext() if args.dry_run else DownloadLock(archive_root):
+                cmd_scan(EmailArchive(archive_root, config), args.account, args.dry_run)
+
         else:
             archive = EmailArchive(archive_root, config)
 
@@ -1756,10 +1764,6 @@ Examples:
                 from ownmail.commands import cmd_import
 
                 cmd_import(archive, args.path, args.account, args.move, args.dry_run)
-            elif args.command == "scan":
-                from ownmail.commands import cmd_scan
-
-                cmd_scan(archive, args.account, args.dry_run)
             elif args.command == "serve":
                 from ownmail.web import run_server
                 from ownmail.web_downloads import web_section

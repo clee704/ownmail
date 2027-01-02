@@ -1,5 +1,6 @@
 """Server cleanup requires current files and complete owned-capture evidence."""
 
+import codecs
 import os
 import sqlite3
 from dataclasses import FrozenInstanceError, replace
@@ -111,7 +112,10 @@ def test_batches_filter_account_and_observe_changes_between_reads(owned, monkeyp
     assert list(candidates) == ["d"]
 
 
-@pytest.mark.parametrize("change", ["trash", "delete", "missing_file", "missing_sidecar", "changed_file", "active_id"])
+@pytest.mark.parametrize(
+    "change",
+    ["trash", "delete", "missing_file", "missing_sidecar", "byte_order_mark", "changed_file", "active_id"],
+)
 def test_late_local_changes_are_held_on_reverification(owned, change):
     archive, email_id, path = owned
     assert verify_local(archive.archive_dir, SOURCE, email_id)
@@ -124,6 +128,10 @@ def test_late_local_changes_are_held_on_reverification(owned, change):
         path.unlink()
     elif change == "missing_sidecar":
         sidecar.sidecar_path(path).unlink()
+    elif change == "byte_order_mark":  # No other reader of the sidecar accepts one
+        proof = sidecar.sidecar_path(path)
+        proof.write_bytes(codecs.BOM_UTF8 + proof.read_bytes())
+        assert sidecar.read_metadata(path) is None
     elif change == "changed_file":
         path.write_bytes(path.read_bytes() + b"\nChanged locally")
     else:

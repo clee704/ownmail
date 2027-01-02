@@ -12,6 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ownmail.credential_file import _OPEN_FLAGS
 from ownmail.database import ArchiveDatabase
 from ownmail.index_connection import connect_index
 from ownmail.live_sync import capture_provenance
@@ -19,6 +20,7 @@ from ownmail.providers import live_imap
 from ownmail.sidecar import sidecar_path
 
 _BATCH_SIZE = 100
+_UNVERIFIED = "Owned contents or complete capture metadata could not be verified"
 
 
 class CleanupHold(ValueError):
@@ -80,8 +82,7 @@ def _regular(path: Path):
 
 def _read_regular(path: Path) -> bytes:
     before = _regular(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as stream:
+    with open(path, "rb", opener=lambda _, flags: os.open(path, flags | _OPEN_FLAGS)) as stream:
         opened = os.fstat(stream.fileno())
         if opened != before:
             raise CleanupHold("Owned file changed while opening it")
@@ -231,7 +232,7 @@ def _legacy_copy(email_id, filename, source, provider_id, content_hash, metadata
 
 def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Path | None = None) -> VerifiedCopy:
     """Re-read indexed identity, owned contents, and durable capture metadata."""
-    source_name, account = _source(source)
+    _, account = _source(source)
     if not isinstance(email_id, str) or not email_id or email_id.startswith("active-"):
         raise CleanupHold("An Active cache is not an owned archive copy")
     try:
@@ -252,48 +253,72 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
             raise CleanupHold("Local Trash cannot authorize server cleanup")
         if not isinstance(filename, str) or not filename:
             raise CleanupHold("Owned message path is unavailable")
-        path = _owned_path(root, source_name, filename)
-        raw = _read_regular(path)
-        if hashlib.sha256(raw).hexdigest() != content_hash:
-            raise CleanupHold("Owned message hash does not match its index")
-        metadata = json.loads(_read_regular(sidecar_path(path)))
-        if not isinstance(metadata, dict):
-            raise CleanupHold("Capture metadata is malformed")
-        provenance = capture_provenance(_ArchivePaths(root), path, raw, metadata)
-        if provenance is None:
-            return _legacy_copy(email_id, filename, source, indexed_id, content_hash, metadata, raw)
-        if any(not label.strip() for label in metadata["labels"]):
-            raise CleanupHold("Capture labels are malformed")
-        capture = metadata["capture"]
-        if capture["source_name"] != source_name or capture["account"] != account:
-            raise CleanupHold("Capture metadata belongs to another source or account")
-        expected_id, captured_account, _ = provenance
-        if (
-            indexed_id != expected_id
-            or indexed_account != captured_account
-            or email_id != ArchiveDatabase.make_email_id(account, expected_id)
-        ):
-            raise CleanupHold("Capture identity does not match its index")
-        if source.get("type") == "imap" and not (
-            live_imap.is_message_id(capture["provider_id"])
-            and (capture["identity"] == capture["provider_id"] or capture["identity"].startswith("gmail:"))
-        ):
-            raise CleanupHold("Capture metadata does not name one IMAP message")
-        owned = VerifiedCopy(
-            email_id=email_id,
-            filename=filename,
-            source_name=source_name,
-            account=account,
-            provider_id=capture["provider_id"],
-            identity=capture["identity"],
-            content_hash=content_hash,
-            labels=tuple(metadata["labels"]),
-            saved_id=capture["provider_id"],
-            raw=raw,
-        )
-        # A capture is its own proof, so an entry here only tells where the server has the message now
-        return _confirmed(owned, metadata.get("confirmed")) or owned
+        return _verify_entry(root, source, email_id, filename, indexed_id, content_hash)
     except CleanupHold:
         raise
     except (OSError, sqlite3.Error, ValueError, TypeError, KeyError, RuntimeError) as error:
-        raise CleanupHold("Owned contents or complete capture metadata could not be verified") from error
+        raise CleanupHold(_UNVERIFIED) from error
+
+
+def verify_unindexed(archive_root: Path, source: dict, filename: str, content_hash: str, proof: dict) -> VerifiedCopy:
+    """Check a file that has no index entry as verify_local would with the ID that its proof names.
+
+    An IMAP message gets its ID with the UIDVALIDITY, so the ID cannot name another message.
+    A proof with moved_from is refused: nothing else shows that its older ID is right.
+    """
+    _, account = _source(source)
+    try:
+        saved_id = proof.get("provider_id")
+        if source.get("type") == "imap":
+            saved_id = live_imap.composite_id(saved_id)
+        email_id = ArchiveDatabase.make_email_id(account, saved_id)
+        return _verify_entry(
+            Path(archive_root).resolve(strict=True), source, email_id, filename, saved_id, content_hash
+        )
+    except CleanupHold:
+        raise
+    except (OSError, ValueError, TypeError, KeyError, RuntimeError) as error:
+        raise CleanupHold(_UNVERIFIED) from error
+
+
+def _verify_entry(root: Path, source: dict, email_id, filename, indexed_id, content_hash) -> VerifiedCopy:
+    """Check the file and the sidecar of an index entry of this source's account."""
+    source_name, account = _source(source)
+    path = _owned_path(root, source_name, filename)
+    raw = _read_regular(path)
+    if hashlib.sha256(raw).hexdigest() != content_hash:
+        raise CleanupHold("Owned message hash does not match its index")
+    # Decoded first, as in sidecar.load_metadata: json.loads accepts more encodings in bytes
+    metadata = json.loads(_read_regular(sidecar_path(path)).decode("utf-8"))
+    if not isinstance(metadata, dict):
+        raise CleanupHold("Capture metadata is malformed")
+    provenance = capture_provenance(_ArchivePaths(root), path, raw, metadata)
+    if provenance is None:
+        return _legacy_copy(email_id, filename, source, indexed_id, content_hash, metadata, raw)
+    if any(not label.strip() for label in metadata["labels"]):
+        raise CleanupHold("Capture labels are malformed")
+    capture = metadata["capture"]
+    if capture["source_name"] != source_name or capture["account"] != account:
+        raise CleanupHold("Capture metadata belongs to another source or account")
+    expected_id = provenance[0]
+    if indexed_id != expected_id or email_id != ArchiveDatabase.make_email_id(account, expected_id):
+        raise CleanupHold("Capture identity does not match its index")
+    if source.get("type") == "imap" and not (
+        live_imap.is_message_id(capture["provider_id"])
+        and (capture["identity"] == capture["provider_id"] or capture["identity"].startswith("gmail:"))
+    ):
+        raise CleanupHold("Capture metadata does not name one IMAP message")
+    owned = VerifiedCopy(
+        email_id=email_id,
+        filename=filename,
+        source_name=source_name,
+        account=account,
+        provider_id=capture["provider_id"],
+        identity=capture["identity"],
+        content_hash=content_hash,
+        labels=tuple(metadata["labels"]),
+        saved_id=capture["provider_id"],
+        raw=raw,
+    )
+    # A capture is its own proof, so an entry here only tells where the server has the message now
+    return _confirmed(owned, metadata.get("confirmed")) or owned
