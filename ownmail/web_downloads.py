@@ -1,16 +1,12 @@
 """Download controls and schedule persistence for the web interface."""
 
-import os
-import stat
-import tempfile
 import threading
 from functools import wraps
-from pathlib import Path
 
 from flask import abort, current_app, jsonify, request
 
 from ownmail.downloads import DownloadManager
-from ownmail.yaml_util import load_yaml
+from ownmail.yaml_util import load_yaml, save_yaml
 
 DOWNLOAD_INTERVALS = (
     (0, "Off"),
@@ -41,26 +37,10 @@ def web_section(data):
     return data["web"]
 
 
-def save_web_config(data, config_path):
-    """Replace the config only after the updated YAML has been written."""
-    from ownmail.yaml_util import save_yaml
-
-    path = Path(config_path).resolve()
-    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
-    fd, temporary = tempfile.mkstemp(prefix=".ownmail-config-", dir=path.parent)
-    os.close(fd)
-    try:
-        save_yaml(data, temporary)
-        os.chmod(temporary, mode)
-        os.replace(temporary, path)
-    finally:
-        Path(temporary).unlink(missing_ok=True)
-
-
 def _save_interval(config_path, minutes):
     data = load_yaml(config_path)
     web_section(data)["download_interval_minutes"] = minutes
-    save_web_config(data, config_path)
+    save_yaml(data, config_path)
 
 
 def register_downloads(app, archive, config_path):

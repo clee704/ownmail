@@ -171,7 +171,7 @@ def export_pdf(archive, output: Path, query: str = "") -> tuple[int, list[tuple[
                     if source.read(5) != b"%PDF-":
                         raise OSError("PDF renderer returned an invalid document")
             # mkdir is exclusive, including against an output appearing mid-export.
-            output.mkdir()
+            output.mkdir(mode=0o700)
             published = []
             try:
                 for path in files:

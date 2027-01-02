@@ -38,6 +38,8 @@ from ownmail.database import (
 )
 from ownmail.download_lock import LockHeld, SidecarLock
 from ownmail.download_progress import DownloadProgress
+from ownmail.durable import flush_file, flush_path
+from ownmail.file_access import make_private_folder
 from ownmail.index_connection import connect_index
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
@@ -469,7 +471,7 @@ class EmailArchive:
                     if not found and not to_trash:
                         self._require_content(conn, email_id, dst)
                     self._require_sole_entry(conn, email_id, names[0] if found else names[1])
-                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    make_private_folder(dst.parent)
                     if src != dst and found:
                         # Another message can have the new name although its file is missing
                         if self._other_entries(conn, email_id, names[1]) or not rename_to_free_name(src, dst):
@@ -656,7 +658,7 @@ class EmailArchive:
         if progress:
             progress.set_phase("checking", provider.source_name)
         emails_dir = self.get_emails_dir(provider.source_name)
-        emails_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        make_private_folder(emails_dir)
 
         # Get downloaded IDs for this account
         if verbose:
@@ -892,13 +894,14 @@ class EmailArchive:
                     filepath, email_date = self._save_email(raw_data, msg_id, emails_dir, self._batch_conn)
 
                     if filepath:
-                        # The row marks the capture complete, so the required label
-                        # sidecar must exist first; a missing row keeps a failed save
+                        # The row marks the capture complete, so the message and the
+                        # required label sidecar must be on disk first; a missing row keeps a failed save
                         # retryable on the next backup.
                         try:
                             size_bytes = filepath.stat().st_size
                             labels = self._labels_for_capture(provider.source_name, labels or [])
                             sidecar.write_labels(filepath, labels)
+                            flush_path(filepath.parent)
                         except OSError as e:
                             self._batch_conn.commit()  # The next download can take long
                             print(f"\n  Error saving labels for {printable(msg_id)}: {printable(e)}")
@@ -1226,7 +1229,7 @@ class EmailArchive:
             provider_id = untracked_id
 
             emails_dir = self.get_emails_dir("local")
-            emails_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            make_private_folder(emails_dir)
             dest_filepath, _ = self._save_email(raw_data, provider_id, emails_dir, conn)
             if not dest_filepath:
                 return "error"
@@ -1234,6 +1237,7 @@ class EmailArchive:
             metadata = sidecar.read_metadata(filepath)
             if metadata is not None:
                 sidecar.write_metadata(dest_filepath, metadata)
+            flush_path(dest_filepath.parent)  # Before the index says that the message is saved
 
             result = self._register_and_index(dest_filepath, raw_data, provider_id, account, conn, parsed=parsed)
 
@@ -1587,7 +1591,7 @@ class EmailArchive:
                 year_month = "unknown"
 
             msg_dir = emails_dir / year_month
-            msg_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            make_private_folder(msg_dir)
 
             # Create filename from date + hash of message ID
             safe_id = hashlib.sha256(msg_id.encode()).hexdigest()[:12]
@@ -1599,12 +1603,16 @@ class EmailArchive:
             try:
                 with os.fdopen(fd, "wb") as f:
                     f.write(raw_data)
+                    flush_file(f)
                 number = 1
+                reused = False
                 while self._has_entry(filepath, conn) or not (
-                    self._has_contents(filepath, raw_data) or rename_to_free_name(temp_path, filepath)
+                    (reused := self._has_contents(filepath, raw_data)) or rename_to_free_name(temp_path, filepath)
                 ):
                     number += 1
                     filepath = msg_dir / f"{date_prefix}_{safe_id}_{number}.eml"
+                if reused:  # An earlier version can have left the saved file without a flush
+                    flush_path(filepath)
             finally:
                 temp_path.unlink(missing_ok=True)
 

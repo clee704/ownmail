@@ -7,9 +7,11 @@ from pathlib import Path
 
 from ownmail import roles
 from ownmail.cleanup_verify import CleanupHold, index_path, iter_candidate_ids, verify_local
+from ownmail.durable import flush_path
 from ownmail.index_connection import connect_index
 from ownmail.live import IdentityLost, LiveLookupError
 from ownmail.providers.base import ConnectionLost
+from ownmail.sidecar import sidecar_path
 from ownmail.threads import linked_identifiers, message_identifiers
 
 
@@ -104,6 +106,16 @@ def _same_owned_copy(first, current):
     )
 
 
+def _flush_owned_copy(archive_root, owned):
+    """Flush the copy that stays, because scan also indexes files whose first flush failed or never happened."""
+    try:
+        path = Path(archive_root).resolve(strict=True) / owned.filename
+        for item in (path, sidecar_path(path), path.parent):
+            flush_path(item)
+    except OSError as error:
+        raise CleanupHold("Owned copy could not be flushed to disk") from error
+
+
 def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, report=None, db_path: Path | None = None):
     """Sweep owned records, using server state to resume without a writable journal.
 
@@ -147,6 +159,8 @@ def run_cleanup(archive_root: Path, source: dict, provider, *, apply=False, repo
                 final = verify_local(archive_root, source, email_id, db_path=db_path)
                 if not _same_owned_copy(owned, final):
                     raise CleanupHold("Owned copy changed during verification")
+                if apply:
+                    _flush_owned_copy(archive_root, final)
                 summary["eligible"] += 1
                 status, reason = "eligible", None
                 if apply:

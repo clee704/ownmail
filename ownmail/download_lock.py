@@ -1,8 +1,13 @@
 """Process locks: one download, `scan` or `verify --fix` per archive, one sidecar change or sanitizer install."""
 
 import errno
+import os
+import stat
 import sys
+from contextlib import suppress
 from pathlib import Path
+
+from ownmail.file_access import private_opener
 
 
 class LockHeld(Exception):
@@ -24,9 +29,10 @@ class ProcessLock:
         self.path = path
 
     def __enter__(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self._file = self.path.open("a+b")
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self._file = open(self.path, "a+b", opener=private_opener)
         try:
+            self._make_private()
             if sys.platform == "win32":
                 import msvcrt
 
@@ -42,6 +48,17 @@ class ProcessLock:
                 raise self.held_error(self.held_message) from exc
             raise
         return self
+
+    def _make_private(self) -> None:
+        """Keep other users from opening the lock file of an earlier version, because they could hold the lock."""
+        if os.name == "nt":  # It has no such modes
+            return
+        status = os.fstat(self._file.fileno())
+        mode = stat.S_IMODE(status.st_mode)
+        if mode & 0o077 and stat.S_ISREG(status.st_mode) and status.st_nlink == 1:
+            with suppress(OSError):  # Another user owns it, or the file system has no modes
+                if os.path.samestat(self.path.lstat(), status):  # A link can lead to a file with another purpose
+                    os.fchmod(self._file.fileno(), mode & 0o700)
 
     def __exit__(self, exc_type, exc_value, traceback):
         # Closing releases the OS lock; retaining the inode avoids races with waiters.

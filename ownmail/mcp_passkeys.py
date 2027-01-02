@@ -15,6 +15,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from ownmail.config import get_db_dir
+from ownmail.file_access import make_private_folder
 from ownmail.json_reads import read_config
 from ownmail.search_readonly import SearchUnavailable
 from ownmail.terminal import printable
@@ -197,7 +198,7 @@ class PasskeyStore:
         """Open the store in a transaction. With grant_times True, first add the GRANT_TIMES columns if missing."""
         try:
             if create:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
+                make_private_folder(self.path.parent)
                 try:
                     os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
                 except FileExistsError:
