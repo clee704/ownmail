@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import webbrowser
 from pathlib import Path
 from unittest.mock import MagicMock
 from urllib.parse import urlsplit
@@ -16,6 +17,17 @@ from flask import Flask
 from flask.testing import FlaskClient
 from lxml import html
 from werkzeug.datastructures import Headers
+
+# A test must not read the saved credentials of the person who runs it. keyring reads
+# this at its first use, and processes that a test starts inherit it.
+os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+
+
+def _refuse_browser(*args, **kwargs):
+    pytest.fail("This test opened a real browser. Replace webbrowser or the sign-in with a mock.")
+
+
+webbrowser.get = webbrowser.open = _refuse_browser
 
 
 @pytest.hookimpl(tryfirst=True)
