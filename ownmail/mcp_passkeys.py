@@ -84,6 +84,17 @@ CREATE TABLE IF NOT EXISTS sessions (
 COMMIT;
 """
 
+# Codes of approval requests that the owner confirmed on the host. Only the host command creates and fills this table,
+# so strangers cannot write to it. Earlier releases ignore it.
+CONFIRMATION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS confirmations (
+    code TEXT PRIMARY KEY NOT NULL,
+    expires INTEGER NOT NULL
+)
+"""
+# Time to go back to the page and use the passkey.
+CONFIRMATION_LIFETIME = 300
+
 # Releases without these columns read and write the other ones by name, so here too the version stays the same. A
 # grant from such a release keeps NULL, which means unknown.
 GRANT_TIMES = ("approved", "last_used")
@@ -111,6 +122,10 @@ class StoreUnavailable(Exception):
 
 class Refused(Exception):
     """An enrollment or sign-in failed."""
+
+
+class Unconfirmed(Exception):
+    """The owner has not confirmed this approval request on the host, or the confirmation has expired."""
 
 
 def passkey_host(value: str) -> str:
@@ -354,6 +369,27 @@ class PasskeyStore:
         with self.connect() as db:
             db.execute("DELETE FROM clients")
 
+    def confirm(self, code: str) -> None:
+        """Let the approval request with this code go on to the passkey step, once."""
+        # The code has no 0, 1 or 8, so they can only be misread letters.
+        code = code.upper().replace("-", "").translate(str.maketrans("018", "OIB"))
+        if not re.fullmatch("[A-Z2-7]{12}", code):
+            raise ValueError("Enter the code of 12 letters and digits from the approval page.")
+        now = int(time.time())
+        with self.connect() as db:
+            db.execute(CONFIRMATION_SCHEMA)
+            db.execute("DELETE FROM confirmations WHERE expires <= ?", (now,))
+            db.execute("INSERT OR REPLACE INTO confirmations VALUES (?, ?)", (code, now + CONFIRMATION_LIFETIME))
+
+    def confirmed(self, code: str) -> bool:
+        with self.connect() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'confirmations'").fetchone():
+                return False
+            row = db.execute(
+                "SELECT 1 FROM confirmations WHERE code = ? AND expires > ?", (code, int(time.time()))
+            ).fetchone()
+            return row is not None
+
     def list_clients(self) -> list[sqlite3.Row]:
         """Return each client that was ever approved. Its ID is that of its first approval, and is never reused."""
         with self.connect(grant_times=True) as db:
@@ -424,6 +460,14 @@ def run_store_command(args) -> int:
         store = PasskeyStore(*read_config(args.config, args.archive_root), COMMAND_LOCK_TIMEOUT)
         if args.command == "mcp" and args.mcp_command == "clients":
             _print_clients(store.list_clients())
+        elif args.command == "mcp" and args.mcp_command == "approve":
+            store.confirm(args.code)
+            print(
+                f"Code confirmed for {CONFIRMATION_LIFETIME // 60} minutes. This command cannot see who asks for "
+                "access; only the approval page shows it.\n"
+                "If you started this connection yourself, go back to the page and approve it with your passkey. "
+                "Otherwise, close the page."
+            )
         elif args.command == "mcp" and args.mcp_command == "revoke":
             if args.id is None:
                 store.revoke_clients()

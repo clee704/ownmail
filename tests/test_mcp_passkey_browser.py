@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -53,6 +54,10 @@ const read = async () => JSON.parse((await lines.next()).value);
         assert.ok(text.startsWith('An app asks to search and read every message in the archive at mail.example.'));
         // Reloading keeps the request, and approving hands the code to the client.
         await page.reload();
+        assert.ok(/^ownmail mcp approve [A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}$/.test(await page.locator('code').innerText()));
+        await page.getByRole('button', {name: 'Approve with passkey'}).click();
+        await page.getByRole('status').filter({hasText: 'This code is not confirmed'}).waitFor();
+        // The test ran the command after that answer, so the same page can go on.
         await page.getByRole('button', {name: 'Approve with passkey'}).click();
         await page.waitForURL(url => url.origin === 'https://client.example');
         const query = new URL(page.url()).searchParams;
@@ -81,11 +86,17 @@ def test_browser_creates_a_passkey_and_approves_a_client(browser_node, public_cl
     ) as node:
         print(json.dumps([link, approval]), file=node.stdin, flush=True)
         public_client.headers.pop("origin")
+        unconfirmed = 0
         for line in node.stdout:
             public_client.cookies.clear()
             response = public_client.request(**json.loads(line))
-            assert response.status_code == 200, response.url.path
-            reply = {"headers": dict(response.headers), "body": response.text}
+            if response.status_code == 409:
+                unconfirmed += 1
+                test_mcp_oauth.confirm(public_client, parse_qs(urlsplit(approval).query)["request"][0])
+            else:
+                assert response.status_code == 200, response.url.path
+            reply = {"status": response.status_code, "headers": dict(response.headers), "body": response.text}
             print(json.dumps(reply), file=node.stdin, flush=True)
         assert node.wait() == 0
+    assert unconfirmed == 1
     assert store.list_keys()[0]["last_used"] is not None

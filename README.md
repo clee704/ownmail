@@ -438,7 +438,8 @@ Restart it after changing the configuration. Without the extra,
 
 Claude reaches a custom connector from Anthropic's cloud, so the server needs a
 public HTTPS address. `--public-url` requires OAuth for every `/mcp` request, and
-only a passkey you enrolled on the host can approve a client.
+only someone who can run a command on the host and use a passkey you enrolled
+there can approve a client.
 
 Before you connect one, consider what it can do:
 
@@ -478,8 +479,16 @@ Before you connect one, consider what it can do:
 
 4. In Claude, [add a custom connector](https://claude.com/docs/connectors/custom/remote-mcp)
    with the URL `https://mail.example/mcp` and automatic client registration.
-   Your browser opens an ownmail page that names the site receiving access.
-   Approve it with the passkey only if you just started the connection.
+   Your browser opens an ownmail page that names the site receiving access and
+   shows a command with a code. If you just started the connection, run that
+   command on the host, then return to the page and approve with the passkey:
+
+   ```bash
+   ownmail mcp approve ABCD-EFGH-IJKL
+   ```
+
+To accept only the clients you use, or to check who has access, see
+[Approving MCP clients](docs/setup.md#approving-mcp-clients).
 
 Access tokens last an hour. A client renews its access with a refresh token that
 works once and expires after 30 days, so a connection unused for 30 days needs a
@@ -499,8 +508,7 @@ ownmail mcp passkey reset --yes  # remove all passkeys and pending links
 ```
 
 Removing a passkey leaves existing connections working, and disconnecting in the
-client may too. Use `revoke` to be sure that access has ended.
-[Approving MCP clients](docs/setup.md#approving-mcp-clients) explains the list. These commands
+client may too. Use `revoke` to be sure that access has ended. These commands
 take effect without a restart. `ownmail passkey` is the same command as
 `ownmail mcp passkey`: the store also holds the passkeys for
 [web sign-in](docs/setup.md#passkey-sign-in), so `reset` removes those too.
@@ -649,6 +657,7 @@ ownmail keeps the Chromium sandbox enabled.
 | `search "query"` | Search from the terminal |
 | `mcp serve` | Serve read-only search and read tools over MCP (`ownmail[mcp]`) |
 | `passkey` | Enroll, list, remove or reset the passkeys for web sign-in and MCP approval; same as `mcp passkey` |
+| `mcp approve` | Confirm the code of an MCP client's approval page, before the passkey step |
 | `mcp clients` | List approved MCP clients with their IDs, approval time and last use |
 | `mcp revoke` | End one MCP client's access by ID, or every client's without an ID |
 | `export --output PATH` | Export matching archived messages as mbox or PDF |

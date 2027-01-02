@@ -1,7 +1,11 @@
 """OAuth clients, approvals and tokens for the public MCP server.
 
 The MCP SDK serves the OAuth endpoints and checks PKCE, client credentials and redirect URIs. This provider
-stores what they need and issues a code only after the passkey page reports an approval.
+stores what they need and issues a code only after the owner confirmed the request on the host and then approved it
+on the passkey page.
+
+The page is genuine whoever started the request, so a passkey alone does not show that the owner did. The page
+therefore shows a code that stands for that one signed request, and the owner types it into ownmail mcp approve.
 
 The redirect to a client names this server in iss (RFC 9207), and the client compares it with the server it
 meant to use. Without it, a malicious server in the same client could send the owner here and receive the code.
@@ -48,7 +52,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route, request_response
 
-from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
+from ownmail.mcp_passkeys import PasskeyStore, Refused, Unconfirmed, token_digest
 from ownmail.mcp_state import SignedState
 from ownmail.terminal import printable
 from ownmail.web_hosts import LOOPBACK_HOSTS, normalize_host
@@ -256,17 +260,35 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         return approval
 
     def describe(self, request) -> dict:
-        """Say where the browser sends the code, for the approval page.
+        """Say where the browser sends the authorization code and what to confirm on the host, for the approval page.
 
         The client's name is left out. The client chooses it, so it could mislead the owner.
         """
         approval = self.pending(request)
-        return {"request": request, "destination": urlsplit(approval["redirect_uri"]).netloc}
+        code = self.state.code(request)
+        return {
+            "request": request,
+            "destination": urlsplit(approval["redirect_uri"]).netloc,
+            "code": "-".join(code[start : start + 4] for start in range(0, len(code), 4)),
+        }
+
+    def require_confirmation(self, request) -> None:
+        self.pending(request)
+        if not self.store.confirmed(self.state.code(request)):
+            raise Unconfirmed
 
     def approve(self, request) -> str:
-        """Record the owner's approval and return the client's redirect with a single-use code."""
+        """Use up the owner's confirmation and return the client's redirect with a single-use code.
+
+        The caller has verified the passkey, in a ceremony that started after require_confirmation().
+        """
         approval = self.pending(request)
         with self.store.connect(grant_times=True) as db:
+            confirmed = db.execute(
+                "DELETE FROM confirmations WHERE code = ? AND expires > ?", (self.state.code(request), int(time.time()))
+            )
+            if not confirmed.rowcount:
+                raise Unconfirmed
             if approval["client_info"]:
                 # Clients are pushed out only while the table is full. A revoke empties it, which ends this request
                 # unless strangers fill the table again before the owner approves.

@@ -12,6 +12,7 @@
     button { background: #1553ad; color: white; font: inherit; font-weight: 600;
              border: 0; border-radius: .6rem; padding: .75rem 1.25rem; cursor: pointer; }
     button:disabled { opacity: .65; cursor: wait; }
+    code { display: block; margin-top: .5rem; font-size: .85rem; font-weight: 600; user-select: all; }
     #status { min-height: 3em; }
   </style>
 </head>
@@ -20,6 +21,7 @@
     <strong>ownmail</strong>
     <h1>Passkey</h1>
     <p id="site"></p>
+    <p id="confirm" hidden>On the computer that hosts ownmail, run: <code></code></p>
     <button type="button" hidden></button>
     <p id="status" role="status">Enable JavaScript to use a passkey.</p>
   </main>
@@ -46,10 +48,14 @@
     document.querySelector("h1").textContent = title;
     document.querySelector("#site").textContent = approval
       ? `An app asks to search and read every message in the archive at ${location.host}. ` +
-        "Approve only if you just started this connection. Otherwise, close this page."
+        "Go on only if you just started this connection yourself. Otherwise, close this page."
       : location.host;
+    if (approval) {
+      document.querySelector("#confirm").hidden = false;
+      document.querySelector("code").textContent = `ownmail mcp approve ${approval.code}`;
+    }
     button.textContent = label;
-    status.textContent = "";
+    status.textContent = approval ? "After you run the command, come back here and approve." : "";
     if (window.PublicKeyCredential?.parseCreationOptionsFromJSON &&
         PublicKeyCredential.parseRequestOptionsFromJSON && PublicKeyCredential.prototype.toJSON) {
       button.hidden = false;
@@ -87,7 +93,9 @@
         } else {
           // The reload that this message asks for needs the enrollment link back.
           if (error === "expired") history.replaceState(null, "", link);
-          status.textContent = error === 503 ? "The passkey store is unavailable."
+          status.textContent = error === 409
+            ? "This code is not confirmed, or its confirmation expired. Run the command above, then try again."
+            : error === 503 ? "The passkey store is unavailable."
             : error === "expired" ? "This page expired. Reload it and try again." : "Could not use the passkey. Try again.";
           button.disabled = false;
         }

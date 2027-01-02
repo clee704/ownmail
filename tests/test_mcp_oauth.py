@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import sqlite3
 import sys
 import threading
@@ -49,6 +50,7 @@ def public_client(public_server):
         stateless_http=True, json_response=True, transport_security=mcp_server.transport_security("127.0.0.1", HOST)
     )
     with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}, follow_redirects=False) as client:
+        client.store = public_server.store
         yield client
 
 
@@ -92,7 +94,20 @@ def approval_request(client, client_id, **changes):
     return parse_qs(page.query)["request"][0]
 
 
+def shown(client, request):
+    """Return what the approval page tells its script."""
+    response = client.get("/passkey/approve", params={"request": request})
+    assert response.status_code == 200
+    return json.loads(unescape(response.text.partition('data-approval="')[2].partition('"')[0]))
+
+
+def confirm(client, request):
+    """Type the code from the page into the host command."""
+    client.store.confirm(shown(client, request)["code"])
+
+
 def approve(client, owner, request):
+    confirm(client, request)
     options = client.post("/passkey/approve/options", json={"request": request})
     assert options.status_code == 200
     return client.post("/passkey/approve", json={"request": request, "credential": owner.authenticate(options.json())})
@@ -515,10 +530,10 @@ def test_approval_page_escapes_the_destination_and_leaves_out_the_client_name(pu
     callback = 'https://client".example/callback'
     client_id = register(public_client, redirect_uris=[callback]).json()["client_id"]
     request = approval_request(public_client, client_id, redirect_uri=callback)
+    data = shown(public_client, request)
+    assert re.fullmatch("[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}", data.pop("code"))
+    assert data == {"request": request, "destination": 'client".example'}
     response = public_client.get("/passkey/approve", params={"request": request})
-    assert response.status_code == 200
-    data = unescape(response.text.partition('data-approval="')[2].partition('"')[0])
-    assert json.loads(data) == {"request": request, "destination": 'client".example'}
     assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
     nonce = response.headers["Content-Security-Policy"].partition("'nonce-")[2].partition("'")[0]
     assert response.text.count(nonce) == 2
@@ -540,11 +555,13 @@ def test_approval_page_explains_an_invalid_request_and_a_missing_passkey(public_
 
 def test_a_passkey_answer_approves_only_the_request_it_was_made_for(public_client, owner):
     client_id = register(public_client).json()["client_id"]
-    shown = approval_request(public_client, client_id)
+    first = approval_request(public_client, client_id)
     other = approval_request(public_client, client_id, state="other")
+    confirm(public_client, first)
+    confirm(public_client, other)
     signed_in = owner.authenticate(begin(public_client))
-    assert public_client.post("/passkey/approve", json={"request": shown, "credential": signed_in}).status_code == 401
-    options = public_client.post("/passkey/approve/options", json={"request": shown}).json()
+    assert public_client.post("/passkey/approve", json={"request": first, "credential": signed_in}).status_code == 401
+    options = public_client.post("/passkey/approve/options", json={"request": first}).json()
     answer = owner.authenticate(options)
     cookie = public_client.cookies[COOKIE]
 
@@ -553,7 +570,7 @@ def test_a_passkey_answer_approves_only_the_request_it_was_made_for(public_clien
         public_client.cookies.set(COOKIE, cookie)
         return public_client.post("/passkey/approve", json={"request": request, "credential": answer}).status_code
 
-    assert [submit(other), submit(shown), submit(shown)] == [403, 200, 401]
+    assert [submit(other), submit(first), submit(first)] == [403, 200, 401]
 
 
 def test_an_unknown_passkey_cannot_approve(public_client, owner):
@@ -561,6 +578,68 @@ def test_an_unknown_passkey_cannot_approve(public_client, owner):
     stranger.handle = owner.handle
     request = approval_request(public_client, register(public_client).json()["client_id"])
     assert approve(public_client, stranger, request).status_code == 401
+
+
+def start_approval(client, request):
+    return client.post("/passkey/approve/options", json={"request": request}).status_code
+
+
+def test_passkey_step_needs_the_code_of_that_exact_request(public_client, owner, tmp_path, monkeypatch, capsys):
+    client_id = register(public_client).json()["client_id"]
+    request = approval_request(public_client, client_id)
+    others = [
+        approval_request(public_client, client_id),
+        approval_request(public_client, client_id, state="other"),
+        approval_request(public_client, register(public_client).json()["client_id"]),
+    ]
+    assert start_approval(public_client, request) == 409
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        # Strangers can come this far, so nothing may be written.
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'confirmations'").fetchone()
+    # Typed by hand: no hyphens, other case, and a zero for the letter O.
+    code = shown(public_client, request)["code"].replace("-", "").lower().replace("o", "0")
+    status, output = run_mcp(monkeypatch, capsys, "approve", code, global_options=("--archive-root", str(tmp_path)))
+    assert status == 0 and "If you started this connection yourself" in output and "page shows it" in output
+    assert [start_approval(public_client, other) for other in others] == [409] * 3
+    assert start_approval(public_client, request) == 200
+
+
+def test_confirmation_works_once(public_client, owner):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
+    answers = []
+    for _ in range(2):  # Two ceremonies that both start while the code is confirmed.
+        options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+        answers.append((owner.authenticate(options), public_client.cookies[COOKIE]))
+    statuses = []
+    for answer, cookie in answers:
+        public_client.cookies.clear()
+        public_client.cookies.set(COOKIE, cookie)
+        response = public_client.post("/passkey/approve", json={"request": request, "credential": answer})
+        statuses.append(response.status_code)
+    assert statuses == [200, 409]
+    assert start_approval(public_client, request) == 409
+
+
+def test_confirmation_expires_before_and_during_the_passkey_step(public_client, owner, tmp_path):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        remaining = db.execute("SELECT expires FROM confirmations").fetchone()[0] - time.time()
+        assert 290 < remaining <= 300
+        db.execute("UPDATE confirmations SET expires = ?", (int(time.time()),))
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    assert public_client.post("/passkey/approve", json=answer).status_code == 409
+    assert start_approval(public_client, request) == 409
+    # The same page can go on after another run of the command.
+    assert approve(public_client, owner, request).status_code == 200
+
+
+@pytest.mark.parametrize("code", ["", "ABCD-EFGH", "ABCD-EFGH-IJKLM", "ABCD-EFGH-IJK9"])
+def test_approve_command_refuses_what_is_no_code(public_client, owner, tmp_path, monkeypatch, capsys, code):
+    status, output = run_mcp(monkeypatch, capsys, "approve", code, global_options=("--archive-root", str(tmp_path)))
+    assert status == 1 and "12 letters and digits" in output
 
 
 def sleep_host(monkeypatch, seconds):
@@ -580,6 +659,7 @@ def test_approval_expires(public_client, owner, monkeypatch):
 
 def test_strangers_cannot_push_out_the_owners_ceremony_or_approval(public_client, owner):
     request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
     options = public_client.post("/passkey/approve/options", json={"request": request}).json()
     cookie = public_client.cookies[COOKIE]
     for _ in range(150):
@@ -684,6 +764,7 @@ def test_registration_accepts_only_listed_redirect_hosts(public_server, public_c
 def test_a_host_that_left_the_list_cannot_be_approved(public_server, public_client, owner):
     client_id, tokens = connect(public_client, owner)
     request = approval_request(public_client, client_id)
+    confirm(public_client, request)
     options = public_client.post("/passkey/approve/options", json={"request": request}).json()
     public_server.oauth.redirect_hosts = frozenset({"other.example"})
     answer = {"request": request, "credential": owner.authenticate(options)}

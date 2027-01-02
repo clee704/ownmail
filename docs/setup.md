@@ -402,6 +402,26 @@ internet can ask for approval. Approve only a connection that you just started i
 your own app. Never approve from a link that someone else sent you: the page is
 genuine, but the client that gets access is theirs.
 
+Each approval takes two steps, so a passkey prompt alone never gives access:
+
+1. The approval page names the site that asks and shows a command with a code. If
+   you started this connection, run the command on the computer that hosts ownmail,
+   with the same `--config` or `--archive-root` as the server:
+
+   ```bash
+   ownmail mcp approve ABCD-EFGH-IJKL
+   ```
+
+   The command cannot see who asks, so check the site on the page.
+2. Return to the page within five minutes and choose **Approve with passkey**. The
+   page can be open on another device, such as your phone.
+
+The code belongs to that one request and lets it through once. If the page says that
+the code is not confirmed, check the code, run the command again and retry on the
+same page. The request itself expires ten minutes after your app opened the page or
+when the server restarts; then connect again from the app. Hyphens and letter case
+do not matter.
+
 To accept only the clients you use, list the hosts they send you back to:
 
 ```yaml
