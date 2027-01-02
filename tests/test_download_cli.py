@@ -110,20 +110,20 @@ def test_verify_fix_does_not_run_during_a_download(tmp_path, monkeypatch, capsys
 def test_scan_does_not_run_during_a_download(tmp_path, monkeypatch, capsys):
     path = tmp_path / "message.eml"
     path.write_bytes(b"From: sender@example.test\r\nMessage-ID: <one@example.test>\r\n\r\nHello\r\n")
-    archive = EmailArchive(tmp_path, {})
-    before = archive.db.db_path.read_bytes()
     command = ["ownmail", "--archive-root", str(tmp_path), "scan"]
     with patch("ownmail.cli.load_config", return_value={}):
         with DownloadLock(tmp_path):
-            monkeypatch.setattr(sys, "argv", [*command, "--dry-run"])
-            main()
             monkeypatch.setattr(sys, "argv", command)
             with pytest.raises(SystemExit) as exc_info:
                 main()
             assert exc_info.value.code == 75
             assert "A download, 'scan' or 'verify --fix' is already running" in capsys.readouterr().out
-            assert archive.db.db_path.read_bytes() == before
+            assert sorted(entry.name for entry in tmp_path.iterdir()) == [".download.lock", "message.eml"]
+            monkeypatch.setattr(sys, "argv", [*command, "--dry-run"])
+            main()
+            archive = EmailArchive(tmp_path, {})
             assert archive.db.get_email_count() == 0
+        monkeypatch.setattr(sys, "argv", command)
         main()
     assert archive.db.get_email_count() == 1
 

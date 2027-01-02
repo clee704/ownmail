@@ -133,7 +133,9 @@ def test_two_messages_with_the_same_confirmed_id_are_both_kept(confirmed, differ
 
 def test_scan_works_without_the_flag_that_refuses_links(confirmed, monkeypatch):
     archive, server, path = confirmed
-    monkeypatch.delattr(os, "O_NOFOLLOW")  # As on Windows
+    # As on Windows, which has neither the name nor the flags taken from it at import
+    monkeypatch.delattr(os, "O_NOFOLLOW", raising=False)
+    monkeypatch.setattr("ownmail.cleanup_verify._OPEN_FLAGS", 0)
     assert rows(rescan(archive, source(server))) == [(server.account, "0", name(archive, path))]
 
 

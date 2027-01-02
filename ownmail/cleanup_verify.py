@@ -287,7 +287,8 @@ def _verify_entry(root: Path, source: dict, email_id, filename, indexed_id, cont
     raw = _read_regular(path)
     if hashlib.sha256(raw).hexdigest() != content_hash:
         raise CleanupHold("Owned message hash does not match its index")
-    metadata = json.loads(_read_regular(sidecar_path(path)))
+    # Decoded first, as in sidecar.load_metadata: json.loads accepts more encodings in bytes
+    metadata = json.loads(_read_regular(sidecar_path(path)).decode("utf-8"))
     if not isinstance(metadata, dict):
         raise CleanupHold("Capture metadata is malformed")
     provenance = capture_provenance(_ArchivePaths(root), path, raw, metadata)
