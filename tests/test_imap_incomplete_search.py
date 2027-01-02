@@ -110,7 +110,7 @@ def test_uid_that_can_be_of_another_message_is_not_used(archive, rest):
     assert owned_rows(archive) == []
 
 
-@pytest.mark.parametrize("doubt", [None, "warning", "erased", "fewer", "unreadable", "no answer"])
+@pytest.mark.parametrize("doubt", [None, "warning", "erased", "cut name", "fewer", "unreadable", "no answer"])
 def test_search_in_parts_reports_a_doubt_about_any_part(monkeypatch, doubt):
     monkeypatch.setattr(live_imap, "SEARCH_MESSAGES", 2)
     conn = MagicMock(untagged_responses={"EXISTS": [b"5"]})
@@ -125,6 +125,8 @@ def test_search_in_parts_reports_a_doubt_about_any_part(monkeypatch, doubt):
             conn.untagged_responses["NO"] = [b"Not all searched"]
         if first == 1 and doubt == "erased":
             conn.untagged_responses["EXPUNGE"] = [b"1"]
+        if first == 1 and doubt == "cut name":
+            conn.untagged_responses["E"] = [b"1"]  # All that imaplib keeps of "* 1 Expunge"
         if first == 1 and doubt in {"fewer", "unreadable"}:
             conn.untagged_responses["EXISTS"].append(b"2" if doubt == "fewer" else b"")
         else:  # Mail arrives with every part
@@ -132,12 +134,11 @@ def test_search_in_parts_reports_a_doubt_about_any_part(monkeypatch, doubt):
         return [] if first == 1 and doubt == "no answer" else list(range(first, last + 1))
 
     found = live_imap.search_in_parts(conn, "ALL", search)
-    shrunk = doubt in {"erased", "fewer", "unreadable"}
+    shrunk = doubt in {"erased", "cut name", "fewer", "unreadable"}
     assert found == list(range(3 if doubt == "no answer" else 1, 3 if shrunk else 6))
     assert asked == (["1:2"] if shrunk else ["1:2", "3:4", "5:5"])  # A server can refuse a number that is gone
     assert bool(conn.untagged_responses.get("NO")) is bool(doubt)
-    if doubt:  # The caller asks this after a warning
-        assert live_imap.lists_all(conn, found) is (doubt == "warning")
+    assert not live_imap.lists_all(conn, found)  # The caller asks this after a warning, and mail arrived
 
 
 @pytest.mark.parametrize("following,long", [(b"51", False), (b"52", True), (b"0", True), (b"0051", True)])
@@ -166,6 +167,31 @@ def test_part_of_a_search_without_an_answer_is_asked_again_by_the_next_run(archi
     server._search = search
     download(archive, connect(server))
     assert saved(archive) == sorted(mail(name) for name in ("one", "two", "three"))
+
+
+@ACTIVE
+def test_message_before_one_that_arrives_during_a_warned_search_is_downloaded(archive, monkeypatch, active):
+    monkeypatch.setattr(live_imap, "SEARCH_MESSAGES", 2)
+    server = Mailbox()
+    download = sync if active else EmailArchive.backup
+    for name in ("one", "two", "three"):
+        server.add("Archive", mail(name))
+    download(archive, connect(server))
+
+    search = server._search
+
+    def arriving(options, criterion):
+        if criterion != "UID 4:*":
+            return search(options, criterion)
+        server.add("Archive", mail("four"))
+        newest = server.add("Archive", mail("five"))
+        return warned(server, ("OK", [b"%d" % newest]))
+
+    server._search = arriving
+    download(archive, connect(server))
+    server._search = search
+    download(archive, connect(server))
+    assert saved(archive) == sorted(mail(name) for name in ("one", "two", "three", "four", "five"))
 
 
 def test_only_a_search_for_all_messages_is_sent_in_parts(archive, monkeypatch):

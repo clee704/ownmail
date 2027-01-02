@@ -162,6 +162,16 @@ def require_same_uids(provider):
             found.append(match[1])
     if any(validity != provider._live_selected_validity for validity in found):
         raise LiveLookupError("IMAP UIDVALIDITY changed while the folder was open")
+    if _lost_a_line(provider._conn):
+        raise LiveLookupError("IMAP sent a line that cannot be read while the folder was open")
+
+
+def _lost_a_line(conn):
+    """Whether imaplib dropped the contents of a line since the folder was opened.
+
+    It cuts a name such as Ok or Expunge off after the first letter. The line can have told of a change.
+    """
+    return any(len(name) == 1 for name in conn.untagged_responses)
 
 
 def server_features(provider):
@@ -248,7 +258,7 @@ def range_is_long(conn, first):
 def _only_grew(conn):
     """Whether no message left the open folder since it was opened, as far as the server told."""
     counts = [number(value) for value in conn.untagged_responses.get("EXISTS", [])]
-    if not counts or None in counts or "EXPUNGE" in conn.untagged_responses:
+    if not counts or None in counts or "EXPUNGE" in conn.untagged_responses or _lost_a_line(conn):
         return False
     return counts == sorted(counts)
 
@@ -270,8 +280,6 @@ def search_in_parts(conn, criterion, search):
             break
     if not lists_all(conn, found, count):
         warnings.append(b"The search did not find all messages")
-    elif warnings:
-        conn.untagged_responses["EXISTS"] = [b"%d" % count]  # The caller compares with the messages asked for
     if warnings:
         conn.untagged_responses["NO"] = warnings
     return found
@@ -698,9 +706,11 @@ def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, a
     incomplete = None
     if _has_warning(provider):
         every = found if list_all else _all_uids(provider)
-        if not lists_all(provider._conn, every):
+        if lists_all(provider._conn, every):
+            found = every  # A message that is only in the range arrived since. Others before it can be missing
+        else:
             incomplete = LiveLookupError(_WARNED)
-        found = sorted({*found, *every})
+            found = sorted({*found, *every})
     arrivals = found if from_start else [uid for uid in found if uid > watermark]
     next_cursor[folder] = {"max_uid": max([watermark, *arrivals]), "uidvalidity": validity}
     candidates = set(arrivals) | set(active or ())

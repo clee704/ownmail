@@ -344,6 +344,7 @@ def test_closes_the_socket_after_a_refused_login(server_for, authority, provider
 
 
 _MOVE, _COPY = b'UID MOVE 5 "Deleted Messages"', b'UID COPY 5 "Deleted Messages"'
+_LAST_CHECK = b"UID FETCH 5 (UID FLAGS)"
 _STORE, _EXPUNGE = b"UID STORE 5 +FLAGS.SILENT (\\Deleted)", b"UID EXPUNGE 5"
 
 
@@ -417,30 +418,32 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
 
 
 @pytest.mark.parametrize(
-    "command,code,move,status,sent",
+    "command,line,move,status,sent",
     [
-        (b'SELECT "Archive"', b"UidValidity 11", True, "held", []),
-        (b"UID FETCH 5 (UID FLAGS)", b"UIDVALIDITY 10", True, "trashed", [_MOVE]),  # The same number changes nothing
-        (b"UID FETCH 5 (UID FLAGS)", b"UIDVALIDITY 11", True, "held", []),
-        (b"UID FETCH 5 (UID FLAGS)", b"UidValidity 11", True, "held", []),  # imaplib keeps only the line
-        (_COPY, b"UIDVALIDITY 11", False, "denied", [_COPY]),
-        (_STORE, b"UIDVALIDITY 11", False, "denied", [_COPY, _STORE]),
-        (_STORE, b"UidValidity 11", False, "denied", [_COPY, _STORE]),
+        (b'SELECT "Archive"', b"* OK [UidValidity 11] now", True, "held", []),
+        (b'SELECT "Archive"', b"* Ok [UIDVALIDITY 11] now", True, "held", []),  # imaplib keeps only the O
+        (_LAST_CHECK, b"* OK [UIDVALIDITY 10] now", True, "trashed", [_MOVE]),  # The same number changes nothing
+        (_LAST_CHECK, b"* OK [UIDVALIDITY 11] now", True, "held", []),
+        (_LAST_CHECK, b"* OK [UidValidity 11] now", True, "held", []),  # imaplib keeps only the line
+        (_LAST_CHECK, b"* Ok [UIDVALIDITY 11] now", True, "held", []),
+        (_COPY, b"* OK [UIDVALIDITY 11] now", False, "denied", [_COPY]),
+        (_STORE, b"* OK [UIDVALIDITY 11] now", False, "denied", [_COPY, _STORE]),
+        (_STORE, b"* OK [UidValidity 11] now", False, "denied", [_COPY, _STORE]),
     ],
 )
 def test_cleanup_stops_when_the_server_announces_a_rebuilt_folder(
-    server_for, authority, command, code, move, status, sent
+    server_for, authority, command, line, move, status, sent
 ):
     """The UID can then name another message."""
     server = server_for(_certificate("localhost", authority))
-    added = command, b"* OK [%s] now\r\n" % code
+    added = command, line + b"\r\n"
     result, changes = _clean_up(server, move=move, added=added)
     assert (result.status, changes) == (status, sent)
 
 
 def test_cleanup_holds_a_message_that_becomes_a_draft_during_the_last_check(server_for, authority):
     server = server_for(_certificate("localhost", authority))
-    added = b"UID FETCH 5 (UID FLAGS)", b"* 1 FETCH (FLAGS (\\Draft))\r\n"
+    added = _LAST_CHECK, b"* 1 FETCH (FLAGS (\\Draft))\r\n"
     result, changes = _clean_up(server, move=True, added=added)
     assert (result.status, changes) == ("held", [])
 

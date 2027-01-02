@@ -656,7 +656,9 @@ class ImapProvider(EmailProvider):
             every = uids if list_all else self._search_uids(folder)
             if every is None:
                 return None
-            if not live_imap.lists_all(self._conn, every) and folder not in self._incomplete:
+            if live_imap.lists_all(self._conn, every):
+                uids = []  # A message that is only in the range arrived since. Others before it can be missing
+            elif folder not in self._incomplete:
                 self._incomplete.append(folder)
                 print(
                     f"  Could not check all of {printable(folder)}: the server gave a warning with the search. "
