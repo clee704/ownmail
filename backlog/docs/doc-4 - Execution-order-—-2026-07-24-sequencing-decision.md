@@ -401,6 +401,11 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 66 | TASK-282 | low | Found in TASK-233: verify --fix opens the archive before it takes the lock |
 | 67 | TASK-283 | low | Found in TASK-262: a Gmail source that cannot sign in stops the download of the sources after it |
 | 68 | TASK-284 | low | Found in TASK-254: one file name that is not UTF-8 breaks the Trash list |
+| 69 | TASK-285 | low | Found in TASK-253: an MCP client without a secret cannot end its own access |
+| 70 | TASK-286 | low | Found in TASK-255: an audio attachment in its own tab stays silent |
+| 71 | TASK-287 | low | Found in TASK-245: active_exclude_folders knows only the encoded name of a folder |
+| 72 | TASK-288 | low | Found in TASK-254: a label file that cannot move is reported wrongly |
+| 73 | TASK-289 | low | One test fails on macOS with Python 3.10 to 3.12 |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
