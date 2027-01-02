@@ -343,7 +343,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzzz | ~~TASK-245~~ | low | **Done.** A server warning or a flag update during a search could disturb the live view until the next refresh |
 | 23zzzzz | TASK-246 | medium | Found in the first full IMAP cleanup in TASK-236: mail moved to another folder after its download stays on the server |
 | 23zzzzzz | TASK-247 | medium | Found in the reviews of TASK-246: rare IMAP server answers, which existed before it |
-| 23zzzzzzz | TASK-248 | medium | Found in the reviews of TASK-246: `exclude_folders` misses folder names with `&` or letters outside ASCII |
+| 23zzzzzzz | ~~TASK-248~~ | medium | **Done.** `exclude_folders` missed folder names with `&` or letters outside ASCII |
 | 23zzzzzzzz | TASK-249 | high | Found in the reviews of TASK-246: cleanup can move a message to Trash although the server sent only its first part; do it before more mail is cleaned up over IMAP |
 | 23zzzzzzzzz | TASK-250 | medium | Found in the cleanup runs of TASK-236 and TASK-246: each run asks the server again about every message that is already gone, which delays a resumed run |
 | 24 | TASK-9 | medium | mbox export; PDF needs a new dependency |
@@ -379,7 +379,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 44 | ~~TASK-260~~ | low | **Done.** Child processes imported from the working folder, and the attachment reader inherited the passphrase |
 | 45 | TASK-261 | low | Found in the security audit of 2027-01-01: a stored IMAP password goes to whichever host the configuration names; credential handling, so it needs sign-off and a PR |
 | 46 | TASK-262 | low | Found in the security audit of 2027-01-01: an unattended download can wait on browser consent while it holds the lock, and the signed-in account is not checked; changes the Gmail sign-in, so it needs sign-off and a PR |
-| 47 | TASK-263 | low | Found in the security audit of 2027-01-01: nothing limits message sizes in a fetch, and a long label costs seconds in each role lookup |
+| 47 | ~~TASK-263~~ | low | **Done.** Nothing limited message sizes in a fetch, and a long label cost seconds in each role lookup |
 | 48 | TASK-264 | low | Found in the security audit of 2027-01-01: exports, folders and the download lock are not private, and new message files are not flushed; the passphrase file check needs sign-off |
 | 49 | ~~TASK-265~~ | low | **Done.** reconcile said the bin is permanent only when emptied, while Trash expires after 30 days |
 | 50 | ~~TASK-266~~ | low | **Done.** The byline hid the sender's address, and direction overrides survived in the reader and the terminal |
@@ -393,6 +393,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 58 | ~~TASK-231~~ | low | **Done.** relabel could remove the label of a folder that it could not check |
 | 59 | TASK-275 | low | Found in TASK-231: a refused header request still makes relabel remove a label |
 | 60 | TASK-276 | low | Found in TASK-245: a folder list with a warning can drop cached Active mail |
+| 61 | TASK-277 | low | Found in the review of TASK-261: a test can read the real keychain and open a consent page |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
