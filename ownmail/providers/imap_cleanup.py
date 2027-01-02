@@ -88,8 +88,8 @@ class ImapCleanup:
             folders = live_imap._folders(self._provider)
         except imaplib.IMAP4.error as error:
             raise LiveLookupError("The IMAP server refused the folder list") from error
-        if self._provider._conn.untagged_responses.get("NO"):
-            raise LiveLookupError("The IMAP server gave a warning with the folder list, so a folder can be missing")
+        if live_imap._has_warning(self._provider):
+            raise LiveLookupError(live_imap._FOLDERS_WARNED)
         return folders
 
     def _list_messages(self, folder):

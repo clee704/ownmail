@@ -259,6 +259,16 @@ def test_scheduled_folder_holds_the_conversation(archive, mailbox, filed):
     assert clean(archive, mailbox)[1] == [("trashed", None)]
 
 
+def test_folder_list_with_a_warning_holds_the_message(archive, mailbox, filed):
+    """A Scheduled folder that the list lacks would not be searched."""
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    mailbox.transform = lambda command, answer: warned(mailbox, answer) if command == "list" else answer
+    protection = provider.check_thread_protection(_message_id(ALL, "10", filed))
+    assert not protection.allows_cleanup
+    assert "warning with the folder list" in protection.reason
+
+
 @pytest.mark.parametrize("size", sorted(FOLDER_SIZE_LIMITS))
 def test_all_mail_with_the_size_of_a_limit_can_hide_messages(archive, mailbox, filed, size):
     mailbox.others = size - 1

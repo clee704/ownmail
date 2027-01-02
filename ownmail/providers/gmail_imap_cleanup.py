@@ -36,7 +36,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         missing = {"X-GM-EXT-1", "MOVE"} - features
         if missing:
             raise LiveLookupError(f"Gmail does not list the features that cleanup needs: {', '.join(sorted(missing))}")
-        folders = live_imap._folders(self._provider)
+        folders = self._list_folders()
         imap_cleanup.check_folders(folders)
         self._open(_all_mail(folders))
         self._features = features
@@ -45,7 +45,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         """Complete a ThreadProtection with the state of every message in the Gmail conversation."""
         provider = self._provider
         folder, validity, uid = live_imap._locator(result.message_id)
-        folders = live_imap._folders(provider)
+        folders = self._list_folders()
         imap_cleanup.check_folders(folders)
         if folder != _all_mail(folders):
             return replace(result, reason="Only the copy in All Mail can be moved")

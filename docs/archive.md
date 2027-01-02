@@ -750,6 +750,10 @@ search does not find an Active message or a message that waits for its capture, 
 keeps it, marks the refresh incomplete and looks for it again on the next run. So while
 the warnings last, mail that left Inbox can stay in the Active view.
 
+If the list of folders comes with a warning, a folder can be missing from it. ownmail then
+keeps the Active mail of a folder that the list lacks, downloads mail from the listed
+folders, and marks the refresh incomplete. The next run starts from the same position.
+
 ### Messages that a server cuts short
 
 An IMAP server can send only the first part of a message. If the contents do not have

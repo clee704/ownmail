@@ -20,6 +20,7 @@ from ownmail.providers.base import ConnectionLost
 
 CUT_SHORT = "The IMAP server sent only the first part of the message"
 _WARNED = "The IMAP server gave a warning with a search, so the result can be incomplete"
+_FOLDERS_WARNED = "The IMAP server gave a warning with the folder list, so a folder can be missing"
 _WRONG_SIZE = "Server contents do not have the size that the server reports"
 _STRING = r'"(?:[^"\\]|\\.)*"|[^\s()"]+'
 _LIST = re.compile(r'^\(([^)]*)\) ("(?:[^"\\]|\\.)*"|NIL) (' + _STRING + r")$")
@@ -714,6 +715,7 @@ def list_messages(provider, *, on_progress=None, incremental=False, sync_state=N
 
     try:
         folders = _folders(provider)
+        failed = _has_warning(provider)  # A folder can be missing, and its messages would look gone
         all_mail = next((name for name, state in folders.items() if roles.ALL in state.roles), None)
         prior, pending = _capture_cursor(provider, sync_state)
         next_cursor = {}
@@ -860,6 +862,7 @@ def read_saved_messages(provider, provider_ids):
     result, message_ids, current = {}, {}, {}
     try:
         folders = _folders(provider)
+        no_folder = LiveLookupError(_FOLDERS_WARNED) if _has_warning(provider) else None
     except ConnectionLost:
         raise
     except Exception as error:
@@ -871,7 +874,7 @@ def read_saved_messages(provider, provider_ids):
             continue
         folder, validity, uid = locator
         if folder not in folders:
-            result[provider_id] = None
+            result[provider_id] = no_folder
             continue
         if provider._is_gmail() and roles.ALL not in folders[folder].roles:
             result[provider_id] = IdentityLost("Saved from a label folder; cleanup needs the copy in All Mail")
@@ -904,6 +907,7 @@ def read_messages(provider, message_ids):
             result[message_id] = LiveLookupError("Invalid IMAP identity")
     try:
         folders = _folders(provider)
+        no_folder = LiveLookupError(_FOLDERS_WARNED) if _has_warning(provider) else None
     except ConnectionLost:
         raise
     except Exception as error:
@@ -917,7 +921,7 @@ def read_messages(provider, message_ids):
     for (folder, validity), ids in groups.items():
         try:
             if folder not in folders:
-                result.update(dict.fromkeys(ids.values()))
+                result.update(dict.fromkeys(ids.values(), no_folder))
                 continue
             if _select(provider, folder) != validity:
                 raise IdentityLost("IMAP UIDVALIDITY changed; prior identity is unverified")
