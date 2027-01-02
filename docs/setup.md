@@ -379,8 +379,11 @@ ownmail passkey reset --yes  # remove every passkey, pending link and session
 ```
 
 If you lost every device, run `reset`, then `enroll`. This also removes passkeys
-that approve [MCP clients](../README.md#connect-claude-or-another-remote-mcp-client);
-`ownmail mcp revoke` ends connections that were already approved.
+that approve [MCP clients](#approving-mcp-clients).
+
+**MCP clients that were already approved stay connected** after `remove` and
+`reset`. List them with `ownmail mcp clients`, and end their access with
+`ownmail mcp revoke ID`, or `ownmail mcp revoke` for all of them.
 
 Passkeys and sessions are in `ownmail-mcp-auth.db` beside `ownmail.db`. While the
 file is missing or unreadable, no mail is shown and the sign-in page answers with
@@ -418,6 +421,20 @@ Clients that you approved earlier stay connected.
   on `localhost`, `127.0.0.1` or `[::1]` at a port that changes each time. With a
   list, they are refused until you add the name that they use. Such an entry covers
   every port unless it names one.
+
+To see who has access and to end a mistaken approval:
+
+```bash
+ownmail mcp clients    # list approved clients
+ownmail mcp revoke ID  # end one client's access; the others stay connected
+ownmail mcp revoke     # end every client's access
+```
+
+The list shows the redirect host, the time of the latest approval and the last
+use, which can be five minutes old. The client chose the name in the last column,
+so go by the host. `ended` means that the client has no valid token left and needs
+a new approval. Approvals from before ownmail recorded these times show `unknown`.
+The server also logs the redirect host and ID of each approval.
 
 ## HTML and remote content
 

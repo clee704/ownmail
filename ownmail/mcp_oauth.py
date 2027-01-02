@@ -14,6 +14,7 @@ answering other requests.
 
 import secrets
 import sqlite3
+import sys
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -49,12 +50,15 @@ from starlette.routing import BaseRoute, Route, request_response
 
 from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
 from ownmail.mcp_state import SignedState
+from ownmail.terminal import printable
 from ownmail.web_hosts import LOOPBACK_HOSTS, normalize_host
 
 APPROVAL_LIFETIME = 600
 CODE_LIFETIME = 60
 ACCESS_LIFETIME = 3600
 REFRESH_LIFETIME = 30 * 24 * 3600
+# The list of clients shows the last use. Recording it at most this often spares a write for most tool calls.
+USE_INTERVAL = 300
 # Anyone can register a client. These bounds cap the store at tens of megabytes. New clients push out the oldest
 # that the owner never approved. If that client was waiting for approval and has no secret, approve() restores it.
 MAX_UNUSED_CLIENTS = 10000
@@ -262,7 +266,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
     def approve(self, request) -> str:
         """Record the owner's approval and return the client's redirect with a single-use code."""
         approval = self.pending(request)
-        with self.store.connect() as db:
+        with self.store.connect(grant_times=True) as db:
             if approval["client_info"]:
                 # Clients are pushed out only while the table is full. A revoke empties it, which ends this request
                 # unless strangers fill the table again before the owner approves.
@@ -272,8 +276,9 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 )
             try:
                 grant_id = db.execute(
-                    """INSERT INTO grants (client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    """INSERT INTO grants (client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit,
+                                           approved)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     (
                         approval["client_id"],
                         self.resource,
@@ -281,12 +286,15 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                         approval["code_challenge"],
                         approval["redirect_uri"],
                         approval["redirect_uri_explicit"],
+                        int(time.time()),
                     ),
                 ).lastrowid
             except sqlite3.IntegrityError as error:
                 # The owner revoked the client after it asked.
                 raise Refused from error
             code = _issue(db, grant_id, "code", CODE_LIFETIME)
+        host = printable(urlsplit(approval["redirect_uri"]).netloc)
+        print(f"Approved an MCP client for {host}. To end its access: ownmail mcp revoke {grant_id}", file=sys.stderr)
         return construct_redirect_uri(approval["redirect_uri"], code=code, state=approval["state"], iss=self.issuer)
 
     def _load(self, kind: str, token: str, client_id: str | None = None) -> dict | None:
@@ -294,16 +302,22 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             digest = token_digest(token)
         except Refused:
             return None
-        with self.store.connect() as db:
+        now = int(time.time())
+        with self.store.connect(grant_times=True) as db:
             row = db.execute(
                 """SELECT grants.*, tokens.expires, tokens.used FROM tokens JOIN grants ON grants.id = tokens.grant_id
                    WHERE digest = ? AND kind = ? AND expires > ? AND client_id = coalesce(?, client_id)""",
-                (digest, kind, int(time.time()), client_id),
+                (digest, kind, now, client_id),
             ).fetchone()
             if row and row["used"] is not None:
                 # Two holders have this code or refresh token and one may be a thief, so end the access of both.
                 db.execute("DELETE FROM tokens WHERE grant_id = ?", (row["id"],))
                 return None
+            if row and kind == "access" and now - (row["last_used"] or 0) >= USE_INTERVAL:
+                try:
+                    db.execute("UPDATE grants SET last_used = ? WHERE id = ?", (now, row["id"]))
+                except sqlite3.OperationalError:
+                    pass  # The store is busy. Answer the request, and let a later one record the use.
         if not row:
             return None
         return {
@@ -320,7 +334,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         """Use up a code or refresh token and issue the next pair."""
         digest = token_digest(token)
         now = int(time.time())
-        with self.store.connect() as db:
+        with self.store.connect(grant_times=True) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 """SELECT grant_id, scope FROM tokens JOIN grants ON grants.id = tokens.grant_id
@@ -335,6 +349,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 # Earlier access tokens keep their hour. Ending them now would fail the client's requests in flight.
                 access = _issue(db, row["grant_id"], "access", ACCESS_LIFETIME)
                 refresh = _issue(db, row["grant_id"], "refresh", REFRESH_LIFETIME)
+                db.execute("UPDATE grants SET last_used = ? WHERE id = ?", (now, row["grant_id"]))
                 db.execute("DELETE FROM tokens WHERE expires <= ?", (now,))
         if not row:
             # TokenError is frozen, so raising it through the connect() context manager would fail.

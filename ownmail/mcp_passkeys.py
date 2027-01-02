@@ -1,6 +1,7 @@
 """Host-managed auth store of the MCP server and the web reader: passkeys, enrollment links, OAuth and sessions."""
 
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -11,10 +12,12 @@ import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ownmail.config import get_db_dir
 from ownmail.json_reads import read_config
 from ownmail.search_readonly import SearchUnavailable
+from ownmail.terminal import printable
 from ownmail.web_hosts import normalize_host
 
 SCHEMA = """
@@ -81,6 +84,10 @@ CREATE TABLE IF NOT EXISTS sessions (
 COMMIT;
 """
 
+# Releases without these columns read and write the other ones by name, so here too the version stays the same. A
+# grant from such a release keeps NULL, which means unknown.
+GRANT_TIMES = ("approved", "last_used")
+
 SESSION_LIFETIME = 30 * 24 * 3600
 SESSION_IDLE = 14 * 24 * 3600
 # Browsing would otherwise write to the store on every request.
@@ -90,6 +97,12 @@ SESSION_USE_INTERVAL = 3600
 # its turn even while the servers keep writing.
 SERVER_LOCK_TIMEOUT = 1
 COMMAND_LOCK_TIMEOUT = 10
+
+MAX_NAME_SHOWN = 60
+CLIENTS_STAY = (
+    "MCP clients that were approved stay connected. To see them, run ownmail mcp clients. "
+    "To end their access, run ownmail mcp revoke."
+)
 
 
 class StoreUnavailable(Exception):
@@ -158,7 +171,8 @@ class PasskeyStore:
         )
 
     @contextmanager
-    def connect(self, *, create=False):
+    def connect(self, *, create=False, grant_times=False):
+        """Open the store in a transaction. With grant_times True, first add the GRANT_TIMES columns if missing."""
         try:
             if create:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
@@ -191,6 +205,8 @@ class PasskeyStore:
                 )
                 db.execute("SELECT digest, grant_id, kind, expires, used FROM tokens LIMIT 1")
                 db.execute("PRAGMA foreign_keys = ON")
+                if grant_times:
+                    _add_grant_times(db)
                 yield db
         except (OSError, sqlite3.Error) as error:
             raise StoreUnavailable from error
@@ -338,6 +354,40 @@ class PasskeyStore:
         with self.connect() as db:
             db.execute("DELETE FROM clients")
 
+    def list_clients(self) -> list[sqlite3.Row]:
+        """Return each client that was ever approved. Its ID is that of its first approval, and is never reused."""
+        with self.connect(grant_times=True) as db:
+            return db.execute(
+                """SELECT min(grants.id) AS id, info, json_group_array(DISTINCT redirect_uri) AS redirect_uris,
+                          max(approved) AS approved, max(last_used) AS last_used,
+                          max(EXISTS (SELECT 1 FROM tokens
+                                      WHERE grant_id = grants.id AND used IS NULL AND expires > ?)) AS connected
+                   FROM grants JOIN clients ON clients.id = client_id GROUP BY client_id ORDER BY 1""",
+                (int(time.time()),),
+            ).fetchall()
+
+    def revoke_client(self, grant_id: int) -> None:
+        """End every code and token of the client that has this approval, and forget the client."""
+        with self.connect() as db:
+            result = db.execute(
+                "DELETE FROM clients WHERE id = (SELECT client_id FROM grants WHERE id = ?)", (grant_id,)
+            )
+            if not result.rowcount:
+                raise ValueError("No approved client with that ID.")
+
+
+def _add_grant_times(db: sqlite3.Connection) -> None:
+    def missing():
+        present = {column["name"] for column in db.execute("PRAGMA table_info(grants)")}
+        return [name for name in GRANT_TIMES if name not in present]
+
+    if missing():
+        # Another process can add them while this one waits for the lock.
+        db.execute("BEGIN IMMEDIATE")
+        for name in missing():
+            db.execute(f"ALTER TABLE grants ADD COLUMN {name} INTEGER")
+        db.commit()
+
 
 def _delete_session(db: sqlite3.Connection, token: str | None) -> None:
     try:
@@ -346,17 +396,43 @@ def _delete_session(db: sqlite3.Connection, token: str | None) -> None:
         pass  # The browser sent no session, or something that never was one.
 
 
-def _timestamp(value: int | None) -> str:
-    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else "never"
+def _timestamp(value: int | None, missing: str = "never") -> str:
+    return datetime.fromtimestamp(value, timezone.utc).isoformat() if value is not None else missing
+
+
+def _print_clients(clients: list[sqlite3.Row]) -> None:
+    print("ID\tRedirect host\tApproved\tLast used\tAccess\tName supplied by the client")
+    for client in clients:
+        # The client chose both of these. The name comes last, so that it cannot pass for another column.
+        hosts = sorted({urlsplit(uri).netloc for uri in json.loads(client["redirect_uris"])})
+        name = json.loads(client["info"]).get("client_name") or ""
+        print(
+            client["id"],
+            printable(", ".join(hosts)),
+            _timestamp(client["approved"], "unknown"),
+            # An approval from before these times were kept may have been used.
+            _timestamp(client["last_used"], "never" if client["approved"] is not None else "unknown"),
+            "active" if client["connected"] else "ended",
+            printable(name[:MAX_NAME_SHOWN]),
+            sep="\t",
+        )
 
 
 def run_store_command(args) -> int:
     """Manage passkeys and OAuth access locally without opening the mail index."""
     try:
         store = PasskeyStore(*read_config(args.config, args.archive_root), COMMAND_LOCK_TIMEOUT)
-        if args.command == "mcp" and args.mcp_command == "revoke":
-            store.revoke_clients()
-            print("Revoked every MCP client and token. Clients must connect and be approved again.")
+        if args.command == "mcp" and args.mcp_command == "clients":
+            _print_clients(store.list_clients())
+        elif args.command == "mcp" and args.mcp_command == "revoke":
+            if args.id is None:
+                store.revoke_clients()
+                print("Revoked every MCP client and token. Clients must connect and be approved again.")
+            else:
+                if not 0 < args.id < 2**63:
+                    raise ValueError("No approved client with that ID.")
+                store.revoke_client(args.id)
+                print("Revoked the client and its tokens. It must connect and be approved again.")
         elif args.passkey_command == "enroll":
             if not sys.stdout.isatty():
                 raise ValueError("Run enroll in a terminal so the link stays out of logs.")
@@ -379,9 +455,11 @@ def run_store_command(args) -> int:
                 raise ValueError("No passkey with that ID.")
             store.remove(args.id)
             print("Passkey removed.")
+            print(CLIENTS_STAY)
         elif args.yes:
             store.reset()
             print("Removed all passkeys and pending enrollment links.")
+            print(CLIENTS_STAY)
         else:
             print("Run reset --yes to remove all passkeys and pending enrollment links.", file=sys.stderr)
             return 1

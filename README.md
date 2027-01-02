@@ -490,6 +490,8 @@ Tool results in this mode leave out the `original` file address and local paths
 in error messages. The server's log has the full errors.
 
 ```bash
+ownmail mcp clients              # show approved clients, their IDs and last use
+ownmail mcp revoke ID            # end one client's access and forget it
 ownmail mcp revoke               # end every connection and forget every client
 ownmail mcp passkey list         # show passkeys and their IDs
 ownmail mcp passkey remove ID    # stop a lost device from approving clients
@@ -497,7 +499,8 @@ ownmail mcp passkey reset --yes  # remove all passkeys and pending links
 ```
 
 Removing a passkey leaves existing connections working, and disconnecting in the
-client may too. Use `revoke` to be sure that access has ended. These commands
+client may too. Use `revoke` to be sure that access has ended.
+[Approving MCP clients](docs/setup.md#approving-mcp-clients) explains the list. These commands
 take effect without a restart. `ownmail passkey` is the same command as
 `ownmail mcp passkey`: the store also holds the passkeys for
 [web sign-in](docs/setup.md#passkey-sign-in), so `reset` removes those too.
@@ -646,7 +649,8 @@ ownmail keeps the Chromium sandbox enabled.
 | `search "query"` | Search from the terminal |
 | `mcp serve` | Serve read-only search and read tools over MCP (`ownmail[mcp]`) |
 | `passkey` | Enroll, list, remove or reset the passkeys for web sign-in and MCP approval; same as `mcp passkey` |
-| `mcp revoke` | End every MCP connection and forget every client |
+| `mcp clients` | List approved MCP clients with their IDs, approval time and last use |
+| `mcp revoke` | End one MCP client's access by ID, or every client's without an ID |
 | `export --output PATH` | Export matching archived messages as mbox or PDF |
 | `import <path>` | Import external `.eml` files |
 | `scan` | Index `.eml` files already in the archive |

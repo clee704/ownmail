@@ -345,6 +345,103 @@ def test_revoke_command_ends_tokens_codes_clients_and_waiting_approvals(
     assert call(public_client, connect(public_client, owner)[1]["access_token"], "list_recent").status_code == 200
 
 
+def list_clients(monkeypatch, capsys, tmp_path):
+    capsys.readouterr()  # Leave out what the server logged before.
+    status, output = run_mcp(monkeypatch, capsys, "clients", global_options=("--archive-root", str(tmp_path)))
+    assert status == 0
+    header, *rows = output.splitlines()
+    return [dict(zip(header.split("\t"), row.split("\t"), strict=True)) for row in rows]
+
+
+def test_clients_command_shows_each_approved_client(public_client, owner, tmp_path, monkeypatch, capsys):
+    register(public_client)  # Never approved, so not listed.
+    client_id, _ = connect(public_client, owner)
+    approved_code(public_client, owner, client_id)
+    other = "https://other.example/callback"
+    name = "Claude\t\x1b[2J\n9\tclaude.ai" + "x" * 100
+    second = register(public_client, client_name=name, redirect_uris=[other]).json()["client_id"]
+    assert approve(public_client, owner, approval_request(public_client, second, redirect_uri=other)).status_code == 200
+    logged = capsys.readouterr().err
+    first, last = list_clients(monkeypatch, capsys, tmp_path)
+    assert (first["ID"], first["Redirect host"], first["Access"]) == ("1", "client.example", "active")
+    assert first["Name supplied by the client"] == "Claude"
+    assert first["Approved"].startswith("20") and first["Last used"].startswith("20")
+    assert (last["ID"], last["Redirect host"], last["Last used"]) == ("3", "other.example", "never")
+    shown = last["Name supplied by the client"]
+    assert shown.isprintable() and shown.startswith("Claude \ufffd[2J 9 claude.ai") and len(shown) == 60
+    # The server's log names the approval as the list does.
+    assert "Approved an MCP client for other.example. To end its access: ownmail mcp revoke 3" in logged
+    assert logged.count("Approved") == 3
+
+
+def test_an_approval_logs_no_secret(public_client, owner, capsys):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    response = approve(public_client, owner, request)
+    line = capsys.readouterr().err
+    code = parse_qs(urlsplit(response.json()["redirect"]).query)["code"][0]
+    assert "client.example" in line and not any(text in line for text in (code, request, "client-state"))
+
+
+def test_revoke_command_can_end_one_client(public_client, owner, tmp_path, monkeypatch, capsys):
+    mistaken, lost = connect(public_client, owner)
+    _, kept = connect(public_client, owner)
+    code = approved_code(public_client, owner, mistaken)
+    options = {"global_options": ("--archive-root", str(tmp_path))}
+    # Either approval of the client names it.
+    assert run_mcp(monkeypatch, capsys, "revoke", "3", **options)[0] == 0
+    assert call(public_client, lost["access_token"], "list_recent").status_code == 401
+    assert refresh(public_client, mistaken, lost).status_code == 401
+    assert redeem_code(public_client, mistaken, code).status_code == 401
+    assert call(public_client, kept["access_token"], "list_recent").status_code == 200
+    assert [row["ID"] for row in list_clients(monkeypatch, capsys, tmp_path)] == ["2"]
+    for unknown in ("1", "0", str(2**63)):
+        status, output = run_mcp(monkeypatch, capsys, "revoke", unknown, **options)
+        assert status == 1 and "No approved client" in output
+    assert call(public_client, kept["access_token"], "list_recent").status_code == 200
+
+
+def test_last_use_is_recorded_at_intervals(public_client, owner, tmp_path, monkeypatch):
+    _, tokens = connect(public_client, owner)
+    store = PasskeyStore(tmp_path, {})
+
+    def last_use_after(seconds):
+        with store.connect() as db:
+            db.execute("UPDATE grants SET last_used = ?", (int(time.time()) - seconds,))
+        assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+        return time.time() - store.list_clients()[0]["last_used"]
+
+    assert last_use_after(200) >= 200
+    assert last_use_after(300) < 100
+    # A busy store must not fail a request that only reads.
+    monkeypatch.setattr(mcp_passkeys, "SERVER_LOCK_TIMEOUT", 0)
+    with store.connect() as db:
+        db.execute("UPDATE grants SET last_used = NULL")
+    with closing(sqlite3.connect(store.path)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    assert store.list_clients()[0]["last_used"] is None
+
+
+def test_client_without_valid_tokens_is_listed_as_ended(public_client, owner, tmp_path, monkeypatch, capsys):
+    connect(public_client, owner)
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        # The used code stays in the store, to detect its reuse.
+        db.execute("UPDATE tokens SET expires = 0 WHERE used IS NULL")
+    assert [row["Access"] for row in list_clients(monkeypatch, capsys, tmp_path)] == ["ended"]
+
+
+def test_client_from_before_the_times_keeps_its_access(public_client, owner, tmp_path, monkeypatch, capsys):
+    _, tokens = connect(public_client, owner)
+    with closing(sqlite3.connect(PasskeyStore(tmp_path, {}).path)) as db:
+        db.execute("ALTER TABLE grants DROP COLUMN approved")
+        db.execute("ALTER TABLE grants DROP COLUMN last_used")
+    [row] = list_clients(monkeypatch, capsys, tmp_path)
+    assert (row["Approved"], row["Last used"], row["Access"]) == ("unknown", "unknown", "active")
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    [row] = list_clients(monkeypatch, capsys, tmp_path)
+    assert row["Approved"] == "unknown" and row["Last used"].startswith("20")
+
+
 def test_revoke_during_an_exchange_issues_nothing(public_server, public_client, owner):
     client_id = register(public_client).json()["client_id"]
     code = approved_code(public_client, owner, client_id)
