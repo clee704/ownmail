@@ -1,7 +1,9 @@
 """Cleanup crosses the ownership boundary only after fresh local and server checks."""
 
+import errno
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -101,6 +103,30 @@ def test_preview_then_apply_and_retry_preserve_the_owned_archive(captured):
     assert files(archive.archive_dir) == before
 
 
+@pytest.mark.parametrize("failing", [None, 0, 1, 2], ids=["none", "message", "sidecar", "folder"])
+def test_the_owned_copy_is_flushed_before_a_move(captured, monkeypatch, failing):
+    archive, server = captured
+    path = archive.archive_dir.resolve() / owned_rows(archive)[0][1]
+    steps = MagicMock()
+    steps.flush.side_effect = [OSError(errno.EIO, "Input/output error") if i == failing else None for i in range(3)]
+    monkeypatch.setattr("ownmail.cleanup.flush_path", steps.flush)
+    monkeypatch.setattr(server, "trash_message", MagicMock(side_effect=server.trash_message))
+    steps.attach_mock(server.trash_message, "move")
+
+    assert run(archive, server)[0]["eligible"] == 1  # A preview moves nothing
+    assert steps.mock_calls == []
+
+    applied, events = run(archive, server, apply=True)
+    expected = [call.flush(path), call.flush(sidecar.sidecar_path(path)), call.flush(path.parent)]
+    if failing is None:
+        assert steps.mock_calls == [*expected, call.move("0", "thread")]
+        assert applied["trashed"] == 1
+    else:
+        assert steps.mock_calls == expected[: failing + 1]
+        assert (applied["eligible"], applied["held"], applied["errors"]) == (0, 1, 0)
+        assert events[0]["reason"] == "Owned copy could not be flushed to disk"
+
+
 def test_candidate_configuration_hold_reports_its_reason_without_rebuild_advice(captured):
     archive, server = captured
     events = []
@@ -168,7 +194,7 @@ def test_preview_does_not_authorize_a_changed_server_copy(captured, change):
 
 
 @pytest.mark.parametrize("change", ["trash", "delete", "bytes", "metadata"])
-def test_final_local_check_catches_changes_during_server_reads(captured, change):
+def test_final_local_check_catches_changes_during_server_reads(captured, monkeypatch, change):
     archive, server = captured
     email_id, filename = owned_rows(archive)[0]
     path = archive.archive_dir / filename
@@ -185,9 +211,11 @@ def test_final_local_check_catches_changes_during_server_reads(captured, change)
         return server.protection(message_id)
 
     server.on_thread = check
+    monkeypatch.setattr("ownmail.cleanup.flush_path", flush := MagicMock())
     result, _ = run(archive, server, apply=True)
     assert result["held"] == 1
     assert server.moves == []
+    flush.assert_not_called()
 
 
 def test_new_activity_between_candidates_protects_remaining_server_copies(tmp_path):

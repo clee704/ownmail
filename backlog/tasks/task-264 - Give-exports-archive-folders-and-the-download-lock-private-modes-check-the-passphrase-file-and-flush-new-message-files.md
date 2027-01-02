@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2027-01-01 17:48'
-updated_date: '2027-01-02 06:08'
+updated_date: '2027-01-02 06:20'
 labels:
   - security
   - storage
@@ -59,4 +59,6 @@ Changes after review:
 - config.yaml counts as saved once it is replaced, also when the folder flush fails. If its group cannot be kept, the new group gets no more access than all users have.
 - Only a lock file with one name that is not reached through a link gets a tighter mode.
 - The folders above a separate db_dir are private too.
+
+Cleanup flushes the message file, its sidecar and their folder before it moves the server copy, and holds the message after a disk error. This also covers files that scan indexed after a failed flush and mail of earlier versions, so scan itself does not flush. On Windows a file in place is flushed too; only folders are skipped.
 <!-- SECTION:NOTES:END -->

@@ -32,12 +32,16 @@ def flush_path(path: Path) -> None:
     On macOS, fsync leaves data in the cache of the drive. This call empties that
     cache, which also completes the earlier flush of each file.
     """
-    if os.name == "nt":  # It can flush only a file that is open for writing
+    windows = os.name == "nt"
+    folder = path.is_dir()
+    if windows and folder:  # It cannot flush a folder
         return
     try:
-        descriptor = os.open(path, os.O_RDONLY)
-    except PermissionError:  # A folder can take new files although this user cannot read it
-        return
+        descriptor = os.open(path, os.O_RDWR if windows else os.O_RDONLY)  # Windows flushes only what it can write
+    except PermissionError:
+        if folder:  # It can take new files although this user cannot read it
+            return
+        raise
     try:
         if sys.platform == "darwin":
             import fcntl

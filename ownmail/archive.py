@@ -1605,12 +1605,13 @@ class EmailArchive:
                     f.write(raw_data)
                     flush_file(f)
                 number = 1
+                reused = False
                 while self._has_entry(filepath, conn) or not (
-                    self._has_contents(filepath, raw_data) or rename_to_free_name(temp_path, filepath)
+                    (reused := self._has_contents(filepath, raw_data)) or rename_to_free_name(temp_path, filepath)
                 ):
                     number += 1
                     filepath = msg_dir / f"{date_prefix}_{safe_id}_{number}.eml"
-                if temp_path.exists():  # An earlier version can have left the saved file without a flush
+                if reused:  # An earlier version can have left the saved file without a flush
                     flush_path(filepath)
             finally:
                 temp_path.unlink(missing_ok=True)

@@ -81,7 +81,8 @@ def save_yaml(data: dict[str, Any], dest: str | Path) -> None:
                 mode &= 0o707 | (mode & 0o007) << 3  # The new group gets no more than all users have
             os.chmod(temporary, mode)
         os.replace(temporary, path)
-        with suppress(OSError):  # The new file is in place, so the save did not fail
-            flush_path(path.parent)
-    finally:
+    except BaseException:
         Path(temporary).unlink(missing_ok=True)
+        raise
+    with suppress(OSError):  # The new file is in place, so the save did not fail
+        flush_path(path.parent)

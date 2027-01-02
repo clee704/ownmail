@@ -336,7 +336,9 @@ its reason and check time. It reads the existing index, including a configured
    conversation that passes the [thread check](#thread-protection-for-server-cleanup).
    A candidate already in Trash or Spam stays held.
 4. A final local check after the server reads, confirming the owned copy still
-   qualifies immediately before an apply request.
+   qualifies immediately before an apply request. An apply run then flushes the message
+   file, its sidecar, and their folder to disk, and holds the message if the disk reports
+   an error.
 
 Active caches, local Trash, missing or changed copies, and incomplete capture
 metadata never qualify. Legacy sidecars without evidence of a complete capture

@@ -94,9 +94,11 @@ def _capture(archive, provider, message, lookup, attachments) -> bool:
             os.link(temporary, path)
         finally:
             os.unlink(temporary)
+    elif path.is_symlink() or not path.is_file():
+        raise ValueError("Existing capture must be a regular file")
     else:  # An earlier version can have left it without a flush
         flush_path(path)
-    if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != entry["content_hash"]:
+    if hashlib.sha256(path.read_bytes()).hexdigest() != entry["content_hash"]:
         raise ValueError("Existing capture file does not match the observed message")
     metadata_path = sidecar.sidecar_path(path)
     if metadata_path.is_symlink():

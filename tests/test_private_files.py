@@ -199,14 +199,47 @@ def test_files_then_folder_are_flushed_before_the_row(archive, tmp_path, flushed
 
 
 @SAVES
-def test_files_of_an_interrupted_run_are_flushed_before_the_row(archive, tmp_path, flushed_before_row, save):
+def test_files_of_an_interrupted_run_are_flushed_before_the_row(
+    archive, tmp_path, monkeypatch, flushed_before_row, save
+):
     save(archive, tmp_path)
     archive.db.db_path.unlink()
     reopened = EmailArchive(archive.archive_dir)
+    exists = Path.exists
+    # Since Python 3.14 a disk error also gives this answer
+    monkeypatch.setattr(Path, "exists", lambda path, **kwargs: path.suffix != ".tmp" and exists(path, **kwargs))
     flushed = flushed_before_row(reopened, tmp_path, save)
     message_file, sidecar, folder = saved_files(reopened)
     assert {message_file, sidecar} <= set(flushed)
     assert flushed[-1] == folder
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="Needs named pipes")
+def test_a_capture_name_that_leads_to_a_pipe_is_not_opened(archive, tmp_path):
+    capture(archive, tmp_path)
+    archive.db.db_path.unlink()
+    (path,) = archive.archive_dir.rglob("*.eml")
+    path.unlink()
+    os.mkfifo(tmp_path / "pipe")
+    path.symlink_to(tmp_path / "pipe")
+    with patch("ownmail.live_sync.flush_path") as flush:  # A real flush would wait for a writer
+        assert capture(EmailArchive(archive.archive_dir), tmp_path) == 0
+    flush.assert_not_called()
+
+
+def test_windows_flushes_files_that_are_open_for_writing(tmp_path, monkeypatch, fsync_only):
+    path = tmp_path / "file"
+    path.write_bytes(RAW)
+    windows = SimpleNamespace(
+        **{**vars(os), "name": "nt", "open": MagicMock(side_effect=os.open), "fsync": MagicMock()}
+    )
+    monkeypatch.setattr(durable, "os", windows)  # Only there, because pathlib needs the real name
+    durable.flush_path(tmp_path)
+    windows.open.assert_not_called()
+    durable.flush_path(path)
+    windows.open.assert_called_once_with(path, os.O_RDWR)
+    windows.fsync.assert_called_once()
+    assert path.read_bytes() == RAW
 
 
 @pytest.mark.parametrize("error", [errno.EINVAL, errno.ENOTSUP])
@@ -325,6 +358,7 @@ class TestConfigReplacement:
         assert mode(config) == after
 
     def test_a_replaced_file_counts_as_saved(self, config):
-        with patch("ownmail.yaml_util.flush_path", side_effect=OSError(errno.EIO, os.strerror(errno.EIO))):
+        error = OSError(errno.EIO, os.strerror(errno.EIO))
+        with patch("ownmail.yaml_util.flush_path", side_effect=error), patch.object(Path, "unlink", side_effect=error):
             save_yaml({"archive_root": "other"}, config)
         assert load_yaml(config) == {"archive_root": "other"}
