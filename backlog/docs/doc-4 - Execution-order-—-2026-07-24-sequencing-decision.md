@@ -397,6 +397,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 62 | TASK-278 | medium | Found in the review of TASK-261: mail of a second server with the same account name can be skipped; changes what the index stores, so it needs sign-off and a PR |
 | 63 | TASK-279 | low | Found in TASK-254: one busy lock on a label file ends a whole run, mainly on Windows |
 | 64 | TASK-280 | low | Found in TASK-262: a Gmail renewal that fails during a download still prints Google's raw answer |
+| 65 | TASK-281 | low | Found in TASK-233: reading the Active cache fails on Windows |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
