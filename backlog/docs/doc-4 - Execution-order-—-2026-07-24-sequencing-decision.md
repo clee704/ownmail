@@ -391,9 +391,10 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 56 | ~~TASK-274~~ | low | **Done.** Two sidebar entries named Trash confused readers |
 | 57 | ~~TASK-230~~ | low | **Done.** A folder that the server refused to open was skipped without a message |
 | 58 | ~~TASK-231~~ | low | **Done.** relabel could remove the label of a folder that it could not check |
-| 59 | TASK-275 | low | Found in TASK-231: a refused header request still makes relabel remove a label |
+| 59 | ~~TASK-275~~ | low | **Done.** A refused header request still made relabel remove a label |
 | 60 | TASK-276 | low | Found in TASK-245: a folder list with a warning can drop cached Active mail |
 | 61 | TASK-277 | low | Found in the review of TASK-261: a test can read the real keychain and open a consent page |
+| 62 | TASK-278 | medium | Found in the review of TASK-261: mail of a second server with the same account name can be skipped; changes what the index stores, so it needs sign-off and a PR |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
