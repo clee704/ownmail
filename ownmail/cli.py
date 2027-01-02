@@ -31,6 +31,7 @@ from ownmail.providers.base import ConnectionLost
 from ownmail.providers.gmail import GmailProvider
 from ownmail.providers.imap import connect, disconnect, discover_role_folders
 from ownmail.query import parse_query
+from ownmail.search_limit import SearchStopped
 from ownmail.terminal import printable
 
 # Default locations
@@ -923,7 +924,11 @@ def cmd_search(archive: EmailArchive, query: str, limit: int = 50) -> None:
         return
     _print_outdated_index_notice(archive)
 
-    results = archive.search(query, limit=limit, tz=search_timezone(archive.config))
+    try:
+        results = archive.search(query, limit=limit, tz=search_timezone(archive.config))
+    except SearchStopped as e:
+        print(e)
+        return
 
     if not results:
         print("No results found.")

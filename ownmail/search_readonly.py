@@ -15,6 +15,7 @@ from ownmail.active_cache import ActiveCache
 from ownmail.archive import EmailArchive
 from ownmail.config import get_db_dir, gmail_accounts
 from ownmail.database import ArchiveDatabase
+from ownmail.search_limit import watch_connection
 
 
 class SearchUnavailable(Exception):
@@ -39,6 +40,7 @@ class _SearchDatabase(ArchiveDatabase):
         self._reader.execute("SELECT subject, sender, recipients, body, attachments FROM emails_fts LIMIT 0")
 
     def _connect(self):
+        watch_connection(self._reader)
         # A sqlite connection context manager commits on exit; retain our snapshot.
         return nullcontext(self._reader)
 

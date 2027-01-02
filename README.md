@@ -271,6 +271,11 @@ out, also in the negated form such as `-after:2024-01-01`. `ownmail list-unknown
 them. Sources with [`active_downloads`](docs/archive.md) give a message without a
 readable date the time it was captured, so it is searched and sorted by that time.
 
+A search can have up to 5,000 characters and 400 terms. One that runs longer than
+15 seconds is stopped with a message. This mostly happens to searches with many short
+prefixes, such as `a* OR b* OR c*`, in a large archive. `ownmail export` has the same
+length limits but no time limit.
+
 ### Text inside attachments
 
 Search also covers the text of attached text, HTML, Word, Excel and PowerPoint
@@ -331,8 +336,8 @@ expensive total. Ordering and Trash exclusion match ordinary search. Each
 invocation takes its own read snapshots, so later pages can change if mail changes.
 Empty results succeed with exit status 0. Query/FTS errors, bad pagination, missing
 prerequisites, and unexpected failures return `{"error":{"code":"...","message":"..."}}`
-with codes `invalid_query`, `invalid_pagination`, `unavailable`, or `search_failed`
-and exit status 1; Ctrl-C returns `search_failed` and status 130. CLI syntax/help
+with codes `invalid_query`, `invalid_pagination`, `search_stopped` (the time limit),
+`unavailable`, or `search_failed` and exit status 1; Ctrl-C returns `search_failed` and status 130. CLI syntax/help
 handling retains the normal argparse behavior.
 
 `index_outdated` is true when an older version of ownmail wrote an index that the

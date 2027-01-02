@@ -10,6 +10,7 @@ import json
 from dataclasses import dataclass
 
 from ownmail.active_search import search_matches
+from ownmail.search_limit import search_time_limit
 from ownmail.threads import thread_ids
 
 _MESSAGE_COLUMNS = "email_id, subject, sender, date_str, snippet, has_attachments, account, email_date"
@@ -74,6 +75,7 @@ def _load_messages(archive, thread_of: dict[str, str], infos: dict) -> dict[str,
     return threads
 
 
+@search_time_limit()
 def search_conversations(
     archive, query: str, infos: dict[str, dict], *, limit: int, offset: int, sort: str, tz=None
 ) -> tuple[list[Conversation], int]:
@@ -83,6 +85,9 @@ def search_conversations(
     do in the message list. Within each part, date orders use the newest
     matching message, with undated conversations last, and relevance uses the
     best match. infos comes from archive.active_infos.
+
+    Raises:
+        SearchStopped: The search took too long
     """
     links = _links(infos)
     matches = search_matches(archive, query, links, sort=sort, tz=tz)
@@ -121,8 +126,13 @@ def search_conversations(
     return [conversation for conversation in conversations if conversation.matching], len(ordered)
 
 
+@search_time_limit()
 def read_conversation(archive, email_id: str, query: str, infos: dict[str, dict], *, tz=None) -> Conversation:
-    """Return the whole conversation of one message, marking the messages that match a search."""
+    """Return the whole conversation of one message, marking the messages that match a search.
+
+    Raises:
+        SearchStopped: The search took too long
+    """
     links = _links(infos)
     members = archive.db.get_thread_member_ids(email_id)
     matches = search_matches(archive, query, links, sort="date_desc", tz=tz, only_ids=members)

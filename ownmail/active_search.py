@@ -9,6 +9,7 @@ from functools import partial
 from ownmail import sidecar
 from ownmail.config import active_entry_status, active_scope_signature, get_source_by_name
 from ownmail.query import parse_query
+from ownmail.search_limit import search_time_limit
 
 _OWNED_COLUMNS = "email_id, filename, downloaded_at, content_hash, account, trashed_at, original_filename, provider_id"
 
@@ -202,16 +203,30 @@ def active_infos(archive, index_memo=None) -> dict[str, dict]:
 
 
 def search(archive, query: str, *, account=None, limit=50, offset=0, sort="relevance", tz=None):
-    """Search both indexes, merge matches, and paginate with Active mail first."""
-    cache = archive.active_cache()
-    options = {"account": account, "limit": limit, "offset": offset, "sort": sort, "tz": tz}
-    if cache is None:
-        return archive.db.search(query, **options)
+    """Search both indexes, merge matches, and paginate with Active mail first.
+
+    Raises:
+        SearchStopped: The search took too long
+    """
     parsed = parse_query(query, tz=tz)
     if parsed.has_error():
         return []
+    # Opening the cache can index its mail again, and the links read whole files. Neither
+    # depends on the query, so they come before the time limit starts.
+    cache = archive.active_cache()
     links = archive_links(archive)
-    options.update(limit=-1 if limit < 0 else max(0, offset) + limit + len(links), offset=0, _with_order=True)
+    options = {"account": account, "limit": limit, "offset": offset, "sort": sort, "tz": tz}
+    with search_time_limit():
+        if cache is None:
+            return archive.db.search(query, **options)
+        return _search_both(archive, cache, query, parsed, links, **options)
+
+
+def _search_both(archive, cache, query: str, parsed, links: dict[str, str], *, limit, offset, sort, **options):
+    """Search the archive and the Active cache for one page of rows."""
+    options.update(
+        limit=-1 if limit < 0 else max(0, offset) + limit + len(links), offset=0, sort=sort, _with_order=True
+    )
     linked_ids = set(links.values())
     linked = archive.db.search(query, _active_ids=linked_ids, _active=True, **options) if links else []
     live = cache.db.search(query, _active_ids=None, _archived_ids=set(links), **options)

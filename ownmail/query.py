@@ -92,6 +92,11 @@ class ParsedQuery:
         return self.error is not None
 
 
+# Limits on one search. 400 words joined by OR take about 8 seconds to rank in an
+# index of 60,000 messages, about half of the time limit.
+MAX_QUERY_LENGTH = 5000
+MAX_QUERY_TERMS = 400
+
 # FTS5 reads only these characters unquoted: ASCII letters, digits, underscore
 # and all non-ASCII. Anything else, such as "can't" or "R&D", is a syntax error.
 FTS5_BAREWORD = re.compile(r"[A-Za-z0-9_\u0080-\U0010ffff]+")
@@ -653,11 +658,18 @@ def parse_query(query: str, tz=None, exact_quotes: bool = False) -> ParsedQuery:
     """
     if not query or not query.strip():
         return ParsedQuery()
+    if len(query) > MAX_QUERY_LENGTH:
+        return ParsedQuery(
+            error=f"The search is too long: it has {len(query):,} characters, and the limit is {MAX_QUERY_LENGTH:,}"
+        )
 
     # Tokenize
     tokens, error = _tokenize(query)
     if error:
         return ParsedQuery(error=error)
+    terms = sum(token.type not in (TokenType.OR, TokenType.LPAREN, TokenType.RPAREN) for token in tokens)
+    if terms > MAX_QUERY_TERMS:
+        return ParsedQuery(error=f"The search has too many terms: {terms:,}, and the limit is {MAX_QUERY_TERMS:,}")
 
     # Validate
     error = _validate_tokens(tokens)

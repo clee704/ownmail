@@ -8,6 +8,7 @@ from pathlib import Path
 from ownmail.config import get_archive_root, load_config, search_timezone, validate_config
 from ownmail.query import parse_query
 from ownmail.search_json import search_error_json, search_results_json, validate_search_pagination
+from ownmail.search_limit import SearchStopped
 from ownmail.search_readonly import SearchUnavailable, open_search_archive
 
 
@@ -105,6 +106,8 @@ def search_document(get_config, query, limit, offset, sort="relevance") -> tuple
                 )
     except ValueError as error:
         return 1, search_error_json("invalid_query", str(error))
+    except SearchStopped as error:
+        return 1, search_error_json("search_stopped", str(error))
     except (SearchUnavailable, OSError, sqlite3.Error) as error:
         return 1, search_error_json("unavailable", str(error))
     except KeyboardInterrupt:

@@ -412,6 +412,10 @@ def test_failed_expansion_reports_and_can_be_retried(browser_node, archived, con
         await page.getByRole('alert').getByText('Could not open this conversation.').waitFor();
         assert.equal(await toggle('Harbor').getAttribute('aria-expanded'), 'false');
         await page.unroute('**/conversation/**');
+        await page.route('**/conversation/**', route => route.fulfill({status: 503, body: ''}));
+        await toggle('Harbor').click();
+        await page.getByRole('alert').getByText('took too long').waitFor();
+        await page.unroute('**/conversation/**');
         await open('Harbor');
         assert.equal(await messages('Harbor').count(), 3);
         """,

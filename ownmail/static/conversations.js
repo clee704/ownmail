@@ -31,8 +31,10 @@
             row.classList.add('ownmail-loading');
             status.textContent = 'Opening conversation';
         }, 200);
-        return load(conversation).then(function() { show(conversation, true); }, function() {
-            window.ownmailConnectionError('Could not open this conversation. Check the server connection and retry.');
+        return load(conversation).then(function() { show(conversation, true); }, function(error) {
+            window.ownmailConnectionError(error.status === 503
+                ? 'Finding the matches in this conversation took too long. Shorten the search and retry.'
+                : 'Could not open this conversation. Check the server connection and retry.');
         }).finally(function() {
             clearTimeout(timer);
             row.classList.remove('ownmail-loading');

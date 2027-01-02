@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import webbrowser
+from contextlib import suppress
 from datetime import datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -42,6 +43,7 @@ from ownmail.parser import (
     read_lone_file,
 )
 from ownmail.query import parse_query
+from ownmail.search_limit import SEARCH_SECONDS, SearchStopped, search_time_limit
 from ownmail.spelling import suggest_query
 from ownmail.web_csrf import register_csrf_protection, resolve_allowed_origins
 from ownmail.web_downloads import (
@@ -1068,7 +1070,11 @@ def create_app(
         """Render the messages of one list row, marked against the list's search."""
         list_url = get_back_to_search_url() or "/search"
         query = parse_qs(urlsplit(list_url).query).get("q", [""])[0].strip()
-        conversation = read_conversation(archive, email_id, query, get_active_infos(), tz=app.config.get("timezone"))
+        infos = get_active_infos()
+        try:
+            conversation = read_conversation(archive, email_id, query, infos, tz=app.config.get("timezone"))
+        except SearchStopped as e:
+            return str(e), 503, {"Content-Type": "text/plain; charset=utf-8"}
         if not conversation.messages:
             abort(404)
         return render_template(
@@ -1126,6 +1132,7 @@ def create_app(
 
         # Fetch per_page + 1 to know if there are more results
         conversation_count = None
+        show_fts_hint = False
         if parse_error:
             raw_results = []
             search_error = parse_error
@@ -1142,6 +1149,9 @@ def create_app(
             except Exception as e:
                 raw_results = []
                 search_error = str(e)
+                # The quoting hint only helps with cryptic FTS5 errors. The other
+                # errors already say what's wrong.
+                show_fts_hint = not isinstance(e, SearchStopped)
                 if verbose:
                     print(f"[verbose] Search error: {e}", flush=True)
 
@@ -1165,7 +1175,9 @@ def create_app(
         suggestion = None
         if query and page == 1 and not results and not search_error:
             links = {i["cache_id"]: i["archive_id"] for i in get_active_infos().values() if i["archive_id"]}
-            suggestion = suggest_query(archive, query, links, tz=app.config.get("timezone"))
+            # The search itself is complete, so the page does without a suggestion that takes too long.
+            with suppress(SearchStopped), search_time_limit(SEARCH_SECONDS - (time.time() - search_start)):
+                suggestion = suggest_query(archive, query, links, tz=app.config.get("timezone"))
 
         search_time = time.time() - search_start
         return render_template(
@@ -1184,10 +1196,7 @@ def create_app(
             search_error=search_error,
             index_outdated=index_outdated,
             downloaded_at=downloaded_at,
-            # The quoting hint only helps with cryptic FTS5 errors. Parse errors
-            # already say what's wrong, and the hint reads as a non-sequitur next
-            # to one.
-            show_fts_hint=search_error is not None and parse_error is None,
+            show_fts_hint=show_fts_hint,
             hide_relevance=not has_fts_terms,
         )
 

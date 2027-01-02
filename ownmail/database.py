@@ -14,6 +14,7 @@ from pathlib import Path
 from ownmail import roles
 from ownmail.attachment_text import CommitFailed
 from ownmail.query import parse_query
+from ownmail.search_limit import watch_connection
 from ownmail.search_text import EXACT_FORMATS, INDEX_FORMAT, index_text
 from ownmail.terminal import printable
 from ownmail.threads import set_thread_inputs, thread_member_ids
@@ -211,6 +212,7 @@ class ArchiveDatabase:
     def _connect(self):
         """Open a query connection; existing-data views supply a pinned read handle."""
         with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            watch_connection(conn)
             yield conn
 
     @contextmanager
