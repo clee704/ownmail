@@ -42,7 +42,7 @@ Reproduced with a synthetic archive: after prepare-cleanup, a lost index and sca
 - The confirmation of an IMAP message does not tell whether the download saved a UIDVALIDITY, so the message gets folder:uid@uidvalidity, which cannot name another message. Its email ID can differ from the one before the loss. The next download can list the message under the short ID. It then fetches the message again, finds the same contents and stores no second copy.
 - relabel leaves such an IMAP message untouched, as it did when the message had a local ID, because it compares the exact ID.
 - If two files that are not identical claim the same account and ID, the first in name order gets it. The other is registered under its local ID, so cleanup holds it. An identical file is skipped as a duplicate.
-- scan does not take the download lock. A download reads the known IDs once, and every restored ID belongs to a message that the archive has, so an overlap does not hide new mail. It can store a message twice, as before this change. For the Gmail API, the download can also replace the entry that scan just made, which leaves its old search text and labels in the index.
+- scan holds the download lock for its whole run, except with --dry-run. An overlapping download could not hide new mail, but it could store a message twice, and for the Gmail API it could replace the entry that scan just made and leave the old search text and labels in the index.
 - scan now reports a sidecar that it cannot read, and still indexes the message.
 - import saves files in sources/local under a local ID, and rebuild only updates existing entries. Neither restores an identity. A message that an earlier scan registered under a local ID keeps it.
 <!-- SECTION:NOTES:END -->

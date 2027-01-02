@@ -1753,7 +1753,9 @@ Examples:
             elif args.command == "scan":
                 from ownmail.commands import cmd_scan
 
-                cmd_scan(archive, args.account, args.dry_run)
+                # A download can replace the entry that scan just made, or save its message twice
+                with nullcontext() if args.dry_run else DownloadLock(archive_root):
+                    cmd_scan(archive, args.account, args.dry_run)
             elif args.command == "serve":
                 from ownmail.web import run_server
                 from ownmail.web_downloads import web_section

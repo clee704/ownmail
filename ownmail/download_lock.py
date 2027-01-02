@@ -1,4 +1,4 @@
-"""Process locks: one download or `verify --fix` per archive, one sidecar change or sanitizer install at a time."""
+"""Process locks: one download, `scan` or `verify --fix` per archive, one sidecar change or sanitizer install."""
 
 import errno
 import sys
@@ -10,7 +10,7 @@ class LockHeld(Exception):
 
 
 class DownloadInProgress(LockHeld):
-    """Another process is downloading into this archive, or repairing it."""
+    """Another process is downloading into this archive, scanning it or repairing it."""
 
 
 class ProcessLock:
@@ -52,7 +52,7 @@ class DownloadLock(ProcessLock):
     """Hold a nonblocking lock on an archive's downloads until the context exits."""
 
     held_error = DownloadInProgress
-    held_message = "A download or 'verify --fix' is already running for this archive."
+    held_message = "A download, 'scan' or 'verify --fix' is already running for this archive."
 
     def __init__(self, archive_root: Path):
         self.archive_root = archive_root.resolve()

@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from ownmail.archive import EmailArchive
 from ownmail.cli import main
 from ownmail.download_lock import DownloadInProgress, DownloadLock
 
@@ -100,10 +101,31 @@ def test_verify_fix_does_not_run_during_a_download(tmp_path, monkeypatch, capsys
             with pytest.raises(SystemExit) as exc_info:
                 main()
             assert exc_info.value.code == 75
-            assert "A download or 'verify --fix' is already running" in capsys.readouterr().out
+            assert "A download, 'scan' or 'verify --fix' is already running" in capsys.readouterr().out
         assert verify.call_count == 1
         main()
         assert verify.call_count == 2
+
+
+def test_scan_does_not_run_during_a_download(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "message.eml"
+    path.write_bytes(b"From: sender@example.test\r\nMessage-ID: <one@example.test>\r\n\r\nHello\r\n")
+    archive = EmailArchive(tmp_path, {})
+    before = archive.db.db_path.read_bytes()
+    command = ["ownmail", "--archive-root", str(tmp_path), "scan"]
+    with patch("ownmail.cli.load_config", return_value={}):
+        with DownloadLock(tmp_path):
+            monkeypatch.setattr(sys, "argv", [*command, "--dry-run"])
+            main()
+            monkeypatch.setattr(sys, "argv", command)
+            with pytest.raises(SystemExit) as exc_info:
+                main()
+            assert exc_info.value.code == 75
+            assert "A download, 'scan' or 'verify --fix' is already running" in capsys.readouterr().out
+            assert archive.db.db_path.read_bytes() == before
+            assert archive.db.get_email_count() == 0
+        main()
+    assert archive.db.get_email_count() == 1
 
 
 def test_failed_archive_initialization_releases_download_lock(tmp_path, monkeypatch):
