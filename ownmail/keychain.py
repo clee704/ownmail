@@ -1,16 +1,49 @@
 """Secure credential storage using the system keychain, or an encrypted file."""
 
+import contextlib
 import json
+import threading
+from collections.abc import Callable
 from datetime import datetime, timezone
 
 import keyring
 from google.oauth2.credentials import Credentials
 from keyring.backends.fail import Keyring as NoKeyring
 
-from ownmail.credential_file import STORE_ERRORS
+from ownmail.credential_file import STORE_ERRORS, CredentialFile
 
 # Service name for all ownmail credentials
 SERVICE = "ownmail"
+
+# The Inbox checks sign in from several threads. A reader must also not see the moment in
+# which the macOS keychain has deleted an entry and not yet added its new content.
+_IMAP_LOCK = threading.Lock()
+
+
+class PasswordNotForServer(RuntimeError):
+    """The stored IMAP password was not saved for this server. Messages never contain it."""
+
+
+def host_name(host: str) -> str:
+    """Return one spelling of a host name: case and a final dot do not make another server."""
+    return str(host).lower().removesuffix(".")
+
+
+def _server(host: str, port: int) -> str:
+    return f"{host_name(host)}:{port}"
+
+
+def _imap_passwords(account: str, stored: str | None) -> dict[str, str] | None:
+    """Read an account's entry by server; None if it has none."""
+    if stored is None:
+        return None
+    try:
+        passwords = json.loads(stored)
+    except (ValueError, RecursionError):
+        passwords = None  # The error holds the text, so raise outside this block
+    if not isinstance(passwords, dict) or not all(isinstance(value, str) for value in passwords.values()):
+        raise PasswordNotForServer(f"The stored password of {account} is damaged. Run 'ownmail setup' to replace it.")
+    return passwords
 
 
 def _cleanup_credentials(data: dict) -> Credentials:
@@ -58,7 +91,9 @@ class KeychainStorage:
         - "client-credentials/outlook" - OAuth client ID for Outlook
         - "oauth-token/<email>" - OAuth token per Gmail/Outlook account
         - "oauth-token-cleanup/<email>" - Separately authorized Gmail cleanup token
-        - "imap-password/<email>" - Password per IMAP account
+        - "imap-password-by-server/<email>" - JSON object with a password per "<host>:<port>"
+        - "imap-password/<email>" - The last saved IMAP password alone, for earlier versions of
+          ownmail. This version uses it only while the account has no entry by server.
     """
 
     def __init__(self, service: str = SERVICE):
@@ -232,32 +267,106 @@ class KeychainStorage:
     # IMAP Passwords (per account)
     # -------------------------------------------------------------------------
 
-    def save_imap_password(self, account: str, password: str) -> None:
-        """Save IMAP password for an account.
+    def save_imap_password(self, account: str, password: str, host: str, port: int) -> None:
+        """Save the IMAP password of an account for one server.
+
+        Passwords for other servers stay. The password and its server are one
+        entry, so an interrupted write cannot combine a password with the
+        wrong server.
 
         Args:
             account: Email address
             password: IMAP password or app-specific password
+            host: Server that accepted the password
+            port: Port of that server
         """
-        account_key = f"imap-password/{account}"
-        keyring.set_password(self.service, account_key, password)
 
-    def load_imap_password(self, account: str) -> str | None:
-        """Load IMAP password for an account.
+        def add(stored: str | None) -> str:
+            try:
+                passwords = _imap_passwords(account, stored) or {}
+            except PasswordNotForServer:
+                passwords = {}  # Damaged, and this replaces it
+            return json.dumps(passwords | {_server(host, port): password})
+
+        with _IMAP_LOCK:
+            self._change_entry(f"imap-password-by-server/{account}", add)
+            self._change_entry(f"imap-password/{account}", lambda _: password)
+
+    def load_imap_password(self, account: str, host: str, port: int) -> str | None:
+        """Load the IMAP password that an account has for this server.
+
+        A password from an earlier version has no server until
+        tie_imap_password records one, and is returned for any server.
 
         Returns:
-            Password string, or None if not found
+            Password string, or None if the account has no password
+
+        Raises:
+            PasswordNotForServer: The account has passwords for other servers only
         """
-        account_key = f"imap-password/{account}"
-        return keyring.get_password(self.service, account_key)
+        untied = None
+        with _IMAP_LOCK:
+            stored = keyring.get_password(self.service, f"imap-password-by-server/{account}")
+            if stored is None:
+                untied = keyring.get_password(self.service, f"imap-password/{account}")
+                # Setup in another process writes that entry last, so look again: if there is still no
+                # entry by server, this is not the password that setup saves for another server
+                stored = keyring.get_password(self.service, f"imap-password-by-server/{account}")
+        passwords = _imap_passwords(account, stored)
+        if passwords is None:
+            return untied
+        server = _server(host, port)
+        if server not in passwords:
+            raise PasswordNotForServer(
+                f"The password of {account} was saved for {', '.join(passwords)}, and the configuration names "
+                f"{server}, so no password was sent. If you changed the server, run 'ownmail setup' to save "
+                "the password for it. Otherwise, correct 'host' and 'port' in the configuration."
+            )
+        return passwords[server]
+
+    def tie_imap_password(self, account: str, password: str, host: str, port: int) -> None:
+        """Record the server of a password from an earlier version, after that server accepted it."""
+        entry = json.dumps({_server(host, port): password})
+        try:
+            with _IMAP_LOCK:
+                self._change_entry(
+                    f"imap-password-by-server/{account}", lambda stored: entry if stored is None else stored
+                )
+        except Exception as e:
+            # The sign-in succeeded, and the next one tries this again
+            print(f"Warning: Could not record the server of the password of {account} ({type(e).__name__})")
 
     def delete_imap_password(self, account: str) -> None:
-        """Delete IMAP password for an account."""
-        account_key = f"imap-password/{account}"
+        """Delete the IMAP passwords of an account."""
+        # In this order, an interruption leaves no password without a server
+        with _IMAP_LOCK:
+            for account_key in (f"imap-password/{account}", f"imap-password-by-server/{account}"):
+                with contextlib.suppress(keyring.errors.PasswordDeleteError):
+                    keyring.delete_password(self.service, account_key)
+
+    def _change_entry(self, account_key: str, change: Callable[[str | None], str]) -> None:
+        """Replace an entry with what change returns for it, and write only a difference."""
+
+        def difference(stored: str | None) -> str | None:
+            changed = change(stored)
+            return None if changed == stored else changed
+
+        backend = keyring.get_keyring()
+        if isinstance(backend, CredentialFile):
+            backend.change_password(self.service, account_key, difference)
+            return
+        stored = keyring.get_password(self.service, account_key)
+        changed = difference(stored)
+        if changed is None:
+            return
         try:
-            keyring.delete_password(self.service, account_key)
-        except keyring.errors.PasswordDeleteError:
-            pass
+            keyring.set_password(self.service, account_key, changed)
+        except BaseException:
+            # The macOS keychain deletes the entry before it adds the new content
+            if stored is not None:
+                with contextlib.suppress(Exception):
+                    keyring.set_password(self.service, account_key, stored)
+            raise
 
     # -------------------------------------------------------------------------
     # Legacy compatibility (single-account)

@@ -197,7 +197,7 @@ def test_setup_saves_no_password_for_an_unverified_server(server_for, monkeypatc
     answers = iter(["alice@example.com", "localhost"])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     monkeypatch.setattr("getpass.getpass", lambda _: PASSWORD)
-    monkeypatch.setattr("ownmail.cli.connect.__defaults__", (server.port,))
+    monkeypatch.setattr("ownmail.cli.DEFAULT_PORT", server.port)
     monkeypatch.chdir(tmp_path)
     keychain = MagicMock()
     with pytest.raises(SystemExit):
@@ -219,11 +219,11 @@ def test_setup_finishes_when_the_server_stops_answering_after_login(
     answers = iter(["alice@example.com", "localhost", "synthetic", str(tmp_path / "mail")])
     monkeypatch.setattr("builtins.input", lambda _: next(answers))
     monkeypatch.setattr("getpass.getpass", lambda _: PASSWORD)
-    monkeypatch.setattr("ownmail.cli.connect.__defaults__", (server.port,))
+    monkeypatch.setattr("ownmail.cli.DEFAULT_PORT", server.port)
     monkeypatch.chdir(tmp_path)
     keychain = MagicMock()
     cmd_setup(keychain, {}, None, method="imap")
-    keychain.save_imap_password.assert_called_once_with("alice@example.com", PASSWORD)
+    keychain.save_imap_password.assert_called_once_with("alice@example.com", PASSWORD, "localhost", server.port)
     assert "Setup complete" in capsys.readouterr().out
 
 

@@ -86,12 +86,50 @@ sources:
     type: imap
     host: imap.example.com
     account: mail@example.com
-    auth:
-      secret_ref: keychain:imap-password/mail@example.com
 ```
 
-The account reference identifies an entry in the system keychain; it is not the
-password. Relative archive paths are resolved from the working directory.
+The file contains no password. ownmail finds the stored credential by the account
+and, for IMAP, by the server. Configurations from earlier versions also have an
+`auth` entry with `secret_ref`; it has no effect, and you can remove it. Relative
+archive paths are resolved from the working directory.
+
+### Stored IMAP passwords and servers
+
+ownmail sends a stored IMAP password only to the host and port that it was saved
+for. Upper and lower case and a final dot in the host name make no difference, and
+a source without `port` uses 993. If the configuration names another server,
+ownmail refuses to sign in and names both servers. If you changed the server
+yourself, first change `host` and `port` in `config.yaml`, then run
+`ownmail setup --method imap` and enter the same account and host. Setup takes the
+port from the configuration. An account can have a password for each of several
+servers. If two servers have different mailboxes under one account name, use a
+separate archive for each mailbox: an archive stores its download position by
+account name, so ownmail can skip mail of the second server.
+
+A password that an earlier version saved has no server. ownmail records the server
+at the next successful sign-in, and you do not have to do anything. That first
+sign-in goes to the server that the configuration names at that time. If two
+sources use one account name on different servers, the first one to sign in gets
+the password; run setup for the other one.
+
+### Who can change the configuration
+
+On macOS and Linux, ownmail stops if another user can change `config.yaml`, because
+the file decides which servers get your mail passwords. The file must belong to you
+or to root, and neither its group nor other users may write to it. They may read
+it. The message contains the command that repairs the file, usually:
+
+```bash
+chmod go-w config.yaml
+```
+
+Some Linux systems let the group write to each new file, so a configuration that
+you created in an editor can need this once. For a symbolic link, the same rules
+apply to the file that it names, and each link on the way must also belong to you
+or to root.
+
+Keep `config.yaml` on a file system that stores owners and modes. A FAT volume, or a
+Windows folder in WSL without the `metadata` mount option, does not.
 
 Run commands from the directory containing `config.yaml`, or give its path before
 the command:
@@ -120,8 +158,7 @@ credential_store: file
 `ownmail setup` then asks for a new passphrase and writes
 `~/.config/ownmail/credentials` (under `$XDG_CONFIG_HOME` if that is set). The
 file is outside the archive, so a copy of the archive does not contain it.
-Without this setting, ownmail uses only the system keychain. The
-`keychain:` entries in the configuration stay the same with either store.
+Without this setting, ownmail uses only the system keychain.
 
 ownmail takes the passphrase from the first of these:
 
@@ -150,7 +187,8 @@ ExecStart=/usr/local/bin/ownmail download
 ```
 
 Under cron, keep the passphrase in a file that only the ownmail user can read, and
-start in the directory of `config.yaml`:
+start in the directory of `config.yaml`. That file must belong to the ownmail user
+or to root:
 
 ```text
 0 * * * * cd /srv/mail && OWNMAIL_PASSPHRASE_FILE=$HOME/.ownmail-passphrase /usr/local/bin/ownmail download

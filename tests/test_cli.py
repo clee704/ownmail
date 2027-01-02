@@ -1394,8 +1394,7 @@ sources:
         captured = capsys.readouterr()
         assert "up to date" in captured.out.lower() or "Download" in captured.out
 
-    def test_download_missing_auth(self, temp_dir, capsys, monkeypatch):
-        """Test download with missing auth config."""
+    def test_download_refuses_a_source_without_an_account(self, temp_dir, capsys, monkeypatch):
         from ownmail.cli import main
 
         config_path = temp_dir / "config.yaml"
@@ -1404,7 +1403,6 @@ archive_root: {temp_dir}
 sources:
   - name: test_gmail
     type: gmail_api
-    account: test@gmail.com
 """)
         monkeypatch.chdir(temp_dir)
 
@@ -1413,9 +1411,7 @@ sources:
                 main()
             assert exc_info.value.code == 1
 
-        captured = capsys.readouterr()
-        # Should report missing auth
-        assert "missing" in captured.out.lower() or "auth" in captured.out.lower()
+        assert "missing 'account' field" in capsys.readouterr().out
 
     def test_download_with_new_emails(self, temp_dir, capsys, monkeypatch):
         """Test download fetches new emails."""
@@ -1487,33 +1483,6 @@ sources:
 
         captured = capsys.readouterr()
         assert "Error" in captured.out or "Download" in captured.out
-
-    def test_download_invalid_secret_ref(self, temp_dir, capsys, monkeypatch):
-        """Test download with invalid secret_ref format."""
-        from ownmail.cli import main
-
-        config_path = temp_dir / "config.yaml"
-        config_path.write_text(f"""
-archive_root: {temp_dir}
-sources:
-  - name: test_gmail
-    type: gmail_api
-    account: test@gmail.com
-    auth:
-      secret_ref: invalid_format
-""")
-        monkeypatch.chdir(temp_dir)
-
-        with patch.object(sys, "argv", ["ownmail", "download"]):
-            with pytest.raises(SystemExit) as exc_info:
-                main()
-            assert exc_info.value.code == 1
-
-        captured = capsys.readouterr()
-        # Should report error about secret_ref format
-        assert (
-            "error" in captured.out.lower() or "invalid" in captured.out.lower() or "keychain:" in captured.out.lower()
-        )
 
 
 class TestCmdTrash:
@@ -2074,34 +2043,14 @@ class TestCmdDownloadSources:
         assert "Source:" not in overall
         assert "Download Complete!" not in overall
 
-    def test_gmail_missing_secret_ref_is_skipped(self, temp_dir, capsys):
-        """A source without auth.secret_ref should be skipped with a message."""
+    def test_gmail_source_needs_no_auth_entry(self, temp_dir):
         from ownmail.cli import cmd_download
 
         archive = self._archive(temp_dir)
-        with patch("ownmail.cli.GmailProvider") as mock_provider:
-            assert cmd_download(archive, self._gmail_config(auth={})) is False
-
-        mock_provider.assert_not_called()
-        per_source, overall = capsys.readouterr().out.split("Overall Download Summary")
-        assert "missing auth.secret_ref" in per_source
-        assert "Downloaded: 0 emails" in overall
-        assert "Errors: 0" in overall
-
-    def test_gmail_malformed_secret_ref_is_skipped(self, temp_dir, capsys):
-        """An unparseable secret_ref should be reported and skipped."""
-        from ownmail.cli import cmd_download
-
-        archive = self._archive(temp_dir)
-        with patch("ownmail.cli.GmailProvider") as mock_provider:
-            with patch("ownmail.cli.parse_secret_ref", side_effect=ValueError("bad ref")):
-                assert cmd_download(archive, self._gmail_config()) is False
-
-        mock_provider.assert_not_called()
-        per_source, overall = capsys.readouterr().out.split("Overall Download Summary")
-        assert "bad ref" in per_source
-        assert "Downloaded: 0 emails" in overall
-        assert "Errors: 0" in overall
+        config = self._gmail_config()
+        del config["sources"][0]["auth"]
+        with patch("ownmail.cli.GmailProvider"), patch.object(archive, "backup", return_value=self._result(success=1)):
+            assert cmd_download(archive, config) is True
 
     @pytest.mark.parametrize("interrupted_source", [0, 1])
     @pytest.mark.parametrize("imap_first", [False, True])

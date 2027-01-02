@@ -66,7 +66,7 @@ def test_every_kind_of_secret_survives_a_restart(path):
     storage.save_client_credentials("gmail", client)
     storage.save_gmail_token(ACCOUNT, token)
     storage.save_gmail_cleanup_token(ACCOUNT, cleanup)
-    storage.save_imap_password(ACCOUNT, "app password")
+    storage.save_imap_password(ACCOUNT, "app password", "imap.example.org", 993)
     stored = path.read_text()
     for secret in ("access", "refresh", "client_id", "app password", ACCOUNT, "correct horse"):
         assert secret not in stored
@@ -80,10 +80,10 @@ def test_every_kind_of_secret_survives_a_restart(path):
     ):
         assert [getattr(loaded, name) for name in fields] == [getattr(saved, name) for name in fields]
     assert (loaded.expiry, loaded.granted_scopes) == (cleanup.expiry, ["scope"])
-    assert storage.load_imap_password(ACCOUNT) == "app password"
+    assert storage.load_imap_password(ACCOUNT, "imap.example.org", 993) == "app password"
     storage.delete_imap_password(ACCOUNT)
     storage.delete_imap_password(ACCOUNT)
-    assert storage.load_imap_password(ACCOUNT) is None
+    assert storage.load_imap_password(ACCOUNT, "imap.example.org", 993) is None
     assert storage.load_client_credentials("gmail") == client
 
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
@@ -386,7 +386,7 @@ sources:
 
 def test_cleanup_reports_a_missing_passphrase(path, monkeypatch):
     credential_file.use_credential_file()
-    KeychainStorage().save_imap_password(ACCOUNT, "x")
+    KeychainStorage().save_imap_password(ACCOUNT, "x", "imap.example.org", 993)
     monkeypatch.delenv(credential_file.PASSPHRASE)
     credential_file.use_credential_file()
     provider = MagicMock(account=ACCOUNT, _keychain=KeychainStorage())

@@ -452,7 +452,7 @@ def test_authorize_cleanup_rejects_imap_before_credentials(cleanup_cli, monkeypa
 
 
 @pytest.mark.parametrize("command", ["cleanup", "authorize-cleanup"])
-@pytest.mark.parametrize("field", ["account", "auth"])
+@pytest.mark.parametrize("field", ["account", "type"])
 def test_invalid_cleanup_configuration_never_accesses_credentials(cleanup_cli, monkeypatch, capsys, command, field):
     del cleanup_cli.source[field]
     with pytest.raises(SystemExit) as error:

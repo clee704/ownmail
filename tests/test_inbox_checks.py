@@ -304,9 +304,9 @@ def test_the_helper_answers_until_its_input_closes(server_for, authority, monkey
 
 
 def test_an_invalid_config_has_no_source_to_check():
-    source = {"name": "work", "type": "imap", "host": "localhost", "account": "a", "active_downloads": True}
+    source = {"name": "work", "type": "imap", "account": "a", "active_downloads": True}
     assert inbox_checks.checked_sources({"sources": [source]}) == []
-    source["auth"] = {"secret_ref": "keychain:x"}
+    source["host"] = "localhost"
     assert inbox_checks.checked_sources({"sources": [source, {**source, "name": "b", "active_downloads": False}]}) == [
         source
     ]

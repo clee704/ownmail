@@ -49,8 +49,6 @@ sources:
   - name: personal                        # unique name for this source
     type: gmail_api                        # required
     account: you@gmail.com                 # required: Gmail address
-    auth:
-      secret_ref: keychain:oauth-token/you@gmail.com  # required
     include_labels: true                   # fetch Gmail labels (default: true)
 
     # Optional for Gmail and IMAP: omit exact label names from NEW captures.
@@ -80,17 +78,16 @@ sources:
   # - name: work
   #   type: gmail_api
   #   account: you@company.com
-  #   auth:
-  #     secret_ref: keychain:oauth-token/you@company.com
   #   include_labels: true
 
   # IMAP source (any server: Gmail, Fastmail, mailbox.org, self-hosted)
   # - name: work_imap
   #   type: imap
+  #   # The stored password goes only to this host and port. After a change of
+  #   # either one, run: ownmail setup --method imap
   #   host: imap.company.com                 # required for IMAP
+  #   # port: 993                            # default: 993
   #   account: you@company.com
-  #   auth:
-  #     secret_ref: keychain:imap-password/you@company.com
   #
   #   active_downloads: true
   #
@@ -125,9 +122,9 @@ sources:
 # For the Gmail API, grant cleanup access: ownmail authorize-cleanup --source personal
 # This opens Google consent for gmail.modify, which permits reading, modifying,
 # and sending mail. Ownmail uses it to verify and move eligible copies to Trash.
-# The cleanup credential is separate; keep auth.secret_ref on the existing
-# read-only token used for downloads and previews. --apply loads or refreshes
-# saved cleanup access and never opens consent automatically.
+# The cleanup credential is separate from the read-only token used for
+# downloads and previews. --apply loads or refreshes saved cleanup access and
+# never opens consent automatically.
 # Cleanup verifies owned contents, complete capture metadata, account identity,
 # and current message/thread activity. Local labels and files stay unchanged.
 # Legacy metadata without evidence of a complete capture remains held.

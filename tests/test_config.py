@@ -11,7 +11,6 @@ from ownmail.config import (
     get_sources,
     load_config,
     mcp_redirect_hosts,
-    parse_secret_ref,
     validate_config,
 )
 
@@ -167,27 +166,6 @@ class TestGetSourceByAccount:
         assert get_source_by_account(config, "notfound@test.com") is None
 
 
-class TestParseSecretRef:
-    """Tests for parse_secret_ref function."""
-
-    def test_parses_keychain_ref(self):
-        """Test parsing keychain secret reference."""
-        result = parse_secret_ref("keychain:oauth-token/alice@gmail.com")
-        assert result == {"type": "keychain", "key": "oauth-token/alice@gmail.com"}
-
-    def test_raises_on_invalid_format(self):
-        """Test that invalid format raises ValueError without echoing a pasted secret."""
-        with pytest.raises(ValueError, match="Invalid secret_ref format") as error:
-            parse_secret_ref("pasted-token-value")
-        assert "pasted-token-value" not in str(error.value)
-
-    def test_raises_on_unsupported_type(self):
-        """Test that unsupported type raises ValueError without echoing the value."""
-        with pytest.raises(ValueError, match="Unsupported secret_ref type") as error:
-            parse_secret_ref("user:password")
-        assert "user" not in str(error.value) and "password" not in str(error.value)
-
-
 class TestValidateConfig:
     """Tests for validate_config function."""
 
@@ -256,26 +234,10 @@ class TestValidateConfig:
         errors = validate_config(config)
         assert any("missing 'account'" in e for e in errors)
 
-    def test_missing_auth_secret_ref(self):
-        """Test error when source missing auth.secret_ref."""
-        config = {"sources": [{"name": "test", "type": "gmail_api", "account": "test@test.com"}]}
-        errors = validate_config(config)
-        assert any("missing 'auth.secret_ref'" in e for e in errors)
-
-    def test_invalid_secret_ref_format(self):
-        """Test error on invalid secret_ref format."""
-        config = {
-            "sources": [
-                {
-                    "name": "test",
-                    "type": "gmail_api",
-                    "account": "test@test.com",
-                    "auth": {"secret_ref": "invalid-no-colon"},
-                }
-            ]
-        }
-        errors = validate_config(config)
-        assert any("Invalid secret_ref" in e for e in errors)
+    @pytest.mark.parametrize("auth", [{}, {"auth": None}, {"auth": {"secret_ref": "any text"}}])
+    def test_auth_of_an_old_config_has_no_effect(self, auth):
+        source = {"name": "test", "type": "gmail_api", "account": "test@test.com"}
+        assert validate_config({"sources": [source | auth]}) == []
 
     def test_imap_requires_host(self):
         """Test error when IMAP source missing host."""

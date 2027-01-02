@@ -14,6 +14,7 @@ import stat
 import tempfile
 import time
 import warnings
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -25,6 +26,7 @@ from keyring.backend import KeyringBackend
 from keyring.errors import KeyringError, NoKeyringError, PasswordDeleteError
 
 from ownmail.download_lock import LockHeld, ProcessLock
+from ownmail.file_access import access_problem
 from ownmail.terminal import at_terminal
 
 PASSPHRASE = "OWNMAIL_PASSPHRASE"
@@ -118,12 +120,22 @@ class CredentialFile(KeyringBackend):
         return secrets.get(service, {}).get(username)
 
     def set_password(self, service: str, username: str, password: str) -> None:
+        self.change_password(service, username, lambda _: password)
+
+    def change_password(self, service: str, username: str, change: Callable[[str | None], str | None]) -> None:
+        """Replace a password with what change returns for it, while no other process can write the file.
+
+        None leaves the file as it is.
+        """
         if self._passphrase is None:  # Ask before taking the lock
             self._passphrase = _read_passphrase(self.path, new=not self.path.exists())
         with self._locked():
             header, secrets = self._read()
-            secrets.setdefault(service, {})[username] = password
-            self._write(header, secrets)
+            passwords = secrets.setdefault(service, {})
+            changed = change(passwords.get(username))
+            if changed is not None:
+                passwords[username] = changed
+                self._write(header, secrets)
 
     def delete_password(self, service: str, username: str) -> None:
         self._read()  # Asks for the passphrase before taking the lock
@@ -144,11 +156,9 @@ class CredentialFile(KeyringBackend):
             return None, {}
         except OSError as e:
             raise CredentialFileError(f"Cannot open {self.path}: {e.strerror}") from None
-        if os.name != "nt":
-            if status.st_uid != os.getuid():
-                raise CredentialFileError(f"{self.path} belongs to another user")
-            if status.st_mode & 0o077:
-                raise CredentialFileError(f"Other users can access {self.path}. Run: chmod 600 {self.path}")
+        problem = access_problem(self.path, status, private=True)
+        if problem:
+            raise CredentialFileError(problem)
         try:
             document = json.loads(raw)
             if document["version"] != VERSION:

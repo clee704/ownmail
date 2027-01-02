@@ -182,29 +182,6 @@ def gmail_accounts(config: dict[str, Any]) -> frozenset[str]:
     )
 
 
-def parse_secret_ref(secret_ref: str) -> dict[str, str]:
-    """Parse a secret reference string.
-
-    Formats:
-        keychain:<key_name>  -> {"type": "keychain", "key": "<key_name>"}
-
-    Args:
-        secret_ref: Secret reference string (e.g., "keychain:gmail_personal_token")
-
-    Returns:
-        Dictionary with type and key
-    """
-    if ":" not in secret_ref:
-        raise ValueError("Invalid secret_ref format: expected <type>:<key>")
-
-    ref_type, ref_key = secret_ref.split(":", 1)
-
-    if ref_type == "keychain":
-        return {"type": "keychain", "key": ref_key}
-    else:
-        raise ValueError("Unsupported secret_ref type: expected keychain:<key>")
-
-
 def active_scope_signature(source_type: str, exclusions: Collection[str] | None) -> str:
     """Identify the provider and exact exclusions used for a live refresh."""
     kind = "gmail_api" if source_type == "gmail" else source_type
@@ -318,16 +295,6 @@ def validate_config(config: dict[str, Any]) -> list[str]:
 
         if "account" not in source:
             errors.append(f"Source '{name}': missing 'account' field")
-
-        # Auth validation
-        auth = source.get("auth", {})
-        if "secret_ref" not in auth:
-            errors.append(f"Source '{name}': missing 'auth.secret_ref'")
-        else:
-            try:
-                parse_secret_ref(auth["secret_ref"])
-            except ValueError as e:
-                errors.append(f"Source '{name}': {e}")
 
         errors.extend(_validate_exclude_roles(name, source))
         errors.extend(_validate_exclude_folders(name, source))

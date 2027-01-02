@@ -684,16 +684,19 @@ source; the archived total still covers the whole archive.
 
 ## Privacy and security
 
-Credentials are stored in the system keychain, or in an
-[encrypted file](docs/setup.md#servers-without-a-keychain) if you choose it. Messages, attachments, label
-sidecars, the search index, and account configuration remain on your filesystem
-and can contain sensitive information. Use encrypted storage and protect your
-backups; ownmail does not encrypt the archive itself. On macOS and Linux, only
-your user can open the archive directory, search index and configuration that
-ownmail creates. An archive directory from an earlier version keeps its
-permissions; run `chmod 700` on it to keep other users of the computer from
-opening its files. While `ownmail serve` runs without sign-in, they can still
-read and change the archive through the web interface.
+Credentials are stored in the system keychain, or in an [encrypted
+file](docs/setup.md#servers-without-a-keychain) if you choose it. ownmail sends
+a stored IMAP password only to the server that it was saved for, and refuses a
+configuration file that [another user can
+change](docs/setup.md#who-can-change-the-configuration). Messages, attachments,
+label sidecars, the search index, and account configuration remain on your
+filesystem and can contain sensitive information. Use encrypted storage and
+protect your backups; ownmail does not encrypt the archive itself. On macOS and
+Linux, only your user can open the archive directory, search index and
+configuration that ownmail creates. An archive directory from an earlier version
+keeps its permissions; run `chmod 700` on it to keep other users of the computer
+from opening its files. While `ownmail serve` runs without sign-in, they can
+still read and change the archive through the web interface.
 
 The web interface sanitizes message HTML with
 [DOMPurify](https://github.com/cure53/DOMPurify). Form controls in a message
