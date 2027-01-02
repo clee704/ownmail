@@ -41,7 +41,7 @@ The same lines save the token under the configured account straight after the fl
 The maintainer approved this change of the sign-in flow on 2027-01-01.
 
 - Consent opens only when standard input is a terminal, the same rule as the passphrase prompt (`at_terminal` in `ownmail/terminal.py`). `serve` starts downloads with no input, so they never open a browser.
-- A network error, or a server error that google-auth marks as retryable, raises `ConnectionLost`, which the reader reports as `network`. A failed name lookup while ownmail checks a token that has not expired still counts as `authentication`: httplib2 raises its own error there, and importing it would need a new declared dependency.
+- A network error, or a server error that google-auth marks as retryable, raises `ConnectionLost`, which the reader reports as `network`. A stored token has no expiry, so the first request of a run is the check of the account, and an expired token is renewed inside it. A failed name lookup, a broken answer, and status 429 or 5xx from that request count as `network` too.
 - Consent ends after 5 minutes, as the cleanup sign-in does. google-auth-oauthlib 1.2.4 raises a bare AttributeError at the limit; ownmail replaces it with a message that gives the next step.
 - After consent, ownmail asks Gmail for the address and compares it without regard to case, with the function that cleanup uses. If the address differs or cannot be read, the token is not saved.
 - A token saved before this change is not compared with the configured account.

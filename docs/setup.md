@@ -70,8 +70,8 @@ a spelling with other dots counts as another account; upper and lower case do no
 If Google stops accepting the saved token, run `ownmail download` in a terminal and
 complete the consent again. A download without a terminal, such as one that
 `ownmail serve` or a scheduled job starts, never opens a browser. It fails and reports
-that it could not sign in. If Google cannot be reached while ownmail renews the token,
-the download reports a network error and the saved token stays.
+that it could not sign in. If Google cannot be reached during the sign-in, the download
+reports a network error and the saved token stays.
 
 ## Configuration
 

@@ -12,6 +12,7 @@ from urllib.parse import quote
 from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient import http as google_http
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
@@ -67,14 +68,26 @@ def _is_rejection(error: RefreshError) -> bool:
 
 
 @contextmanager
-def _lost_connection():
+def _lost_connection(creds):
     """Report a request that got no usable answer as a lost connection, which says nothing about the token.
 
     The cause is left out, because its text can hold the whole answer of the token server.
     """
     try:
         yield
-    except (RefreshError, TransportError, OSError) as error:
+    except HttpError as error:
+        if error.resp.status < 500 and error.resp.status != 429:
+            if any(secret and secret in str(error) for secret in (creds.token, creds.refresh_token)):
+                raise LiveLookupError(f"Gmail refused the sign-in with HTTP status {error.resp.status}") from None
+            raise
+        raise ConnectionLost("Gmail cannot answer at the moment. Try again later.") from None
+    except (
+        RefreshError,
+        TransportError,
+        google_http.httplib2.HttpLib2Error,
+        http.client.HTTPException,
+        OSError,
+    ) as error:
         if isinstance(error, RefreshError) and _is_rejection(error):
             raise
         raise ConnectionLost(
@@ -353,7 +366,7 @@ class GmailProvider(EmailProvider):
         if creds and creds.expired and creds.refresh_token:
             print("Refreshing expired token...")
             try:
-                with _lost_connection():
+                with _lost_connection(creds):
                     creds.refresh(Request())
             except RefreshError:
                 # The error can hold the whole answer of the token server, so leave it out.
@@ -370,7 +383,7 @@ class GmailProvider(EmailProvider):
             # Verify token actually works (catches revoked/expired tokens that
             # appear valid locally but have been invalidated on Google's side)
             try:
-                with _lost_connection():
+                with _lost_connection(creds):
                     self._service.users().getProfile(userId="me").execute()
             except RefreshError:
                 print("⚠ Token has been expired or revoked. Re-authenticating...")
@@ -427,7 +440,7 @@ class GmailProvider(EmailProvider):
                 problem = "The sign-in ended without a usable answer"
             raise LiveLookupError(f"{problem}. Run the command again to retry.") from None
         try:
-            with _lost_connection():
+            with _lost_connection(creds):
                 problem = cleanup_auth.account_problem(build("gmail", "v1", credentials=creds), self._account)
         except RefreshError:
             raise LiveLookupError(
