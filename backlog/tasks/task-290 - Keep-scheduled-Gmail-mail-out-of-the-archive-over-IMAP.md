@@ -1,9 +1,10 @@
 ---
 id: TASK-290
 title: Keep scheduled Gmail mail out of the archive over IMAP
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-02 07:34'
+updated_date: '2027-01-02 08:27'
 labels:
   - gmail
   - imap
@@ -21,8 +22,18 @@ Gmail shows a message set with Schedule send in All Mail over IMAP without a lab
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A Gmail message that in:scheduled finds is not saved to the archive, also when the folder is read in full, and is shown as Active
-- [ ] #2 The message is saved after it is sent, and a cancelled one is treated as a draft
-- [ ] #3 A failed in:scheduled search does not let a scheduled message be saved
-- [ ] #4 docs/archive.md describes how scheduled Gmail mail is found over IMAP
+- [x] #1 A Gmail message that in:scheduled finds is not saved to the archive, also when the folder is read in full, and is shown as Active
+- [x] #2 The message is saved after it is sent, and a cancelled one is treated as a draft
+- [x] #3 A failed in:scheduled search does not let a scheduled message be saved
+- [x] #4 docs/archive.md describes how scheduled Gmail mail is found over IMAP
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The check runs on each message that looks finished, in both listings and in the final read before capture, and it costs one search for each batch. It asks Gmail for the messages that are not drafts and that in:scheduled does not find, so a message that the server leaves out, that is gone, or that became a draft during the read is held instead of saved. Each download also searches All Mail for scheduled mail, together with Inbox mail, so a message scheduled after a listing is found in the next one. A read-only check on a real account showed that Gmail answers these searches. The download of a real scheduled message was not tested; the search itself found one in TASK-241.
+
+Cleanup, prepare-cleanup and reconcile use the same final read. If Gmail refuses the search, they hold the message too; this is intended.
+
+An account without active_downloads has no Active state and is unchanged. Snoozed mail is filed mail for the download and is unchanged too.
+<!-- SECTION:NOTES:END -->

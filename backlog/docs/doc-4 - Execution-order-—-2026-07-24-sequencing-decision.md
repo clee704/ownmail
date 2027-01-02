@@ -406,7 +406,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 71 | TASK-287 | low | Found in TASK-245: active_exclude_folders knows only the encoded name of a folder |
 | 72 | TASK-288 | low | Found in TASK-254: a label file that cannot move is reported wrongly |
 | 73 | TASK-289 | low | One test fails on macOS with Python 3.10 to 3.12 |
-| 74 | TASK-290 | medium | Found in TASK-241: a download over Gmail IMAP can save a scheduled message before it is sent |
+| 74 | ~~TASK-290~~ | medium | **Done.** Found in TASK-241: a download over Gmail IMAP could save a scheduled message before it was sent |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go

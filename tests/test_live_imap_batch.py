@@ -21,6 +21,7 @@ class BatchMailbox:
         self.attributes = {}
         self.flags = {}
         self.labels = {}
+        self.scheduled = set()
         self.omitted = set()
         self.sizes = {}
         self.fetch_error = None
@@ -50,13 +51,27 @@ class BatchMailbox:
         self.commands.append((command, self.selected, *args))
         if command == "search":
             criterion = args[1]
-            if criterion.startswith("UID ") and criterion.endswith(":*"):
+            scheduled = re.fullmatch(r'UID ([0-9,]+) (UNDRAFT NOT )?X-GM-RAW "in:scheduled"', criterion)
+            if scheduled:
+                assert self.gmail
+                uids, negated = scheduled.groups()
+                requested = {
+                    uid
+                    for uid in map(int, uids.split(","))
+                    if (uid in self.scheduled) != bool(negated)
+                    and not (negated and "\\Draft" in self.flags.get(uid, ""))
+                }
+            elif criterion.startswith("UID ") and criterion.endswith(":*"):
                 boundary = min(int(criterion[4:-2]), max(self.folders[self.selected], default=0))
                 requested = {uid for uid in self.folders[self.selected] if uid >= boundary}
             else:
                 requested = set(map(int, criterion[4:].split(","))) if criterion.startswith("UID ") else None
-            if criterion == 'X-GM-RAW "in:inbox"':
-                requested = {uid for uid in self.folders[self.selected] if "\\Inbox" in self.labels.get(uid, [])}
+            if criterion == 'X-GM-RAW "in:inbox OR in:scheduled"':
+                requested = {
+                    uid
+                    for uid in self.folders[self.selected]
+                    if "\\Inbox" in self.labels.get(uid, []) or uid in self.scheduled
+                }
             elif criterion == "DRAFT":
                 requested = {uid for uid in self.folders[self.selected] if "\\Draft" in self.flags.get(uid, "")}
             elif criterion.startswith("KEYWORD "):
@@ -231,9 +246,10 @@ def test_gmail_exceptional_membership_is_fetched_once_for_a_body_batch():
     commands = [command[0] for command in mailbox.commands]
     assert commands.count("list") == 1
     assert commands.count("select") == 3
-    assert commands.count("search") == commands.count("fetch") == 2
+    assert commands.count("fetch") == 2
     searches = [command[-1] for command in mailbox.commands if command[0] == "search"]
-    assert searches[1].count("X-GM-MSGID ") == 25
+    assert len(searches) == 3 and searches[1].endswith('UNDRAFT NOT X-GM-RAW "in:scheduled"')
+    assert searches[2].count("X-GM-MSGID ") == 25
     mailbox.commands.clear()
     snapshot = provider.list_live_messages()
     assert snapshot.complete

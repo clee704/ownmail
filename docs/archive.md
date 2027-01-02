@@ -172,7 +172,7 @@ Unrecognized states and failed checks hold the affected message for a later run.
 | Provider | Active and unfinished-state detection | Capture eligibility |
 |---|---|---|
 | Gmail API | Current `INBOX` and `DRAFT` labels | Filed and Sent mail with recognized system labels or verified user labels is eligible. Unknown system labels and failed required label-catalog reads hold affected messages. |
-| Gmail over IMAP | Current Gmail labels, `\Draft`, advertised `\Scheduled` folder membership, and `$SubmitPending` | Filed and Sent mail is eligible after complete identity, flag, and label reads. Unrecognized system labels, mailbox attributes, or flags that start with a backslash remain held. |
+| Gmail over IMAP | Current Gmail labels, `\Draft`, advertised `\Scheduled` folder membership, `$SubmitPending`, and Gmail's `in:scheduled` search | Filed and Sent mail is eligible after complete identity, flag, and label reads. Unrecognized system labels, mailbox attributes, or flags that start with a backslash remain held. |
 | Standard IMAP | Inbox/Drafts folder roles, `\Draft`, advertised `\Scheduled`, and `$SubmitPending` | Other successfully checked mail is eligible. Unrecognized mailbox attributes or flags that start with a backslash remain held. |
 
 Gmail's unread, starred, important, category, and verified user labels do not
@@ -192,6 +192,14 @@ Drafts only with its own keyword, ownmail archives that mail as if it were
 filed. Optional server attributes only describe state the server advertises. A Gmail IMAP label spelled
 `\Scheduled` alone stays unconfirmed; ownmail recognizes the advertised folder
 attribute and checks membership through the message's immutable Gmail ID.
+
+Gmail over IMAP shows a message set with **Schedule send** only in All Mail, without a
+label, a flag or a folder that tells it apart from filed mail. This was seen on one
+account in January 2027; Google does not document it. Downloads therefore ask Gmail's
+`in:scheduled` search about each message that looks finished, when they list mail and
+again after they read the message. A message that the search finds stays Active until it
+is sent. If the search fails or leaves a message out, the message is not saved until a
+later check succeeds.
 
 To opt out, remove `active_downloads` or set it to `false`. The next download
 uses ordinary incremental archiving. Existing cache contents remain readable

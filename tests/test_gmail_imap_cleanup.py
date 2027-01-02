@@ -100,18 +100,24 @@ class Gmail(Mailbox):
         return super().response(code)
 
     def _search(self, _, criterion):
-        gmail = re.fullmatch(r'(?:X-GM-(MSGID|THRID) ([0-9]+))? ?(?:X-GM-RAW "([^"]*)")?', criterion)
+        gmail = re.fullmatch(
+            r'(?:UID ([0-9,]+) )?(?:X-GM-(MSGID|THRID) ([0-9]+))? ?(UNDRAFT NOT )?(?:X-GM-RAW "([^"]*)")?', criterion
+        )
         if not gmail:
             return super()._search(_, criterion)
-        kind, number, raw = gmail.groups()
+        uids, kind, number, negated, raw = gmail.groups()
         found = []
         for uid in self.folders[self.selected]:
+            if uids and str(uid) not in uids.split(","):
+                continue
             message = self._message(uid)
             if kind and int(number) != (message.thread if kind == "THRID" else 0x1000 + uid % 100):
                 continue
             names = {r"\Inbox": "in:inbox", r"\Draft": "in:drafts"}
             terms = {names[label] for label in message.labels if label in names} | {message.found_by}
-            if raw and not terms & set(raw.split(" OR ")):
+            if raw and bool(terms & set(raw.split(" OR "))) == bool(negated):
+                continue
+            if negated and r"\Draft" in message.flags:
                 continue
             found.append(uid)
         return "OK", [" ".join(map(str, found)).encode()]

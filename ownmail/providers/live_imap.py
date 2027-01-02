@@ -1,11 +1,12 @@
 """Strict, read-only IMAP lifecycle observations with UIDVALIDITY identity.
 
 Inbox, Drafts, the Draft flag, Scheduled (RFC 9979), and SubmitPending
-(RFC 5550) keep mail Active. Other keywords are tags that people and mail
-programs set, and do not affect state. Other successfully checked mail is
-eligible; unrecognized state is held. Optional attributes cannot expose a
-provider's unadvertised state. Folder names such as Outbox have ambiguous
-semantics.
+(RFC 5550) keep mail Active. Gmail shows scheduled mail only through its
+in:scheduled search, so what that finds stays Active too. Other keywords are
+tags that people and mail programs set, and do not affect state. Other
+successfully checked mail is eligible; unrecognized state is held. Optional
+attributes cannot expose a provider's unadvertised state. Folder names such as
+Outbox have ambiguous semantics.
 """
 
 import base64
@@ -44,6 +45,7 @@ _FLAGS = re.compile(rb"\bFLAGS \([^()]*\)", re.IGNORECASE)
 # A UID has at most 10 digits.
 SEARCH_MESSAGES = 90_000
 _BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> "(?:[^"\\]|\\.)"(?=[ )])', re.IGNORECASE)
+_SCHEDULED = 'X-GM-RAW "in:scheduled"'
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
 # \Archive marks a filing place, not a state; see roles.ROLES.
@@ -520,6 +522,36 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False, fi
     return {uid: found.get(uid, LiveLookupError("IMAP fetch is incomplete")) for uid in uids}
 
 
+def _check_scheduled(provider, found):
+    """Mark the messages of the open folder as Active that Gmail will send later, in a result of _fetch_many."""
+    uids = [uid for uid, message in found.items() if isinstance(message, LiveMessage) and message.state == "eligible"]
+    if not uids or not provider._is_gmail():
+        return found
+
+    def search(criterion):
+        result = set(_uids(provider, f"UID {','.join(map(str, uids))} {criterion}"))
+        require_same_uids(provider)
+        return result
+
+    finished, scheduled = set(), set()
+    # A message that neither search finds is gone, or the server left it out of a result
+    missed = LiveLookupError("Gmail did not show whether the message is scheduled")
+    try:
+        finished = search(f"UNDRAFT NOT {_SCHEDULED}")  # Cancelling Schedule send makes the message a draft
+        if not finished.issuperset(uids):
+            scheduled = search(_SCHEDULED)
+    except ConnectionLost:
+        raise
+    except Exception as error:
+        missed = error
+    for uid in uids:
+        if uid in scheduled:
+            found[uid] = replace(found[uid], state="active")
+        elif uid not in finished:
+            found[uid] = missed
+    return found
+
+
 def _drop_flag_updates(provider):
     """Forget flag updates that came with a search. imaplib would add them to the answer of the next FETCH."""
     provider._conn.untagged_responses.pop("FETCH", None)
@@ -529,10 +561,12 @@ def _folder_messages(provider, folder, folder_state, *, on_checked=None):
     validity = _select(provider, folder)
     uids = _all_uids(provider)
     _drop_flag_updates(provider)
-    yield from _metadata_messages(provider, folder, validity, folder_state, uids, on_checked=on_checked)
+    yield from _metadata_messages(
+        provider, folder, validity, folder_state, uids, on_checked=on_checked, check_scheduled=True
+    )
 
 
-def _metadata_messages(provider, folder, validity, folder_state, uids, *, on_checked=None):
+def _metadata_messages(provider, folder, validity, folder_state, uids, *, on_checked=None, check_scheduled=False):
     """Keep each metadata request bounded while retaining successful batches."""
     from ownmail.providers.imap import FETCH_BATCH_SIZE
 
@@ -540,6 +574,8 @@ def _metadata_messages(provider, folder, validity, folder_state, uids, *, on_che
         batch = uids[offset : offset + FETCH_BATCH_SIZE]
         try:
             fetched = _fetch_many(provider, folder, validity, batch, folder_state)
+            if check_scheduled:
+                fetched = _check_scheduled(provider, fetched)
         except ConnectionLost:
             raise
         except Exception as error:
@@ -633,7 +669,7 @@ def _active_uids(provider, folder, folder_state, *, complete=False):
         selected = set(_uids(provider, "DRAFT", complete=complete))
         selected.update(_uids(provider, "KEYWORD $submitpending", complete=complete))
         if provider._is_gmail():
-            selected.update(_uids(provider, 'X-GM-RAW "in:inbox"'))
+            selected.update(_uids(provider, 'X-GM-RAW "in:inbox OR in:scheduled"'))
         return sorted(selected)
     except ConnectionLost:
         raise
@@ -705,7 +741,7 @@ def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, a
     candidates.update(recovered)
     _drop_flag_updates(provider)
     for message in _metadata_messages(
-        provider, folder, validity, folder_state, sorted(candidates), on_checked=on_checked
+        provider, folder, validity, folder_state, sorted(candidates), on_checked=on_checked, check_scheduled=True
     ):
         if not isinstance(message, Exception):
             uid = _locator(message.message_id)[2]
@@ -971,6 +1007,7 @@ def read_messages(provider, message_ids):
                     fetched = (
                         _fetch_many(provider, folder, validity, present, folders[folder], raw=True) if present else {}
                     )
+                    fetched = _check_scheduled(provider, fetched)
                     result.update({ids[uid]: fetched.get(uid, absent) for uid in batch})
                 except ConnectionLost:
                     raise
