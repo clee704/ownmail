@@ -153,7 +153,7 @@ def parse_list_response(folder_data) -> list[tuple[str, str, str]]:
         if not match:
             continue
         flags = match.group("flags").decode()
-        if "\\Noselect" in flags:
+        if {"\\noselect", "\\nonexistent"} & set(flags.lower().split()):
             continue
         folders.append(
             (
@@ -503,8 +503,8 @@ class ImapProvider(EmailProvider):
         Returns:
             List of message UIDs
         """
-        status, select_data = self._conn.select(f'"{folder}"', readonly=True)
-        if status != "OK":
+        select_data = self._open_folder(folder)
+        if select_data is None:
             return []
         uidvalidity = self._read_uidvalidity(folder, select_data)
         known_validity = self._known_validity(folder)
@@ -517,6 +517,25 @@ class ImapProvider(EmailProvider):
 
         self._watermarks[folder] = {"max_uid": max(uids, default=0), "uidvalidity": uidvalidity or known_validity}
         return uids
+
+    def _open_folder(self, folder: str) -> list | None:
+        """Select a folder for a scan, and return the answer to the SELECT.
+
+        Returns None after reporting a folder that the server refuses to open.
+        As in _search_uids, the caller must not store a new position for it.
+        """
+        try:
+            status, select_data = self._conn.select(f'"{folder}"', readonly=True)
+        except imaplib.IMAP4.error:  # The server answered BAD, not NO
+            status = "BAD"
+        if status == "OK":
+            return select_data
+        if folder not in self.uncertain_folders:
+            self.uncertain_folders.append(folder)
+            print(
+                f"  Could not check {printable(folder)}: the server refused to open it. The next run checks it again."
+            )
+        return None
 
     def _search_uids(self, folder: str, criterion: str = "ALL") -> list[int] | None:
         """The UIDs that a search of the selected folder finds.
@@ -558,8 +577,8 @@ class ImapProvider(EmailProvider):
         if not wanted:
             return frozenset()
 
-        status, select_data = self._conn.select(f'"{all_mail}"', readonly=True)
-        if status != "OK":
+        select_data = self._open_folder(all_mail)
+        if select_data is None:
             raise RuntimeError(f"Cannot select folder: {all_mail}")
         self._read_uidvalidity(all_mail, select_data)
 
@@ -584,8 +603,8 @@ class ImapProvider(EmailProvider):
         A failed SEARCH raises: reading it as "all deleted" would drop
         messages that were only filed, and nothing would list them again.
         """
-        status, select_data = self._conn.select(f'"{all_mail}"', readonly=True)
-        if status != "OK":
+        select_data = self._open_folder(all_mail)
+        if select_data is None:
             raise RuntimeError(f"Cannot select folder: {all_mail}")
         self._read_uidvalidity(all_mail, select_data)
         status, data = self._conn.uid("search", None, "ALL")
@@ -641,8 +660,8 @@ class ImapProvider(EmailProvider):
     def _body_size(self, copy: _ServerCopy) -> int | None:
         """The size of a message without its headers, or None if unknown."""
         if copy.body_size is None and copy.size is not None:
-            status, select_data = self._conn.select(f'"{copy.folder}"', readonly=True)
-            if status != "OK":
+            select_data = self._open_folder(copy.folder)
+            if select_data is None:
                 return None
             self._read_uidvalidity(copy.folder, select_data)
             if copy.folder in self.uncertain_folders:
@@ -929,7 +948,9 @@ class ImapProvider(EmailProvider):
             Filtered list of UIDs
         """
         # Re-select folder (may have changed)
-        _, select_data = self._conn.select(f'"{folder}"', readonly=True)
+        select_data = self._open_folder(folder)
+        if select_data is None:
+            return []
         self._read_uidvalidity(folder, select_data)
 
         criteria = []
@@ -1042,8 +1063,10 @@ class ImapProvider(EmailProvider):
         for folder in self._label_folders:
             print(f"  Checking: {printable(folder)}...\033[K", end="\r", flush=True)
 
-            status, select_data = self._conn.select(f'"{folder}"', readonly=True)
-            if status != "OK":
+            select_data = self._open_folder(folder)
+            if select_data is None:
+                if folder in state:
+                    new_state[folder] = state[folder]
                 continue
 
             # Check UIDVALIDITY

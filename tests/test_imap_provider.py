@@ -453,6 +453,12 @@ class TestParseListResponse:
 
         assert parse_list_response([line]) == []
 
+    @pytest.mark.parametrize("flag", ["\\Noselect", "\\NoSelect", "\\NonExistent"])
+    def test_skips_folders_that_can_never_be_opened(self, flag):
+        from ownmail.providers.imap import parse_list_response
+
+        assert parse_list_response([f'(\\HasChildren {flag}) "/" "Parent"'.encode()]) == []
+
 
 class TestDiscoverRoleFolders:
     """Setup's live lookup of a server's real trash/spam folder names."""
@@ -2530,6 +2536,8 @@ class _MailboxServer:
         self.untagged_responses = {}
         self.after_search = lambda: None
         self.refused = set()
+        self.refused_status = "NO"  # Of a SELECT that is refused
+        self.opens = {}  # Folder -> how many times it opens before it is refused
         self.unsearchable = {}  # Folder -> start of the search criteria that fail there
         self.search_status = "NO"  # Of a search that fails
         self.selected = None
@@ -2547,7 +2555,13 @@ class _MailboxServer:
     def select(self, name, readonly):
         assert readonly
         self.selected = name.strip('"')
-        return ("NO", [b""]) if self.selected in self.refused else ("OK", [b"1"])
+        opens = self.opens.get(self.selected, 0)
+        if self.selected in self.refused and not opens:
+            if self.refused_status == "BAD":  # imaplib raises this one
+                raise imaplib.IMAP4.error("SELECT command error: BAD [b'Select failed']")
+            return "NO", [b"Select failed"]
+        self.opens[self.selected] = max(opens - 1, 0)
+        return "OK", [b"1"]
 
     def response(self, code):
         value = self.uidvalidity.get(self.selected, "7")
@@ -2984,9 +2998,71 @@ class TestImapRebuiltFolder:
         assert "Could not check Zoo: the server refused to search it" in capsys.readouterr().out
         assert provider.unchecked_folders == []  # No mail is downloaded from there
 
-    def test_sync_check_of_a_folder_whose_search_fails(self, archive, server, capsys):
+    @pytest.mark.parametrize(
+        "scan, status, opens",
+        [
+            ("incremental", "NO", 0),
+            ("incremental", "BAD", 0),
+            ("full", "NO", 0),
+            ("full", "BAD", 0),
+            ("date filter", "NO", 0),
+            ("date filter", "NO", 1),  # It lists the folder first, and opens it again to filter
+        ],
+    )
+    def test_a_folder_that_cannot_be_opened_is_listed_by_the_next_run(
+        self, archive, server, capsys, scan, status, opens
+    ):
         self._backup(archive, server)
-        server.unsearchable = {"Work": ""}
+        if scan == "full":
+            archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        state = archive.db.get_sync_state(self.ACCOUNT, "sync_state")
+        server.folders["Work"][3] = self.NEW
+        server.folders["Sent"] = {1: _mail(subject=b"Sent")}
+        server.refused = {"Work"}
+        server.refused_status = status
+        since = "2024-01-01" if scan == "date filter" else None
+
+        for sent in ([1], []):  # The other folder is still downloaded, once
+            server.downloaded = []
+            server.opens = {"Work": opens}
+            capsys.readouterr()
+            result = archive.backup(_imap_provider(server, host="imap.example.com"), since=since)
+            assert server.downloaded == sent
+            assert result["error_count"] == 1
+            out = capsys.readouterr().out
+            assert out.count("Could not check Work: the server refused to open it") == 1
+            assert "up to date" not in out
+        assert archive.db.get_sync_state(self.ACCOUNT, "sync_state") == state
+
+        server.refused = set()
+        assert self._backup(archive, server) == [3]
+        assert self._backup(archive, server) == []
+
+    def test_an_all_mail_folder_that_cannot_be_opened_is_named(self, server, capsys):
+        server.all_mail = "Work"
+        server.refused = {"Work"}
+        server.refused_status = "BAD"
+
+        with pytest.raises(RuntimeError, match="Cannot select folder: Work"):
+            _imap_provider(server).get_all_message_ids()
+
+    def test_an_excluded_folder_that_cannot_be_opened_keeps_its_position(self, server, capsys):
+        server.folders["Zoo"] = {1: self.NEW}
+        provider = _imap_provider(server, host="imap.example.com", exclude_folders=["Zoo"])
+        provider.get_new_message_ids(None)
+        state = provider.get_current_sync_state()
+        server.refused = {"Zoo"}
+
+        ids, new_state = provider.get_new_message_ids(state)
+        assert ids == []
+        assert _watermarks(new_state) == _watermarks(state)
+        assert "Could not check Zoo: the server refused to open it" in capsys.readouterr().out
+        assert provider.unchecked_folders == []  # No mail is downloaded from there
+
+    @pytest.mark.parametrize("damage", ["refused", "unsearchable"])
+    def test_sync_check_of_a_folder_that_cannot_be_listed(self, archive, server, capsys, damage):
+        self._backup(archive, server)
+        setattr(server, damage, {"Work": ""})
 
         out = self._sync_check(archive, server, capsys)
         assert "? Could not check: Work\n" in out
