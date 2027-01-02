@@ -1,10 +1,10 @@
 ---
 id: TASK-241
 title: Clean up Gmail accounts over IMAP
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-31 20:52'
-updated_date: '2026-12-31 23:04'
+updated_date: '2027-01-02 07:34'
 labels:
   - gmail
   - imap
@@ -44,7 +44,7 @@ Not checked: a conversation with several members, the label Gmail reports for a 
 <!-- AC:BEGIN -->
 - [x] #1 The maintainer has chosen an option, and the choice is recorded here
 - [x] #2 One approved message moved with UID MOVE to Gmail Trash is gone from All Mail and Inbox, is present in Trash with the same X-GM-MSGID, and the result is recorded without account details
-- [ ] #3 A message is held while any member of its Gmail conversation is in Inbox, is a draft, is scheduled or has an unknown label, and is released when only Sent and filed members remain
+- [x] #3 A message is held while any member of its Gmail conversation is in Inbox, is a draft, is scheduled or has an unknown label, and is released when only Sent and filed members remain
 - [x] #4 Cleanup holds everything with a reason when All Mail is not shown in IMAP or its size equals a documented folder-size limit
 - [x] #5 Gmail cleanup never sets the Deleted flag and never expunges
 - [x] #6 Mail saved earlier under a label folder is matched to its All Mail copy by X-GM-MSGID and full contents, or stays held with a reason
@@ -84,5 +84,11 @@ Open:
 
 AC 2, one message approved by the maintainer (2026-12-31): before the move it was in All Mail and in no other folder that was checked. After one UID MOVE it is gone from All Mail and is in Trash with the same X-GM-MSGID and contents. ownmail reported it as trashed. A separate read-only connection confirmed the result. The message kept its Important label in Trash. It had no owner label, so what happens to those is still unknown.
 First full run on a real Gmail account over IMAP, approved by the maintainer (2026-12-31): it finished without errors. A separate read-only connection compared all folders before and after the run by X-GM-MSGID. Every message reported as trashed is in Trash with the archived contents and gone from All Mail, no other message left a folder, and the local files are unchanged. The only message that was held is the one from the test move, which was already in Trash. The account had no draft, scheduled or Sent message in this run either, so AC 3 stays open.
+AC 3 on a real account, approved by the maintainer (2027-01-01): three test messages were archived and filed, and only previews were run.
+- A follow-up in Inbox, a draft reply and a reply set with Schedule send each held their conversation, with the reason for an unfinished member.
+- Each message was eligible in the next preview after the follow-up was archived, the draft deleted, or the scheduled send cancelled and its draft discarded. A Sent reply in the conversation did not hold it.
+- Gmail showed the draft in Drafts with the Draft flag and no label. It showed the scheduled reply only in All Mail, without a label, a special flag or a Scheduled folder, so only the search with in:scheduled held it.
+- An unknown label or flag is covered by tests only. Snoozed mail was not tried.
+- The download has no such search for scheduled mail, see TASK-290.
 
 <!-- SECTION:NOTES:END -->

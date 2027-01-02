@@ -337,7 +337,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzu | TASK-238 | low | Found while checking TASK-236: a lock held for more than five seconds stops a download, and fails a test on a busy worker |
 | 23zzv | TASK-239 | medium | Found in the TASK-236 review: an IMAP folder name with a non-ASCII letter never gets its role |
 | 23zzw | TASK-240 | low | Found in the TASK-236 review: a flag update from another mail program makes an IMAP read fail until the next run |
-| 23zzx | TASK-241 | high | The maintainer asked for Gmail over IMAP to be cleaned up like other sources; needs a choice of option, one approved test message and a PR |
+| 23zzx | ~~TASK-241~~ | high | **Done.** Gmail over IMAP is cleaned up like other sources |
 | 23zzy | TASK-243 | medium | The maintainer asked for new mail to appear when the message list is opened; downloads run at most every 5 minutes, and the open list never updates itself |
 | 23zzz | TASK-244 | medium | Follow-up to TASK-243, which must land first: an open list still waits for the schedule; decide where the checks run before starting |
 | 23zzzz | ~~TASK-245~~ | low | **Done.** A server warning or a flag update during a search could disturb the live view until the next refresh |
@@ -406,6 +406,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 71 | TASK-287 | low | Found in TASK-245: active_exclude_folders knows only the encoded name of a folder |
 | 72 | TASK-288 | low | Found in TASK-254: a label file that cannot move is reported wrongly |
 | 73 | TASK-289 | low | One test fails on macOS with Python 3.10 to 3.12 |
+| 74 | TASK-290 | medium | Found in TASK-241: a download over Gmail IMAP can save a scheduled message before it is sent |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go

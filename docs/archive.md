@@ -607,7 +607,8 @@ Provider limits:
   that are marked as deleted or have an unknown system label or flag keep the message
   held. So does a member that only the Inbox, Drafts or a `\Scheduled` folder shows, or
   that Gmail finds with `in:scheduled` or `in:snoozed`. Google does not document how
-  scheduled and snoozed mail appears in IMAP, so a hold for these is not certain.
+  scheduled and snoozed mail appears in IMAP. In a test in January 2027 a scheduled
+  reply held its conversation; snoozed mail was not tested.
 - **Other IMAP servers, including iCloud and mailbox.org:** IMAP has no
   account-wide conversation ID; the
   [THREAD extension](https://www.rfc-editor.org/rfc/rfc5256.html) covers one
