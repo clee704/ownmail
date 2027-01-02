@@ -1,9 +1,10 @@
 ---
 id: TASK-237
 title: Confirm Gmail copies that were downloaded over IMAP
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-31 04:13'
+updated_date: '2027-01-02 04:56'
 labels:
   - gmail
   - imap
@@ -41,4 +42,6 @@ Found by reading ownmail/cleanup_verify.py and ownmail/archive.py while answerin
 Open question before starting: is this still needed? TASK-241 lets a Gmail account stay on IMAP and be cleaned up there. This task then helps only someone who switches the account to the Gmail API anyway.
 
 AC 1 needs one account that is signed in both ways, because the comparison reads the same messages through the Gmail API and IMAP.
+
+**Closed without building, 2027-01-01.** The maintainer decided that this is not needed: TASK-241 cleans up a Gmail account that stays on IMAP. The criteria stay unticked because nothing was built.
 <!-- SECTION:NOTES:END -->

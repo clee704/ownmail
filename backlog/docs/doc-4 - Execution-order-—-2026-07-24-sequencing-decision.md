@@ -333,14 +333,14 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzq | TASK-234 | medium | Found in the TASK-232 review: a sidecar that cannot be read is replaced, and the user's labels are lost |
 | 23zzr | TASK-235 | low | Found in the TASK-232 review: two overlapping writes to one sidecar can lose a label edit |
 | 23zzs | TASK-236 | high | The maintainer asked to clean up IMAP servers too and chose to hold mail linked to Inbox or Drafts; moves server mail and needs a PR |
-| 23zzt | TASK-237 | medium | Gmail mail downloaded over IMAP has no Gmail ID, so it stays held after a switch to the Gmail API |
+| 23zzt | ~~TASK-237~~ | medium | **Closed, not built.** TASK-241 cleans up a Gmail account that stays on IMAP, so no switch to the Gmail API is needed |
 | 23zzu | TASK-238 | low | Found while checking TASK-236: a lock held for more than five seconds stops a download, and fails a test on a busy worker |
 | 23zzv | TASK-239 | medium | Found in the TASK-236 review: an IMAP folder name with a non-ASCII letter never gets its role |
 | 23zzw | TASK-240 | low | Found in the TASK-236 review: a flag update from another mail program makes an IMAP read fail until the next run |
 | 23zzx | TASK-241 | high | The maintainer asked for Gmail over IMAP to be cleaned up like other sources; needs a choice of option, one approved test message and a PR |
 | 23zzy | TASK-243 | medium | The maintainer asked for new mail to appear when the message list is opened; downloads run at most every 5 minutes, and the open list never updates itself |
 | 23zzz | TASK-244 | medium | Follow-up to TASK-243, which must land first: an open list still waits for the schedule; decide where the checks run before starting |
-| 23zzzz | TASK-245 | low | Found in the review of the iCloud fix in TASK-236: a server warning or a flag update during a search can disturb the live view until the next refresh |
+| 23zzzz | ~~TASK-245~~ | low | **Done.** A server warning or a flag update during a search could disturb the live view until the next refresh |
 | 23zzzzz | TASK-246 | medium | Found in the first full IMAP cleanup in TASK-236: mail moved to another folder after its download stays on the server |
 | 23zzzzzz | TASK-247 | medium | Found in the reviews of TASK-246: rare IMAP server answers, which existed before it |
 | 23zzzzzzz | TASK-248 | medium | Found in the reviews of TASK-246: `exclude_folders` misses folder names with `&` or letters outside ASCII |
@@ -386,7 +386,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 51 | TASK-267 | low | Found in the security audit of 2027-01-01: missing response headers and loose remote-content switches; defense in depth |
 | 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
-| 54 | TASK-272 | low | Requested by the maintainer on 2027-01-01: Microsoft 365 mail cannot be downloaded over IMAP, which needs OAuth there; waits for sign-off on the sign-in flow |
+| 54 | ~~TASK-272~~ | low | **Closed for now, not built.** The maintainer has no mailbox to test the Microsoft sign-in with |
 | 55 | TASK-273 | medium | reconcile --apply moves archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
 | 56 | ~~TASK-274~~ | low | **Done.** Two sidebar entries named Trash confused readers |
 
@@ -438,16 +438,17 @@ TASK-251 through TASK-268 (filed 2027-01-01) come from the security audit of
 of every task that is not yet started, although the tiers above would place it
 after the open correctness fixes. The others follow all rows already listed,
 in the order of the audit: the three medium findings and the approval decision
-first, then the low findings. TASK-251, TASK-253, TASK-254, TASK-261 and
-TASK-262 wait for the maintainer's sign-off, and part of TASK-264 does too.
-TASK-253 and TASK-255 each start with a decision. TASK-269 is the maintainer's
+first, then the low findings. The maintainer signed off on TASK-251, TASK-253,
+TASK-254, TASK-261, TASK-262 and the rest of TASK-264 on 2027-01-01. TASK-253
+asks for a code from the host for each request, and TASK-255 only corrects the
+text. TASK-269 is the maintainer's
 request for a guide to a secure always-on setup. It follows the audit tasks
 because it describes what TASK-251 to TASK-253 add.
 
 TASK-272 (filed 2027-01-01) is the maintainer's request for a Microsoft sign-in
 on the IMAP provider. It comes last because it is a feature, and because many
-organizations must approve the app before their users can sign in. It waits for
-the maintainer's sign-off on the OAuth flow.
+organizations must approve the app before their users can sign in. The
+maintainer closed it the same day, because no mailbox is available to test it.
 
 TASK-273 and TASK-274 (filed 2027-01-01) come from the maintainer's question
 about the two Trash entries in the sidebar. TASK-273 can lose mail, but only

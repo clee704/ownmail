@@ -1,9 +1,10 @@
 ---
 id: TASK-272
 title: Sign in to Microsoft 365 mail over IMAP with OAuth
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 22:38'
+updated_date: '2027-01-02 04:56'
 labels:
   - imap
   - setup
@@ -52,3 +53,9 @@ TASK-261 (send a password only to its own host) and TASK-262 (no browser consent
 - [ ] #8 First download, later downloads, the Active view and cleanup are checked against a real Exchange mailbox, and the task notes record the result for each
 - [ ] #9 docs/setup.md and config.example.yaml describe the setup, including the app registration and the limit for work and school accounts
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+**Closed for now without building, 2027-01-01.** The maintainer has no Exchange or Outlook.com mailbox to test the sign-in with. Reopen this task when one is available. The two choices in the description are still open, and the criteria stay unticked because nothing was built.
+<!-- SECTION:NOTES:END -->
