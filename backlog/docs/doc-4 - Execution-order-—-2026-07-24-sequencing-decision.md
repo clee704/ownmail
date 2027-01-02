@@ -378,7 +378,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 43 | ~~TASK-259~~ | low | **Done.** Store mode, duplicate SDK routes and client secrets stored as issued |
 | 44 | ~~TASK-260~~ | low | **Done.** Child processes imported from the working folder, and the attachment reader inherited the passphrase |
 | 45 | TASK-261 | low | Found in the security audit of 2027-01-01: a stored IMAP password goes to whichever host the configuration names; credential handling, so it needs sign-off and a PR |
-| 46 | TASK-262 | low | Found in the security audit of 2027-01-01: an unattended download can wait on browser consent while it holds the lock, and the signed-in account is not checked; changes the Gmail sign-in, so it needs sign-off and a PR |
+| 46 | ~~TASK-262~~ | low | **Done.** A download without a person present could wait on Google's consent page, or sign in to another account |
 | 47 | ~~TASK-263~~ | low | **Done.** Nothing limited message sizes in a fetch, and a long label cost seconds in each role lookup |
 | 48 | TASK-264 | low | Found in the security audit of 2027-01-01: exports, folders and the download lock are not private, and new message files are not flushed; the passphrase file check needs sign-off |
 | 49 | ~~TASK-265~~ | low | **Done.** reconcile said the bin is permanent only when emptied, while Trash expires after 30 days |
@@ -387,7 +387,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
 | 54 | ~~TASK-272~~ | low | **Closed for now, not built.** The maintainer has no mailbox to test the Microsoft sign-in with |
-| 55 | TASK-273 | medium | reconcile --apply moves archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
+| 55 | ~~TASK-273~~ | medium | **Done.** reconcile --apply moved archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
 | 56 | ~~TASK-274~~ | low | **Done.** Two sidebar entries named Trash confused readers |
 | 57 | ~~TASK-230~~ | low | **Done.** A folder that the server refused to open was skipped without a message |
 | 58 | ~~TASK-231~~ | low | **Done.** relabel could remove the label of a folder that it could not check |
