@@ -371,7 +371,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 36 | TASK-252 | medium | Found in the security audit of 2027-01-01: any HTTPS redirect host can register as an MCP client; changes the authorization flow, so it needs a PR |
 | 37 | TASK-253 | medium | Found in the security audit of 2027-01-01: an approval needs only a passkey gesture at any time; the maintainer chooses an option before any code, then sign-off and a PR |
 | 38 | TASK-254 | medium | Found in the security audit of 2027-01-01: delete forever removes mail that is not in Trash, and deletion follows index paths outside the archive; changes which files are deleted, so it needs sign-off and a PR |
-| 39 | TASK-255 | medium | Found in the security audit of 2027-01-01: without sign-in every local process can read and change the archive, and two documents say otherwise; decide on a per-start secret |
+| 39 | ~~TASK-255~~ | medium | **Done.** Two documents said that only browsers can change the archive without sign-in. The text is corrected, and other sites' pages can load nothing |
 | 40 | ~~TASK-256~~ | low | **Done.** One crafted message stalled HTML rendering, failed to open, or ended a PDF export |
 | 41 | ~~TASK-257~~ | low | **Done.** A short query could hold a worker for a minute |
 | 42 | ~~TASK-258~~ | low | **Done.** The public MCP endpoints had no rate limit, and one thread page could reach about 50 MB |
@@ -383,7 +383,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 48 | TASK-264 | low | Found in the security audit of 2027-01-01: exports, folders and the download lock are not private, and new message files are not flushed; the passphrase file check needs sign-off |
 | 49 | ~~TASK-265~~ | low | **Done.** reconcile said the bin is permanent only when emptied, while Trash expires after 30 days |
 | 50 | ~~TASK-266~~ | low | **Done.** The byline hid the sender's address, and direction overrides survived in the reader and the terminal |
-| 51 | TASK-267 | low | Found in the security audit of 2027-01-01: missing response headers and loose remote-content switches; defense in depth |
+| 51 | ~~TASK-267~~ | low | **Done.** Missing response headers, inline scripts, and a link that could load a message's remote content |
 | 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
 | 54 | ~~TASK-272~~ | low | **Closed for now, not built.** The maintainer has no mailbox to test the Microsoft sign-in with |
@@ -393,7 +393,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 58 | ~~TASK-231~~ | low | **Done.** relabel could remove the label of a folder that it could not check |
 | 59 | ~~TASK-275~~ | low | **Done.** A refused header request still made relabel remove a label |
 | 60 | TASK-276 | low | Found in TASK-245: a folder list with a warning can drop cached Active mail |
-| 61 | TASK-277 | low | Found in the review of TASK-261: a test can read the real keychain and open a consent page |
+| 61 | ~~TASK-277~~ | low | **Done.** A test could read the real keychain and open a consent page |
 | 62 | TASK-278 | medium | Found in the review of TASK-261: mail of a second server with the same account name can be skipped; changes what the index stores, so it needs sign-off and a PR |
 
 Correctness and data loss come before security, then reliability, rendering,
