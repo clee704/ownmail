@@ -1,4 +1,4 @@
-"""Host header allowlist and local URL checks for the web interface."""
+"""Host header allowlist, cross-site request check and local URL checks for the web interface."""
 
 import ipaddress
 import re
@@ -117,3 +117,24 @@ def register_host_check(app):
     def reject_unknown_host():
         if normalize_host(request.headers.get("Host", "")) not in app.config["allowed_hosts"]:
             return Response("Unrecognized Host header.\n", status=400, mimetype="text/plain")
+
+
+def is_navigation():
+    """Whether the browser would show the response as a page."""
+    if "Sec-Fetch-Mode" in request.headers:
+        return request.headers["Sec-Fetch-Mode"] == "navigate" and request.headers.get("Sec-Fetch-Dest") == "document"
+    return "text/html" in request.headers.get("Accept", "")
+
+
+def register_cross_site_check(app):
+    """Refuse what another site's page requests from the reader, except opening a page of it.
+
+    Only for a reader without sign-in: with it, the browser keeps the session
+    cookie from those requests. Browsers mark their requests themselves, over
+    HTTPS and for loopback addresses. Unmarked requests pass.
+    """
+
+    @app.before_request
+    def reject_cross_site_request():
+        if request.headers.get("Sec-Fetch-Site") == "cross-site" and not is_navigation():
+            return Response("Request rejected: it came from another site.\n", status=403, mimetype="text/plain")

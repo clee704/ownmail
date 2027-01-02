@@ -298,9 +298,20 @@ submitted Settings form shows "This page expired" instead; reload the page and
 submit again. Following a link to ownmail from another site replaces the
 cookie, which expires other open pages the same way.
 
-There is no way for scripts, `curl`, or other clients without a browser to make
-these changes, because ownmail has no API credential. The `ownmail`
-commands work on the archive directly and do not need the web server.
+These checks protect your browser from other websites. They do not identify the
+client: a script or `curl` can ask `GET /csrf-token` for a token and send any
+`Origin`. Without [sign-in](#passkey-sign-in), every account and every program
+that can reach the port, including all of them on the serving computer, can read
+and change the archive while the server runs. Sign-in is the way to keep them
+out. The `ownmail` commands work on the archive directly and do not need the web
+server.
+
+Without sign-in, the server also refuses what another website's page requests in
+the background, such as an image, a script or a frame, with `403 Forbidden`.
+Links to the reader still open. This relies on the `Sec-Fetch-Site` header, which
+browsers send over HTTPS and to this computer. Over plain HTTP from another
+device the header is missing, and such requests pass; the other website still
+cannot read the answers.
 
 ### Passkey sign-in
 

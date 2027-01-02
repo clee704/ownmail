@@ -57,6 +57,7 @@ from ownmail.web_hosts import (
     browser_url,
     has_ambiguous_url_characters,
     is_local_path,
+    register_cross_site_check,
     register_host_check,
     resolve_allowed_hosts,
 )
@@ -835,6 +836,8 @@ def create_app(
     register_host_check(app)
     if sign_in:
         sign_in.register_gate(app)
+    else:
+        register_cross_site_check(app)
     csrf_token = register_csrf_protection(app)
     if sign_in:
         sign_in.register_pages(app, csrf_token)

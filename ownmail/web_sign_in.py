@@ -21,7 +21,7 @@ from ownmail.passkey_ceremony import (
     json_object,
     passkey_page,
 )
-from ownmail.web_hosts import is_local_path
+from ownmail.web_hosts import is_local_path, is_navigation
 
 SESSION_COOKIE = "__Host-ownmail_session"
 # Far above any form the reader sends. Waitress would accept a gigabyte.
@@ -35,15 +35,8 @@ def _set_cookie(response, name, value, lifetime):
     response.set_cookie(name, value, max_age=lifetime, secure=True, httponly=True, samesite="Strict")
 
 
-def _is_navigation():
-    """Whether the browser would show the response as a page."""
-    if "Sec-Fetch-Mode" in request.headers:
-        return request.headers["Sec-Fetch-Mode"] == "navigate" and request.headers.get("Sec-Fetch-Dest") == "document"
-    return "text/html" in request.headers.get("Accept", "")
-
-
 def _refuse(status, message):
-    if _is_navigation():
+    if is_navigation():
         return Response(message + "\n", status=status, mimetype="text/plain")
     response = jsonify(error=message)
     response.status_code = status
@@ -84,7 +77,7 @@ class SignIn:
                 return None
             if self.store.use_session(self.host, request.cookies.get(SESSION_COOKIE)):
                 return None
-            if not _is_navigation():
+            if not is_navigation():
                 return _refuse(401, "You are signed out. Reload the page to sign in.")
             # request.url holds decoded characters that is_local_path would refuse, such as a backslash.
             query = request.query_string.decode("latin-1")
