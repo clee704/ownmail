@@ -3,10 +3,10 @@ id: TASK-268
 title: >-
   Raise dependency floors, lock Python packages by hash, pin actions and hooks
   to commits, and guard publishing
-status: In Progress
+status: Done
 assignee: []
 created_date: '2027-01-01 17:48'
-updated_date: '2027-01-02 05:01'
+updated_date: '2027-01-02 06:15'
 labels:
   - security
   - chore
@@ -33,7 +33,7 @@ Changing `publish.sh` is fine without publishing; a release itself still needs s
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
 - [x] #1 Each floor in `pyproject.toml` is at or above the first release without the advisories checked for this task, and Werkzeug and Jinja2 have floors
-- [ ] #2 A lock file with hashes exists for the Python packages, and CI installs from it
+- [x] #2 A lock file with hashes exists for the Python packages, and CI installs from it
 - [x] #3 Every action and every hook `rev` is pinned to a full commit hash
 - [x] #4 `scripts/publish.sh` stops before the build when `ownmail/` holds an untracked file, and shows the contents of the built archives before the upload
 - [x] #5 Dependabot alerts are on for the repository, and a Dependabot configuration keeps the pinned actions current
@@ -65,7 +65,5 @@ Decisions and caveats:
 - filelock 4.1.0, used through pre-commit only on Python 3.10, has open advisories about other local users of the same machine. The fixed release needs Python 3.11. All other locked versions have no advisory in OSV.
 - The deptry hook URL moved to osprey-oss/deptry, where the project now lives; the old URL redirects there.
 - publish.sh asks for confirmation after it lists the archives, before it signs, tags or uploads. Checked in a temporary clone with stubs for gpg and twine, stopping at the question.
-- The changed workflows passed a schema check and actionlint. They have not run on GitHub.
-
-Criterion 2 stays open until the first CI run passes. So far the lock file installs with pip on macOS for all three Python versions, and uv resolves it for Linux from wheels alone.
+- The changed CI workflow passed on GitHub for Python 3.10, 3.11 and 3.12, which installs from the lock file. The publishing steps were not run.
 <!-- SECTION:NOTES:END -->

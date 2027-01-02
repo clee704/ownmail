@@ -384,7 +384,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 49 | ~~TASK-265~~ | low | **Done.** reconcile said the bin is permanent only when emptied, while Trash expires after 30 days |
 | 50 | ~~TASK-266~~ | low | **Done.** The byline hid the sender's address, and direction overrides survived in the reader and the terminal |
 | 51 | ~~TASK-267~~ | low | **Done.** Missing response headers, inline scripts, and a link that could load a message's remote content |
-| 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
+| 52 | ~~TASK-268~~ | low | **Done.** No hashed lock file, and actions and hooks pinned to tags |
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
 | 54 | ~~TASK-272~~ | low | **Closed for now, not built.** The maintainer has no mailbox to test the Microsoft sign-in with |
 | 55 | ~~TASK-273~~ | medium | **Done.** reconcile --apply moved archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
@@ -398,6 +398,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 63 | TASK-279 | low | Found in TASK-254: one busy lock on a label file ends a whole run, mainly on Windows |
 | 64 | TASK-280 | low | Found in TASK-262: a Gmail renewal that fails during a download still prints Google's raw answer |
 | 65 | TASK-281 | low | Found in TASK-233: reading the Active cache fails on Windows |
+| 66 | TASK-282 | low | Found in TASK-233: verify --fix opens the archive before it takes the lock |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
