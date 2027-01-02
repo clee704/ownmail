@@ -26,6 +26,8 @@ const { JSDOM } = require("jsdom");
 const DOMPurify = require("dompurify");
 const postcss = require("postcss");
 const tokenizeCSS = require("postcss/lib/tokenize");
+// The HTML parser that jsdom itself uses
+const parse5 = require(require.resolve("parse5", { paths: [require.resolve("jsdom")] }));
 
 // Create a single jsdom window and DOMPurify instance (reused across requests)
 const window = new JSDOM("").window;
@@ -74,6 +76,28 @@ const PURIFY_CONFIG = {
   RETURN_DOM_FRAGMENT: false,
 };
 
+// jsdom takes time quadratic in the nesting depth: 5,000 levels can take longer
+// than the caller waits. Browsers nest at most 512 levels and flatten the rest,
+// but mail that leaves many tags open can nest further and still be readable.
+const MAX_HTML_DEPTH = 2000;
+
+/** Throw if the HTML nests too deeply, before jsdom builds its slower tree. */
+function checkDepth(html) {
+  let depth = 0;
+  parse5.parse(html, {
+    scriptingEnabled: false,
+    treeAdapter: {
+      ...parse5.defaultTreeAdapter,
+      onItemPush() {
+        if (++depth > MAX_HTML_DEPTH) throw new Error(`HTML is nested more than ${MAX_HTML_DEPTH} levels deep`);
+      },
+      onItemPop() {
+        depth--;
+      },
+    },
+  });
+}
+
 // Font providers whose stylesheets @import and <link> may load. A remote
 // stylesheet escapes selector scoping, so no other host's is kept.
 const TRUSTED_FONT_HOSTS = [
@@ -96,8 +120,11 @@ const GENERIC_FONT_FAMILIES = new Set([
  * If a font-family value doesn't end with a generic family, append sans-serif.
  */
 function ensureFontFallback(value) {
-  const priority = value.match(/\s*!\s*important\s*$/i);
-  const family = priority ? value.slice(0, priority.index) : value;
+  // Only the last "!" can begin the priority. A search for the spaces before it
+  // would take quadratic time.
+  const mark = value.lastIndexOf("!");
+  const hasPriority = mark >= 0 && /^!\s*important\s*$/i.test(value.slice(mark));
+  const family = hasPriority ? value.slice(0, mark).trimEnd() : value;
   if (/^(inherit|initial|unset|revert|revert-layer)$/i.test(family.trim())) {
     return value;
   }
@@ -107,7 +134,7 @@ function ensureFontFallback(value) {
   if (last && GENERIC_FONT_FAMILIES.has(last)) {
     return value;
   }
-  return family + ", sans-serif" + (priority ? priority[0] : "");
+  return family + ", sans-serif" + value.slice(family.length);
 }
 
 /**
@@ -834,14 +861,23 @@ function hasScopeAncestor(node) {
 }
 
 /**
+ * Replace every match of a pattern that ends at ")". Nothing after the last ")"
+ * can match, and looking there from each start would take quadratic time.
+ */
+function replaceCalls(css, pattern, replacement) {
+  const end = css.lastIndexOf(")") + 1;
+  return css.slice(0, end).replace(pattern, replacement) + css.slice(end);
+}
+
+/**
  * Sanitize inline style attribute values.
  * Removes dangerous CSS constructs but does NOT scope (no selectors in inline styles).
  */
 function sanitizeInlineStyle(css) {
   // Remove javascript: URLs (security risk). Remote URLs stay for the reader's
   // content security policy to block.
-  css = css.replace(/url\s*\(\s*['"]?javascript:[^)]*\)/gi, "/* url removed */");
-  css = css.replace(/expression\s*\([^)]*\)/gi, "");
+  css = replaceCalls(css, /url\s*\(\s*['"]?javascript:[^)]*\)/gi, "/* url removed */");
+  css = replaceCalls(css, /expression\s*\([^)]*\)/gi, "");
   css = css.replace(/behavior\s*:\s*[^;]*/gi, "");
   css = css.replace(/-moz-binding\s*:\s*[^;]*/gi, "");
   css = css.replace(/(^|[;\s])page\s*:[^;]*;?\s*/gi, "$1");
@@ -1313,6 +1349,7 @@ rl.on("line", (line) => {
   const { id, html } = request;
 
   try {
+    checkDepth(html);
     const clean = purify.sanitize(html, PURIFY_CONFIG);
 
     // Preserve an identifiable sender canvas; keep readable reader padding

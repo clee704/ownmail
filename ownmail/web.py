@@ -35,10 +35,10 @@ from ownmail.message_content import (
     without_direction_controls,
 )
 from ownmail.parser import (
-    MESSAGE_POLICY,
     EmailParser,
     extract_attachment_filename,
     parse_html,
+    parse_message,
     read_lone_file,
 )
 from ownmail.query import parse_query
@@ -1257,8 +1257,7 @@ def create_app(
             sender = decode_header(sender)
 
         # For body and attachments, we still need to parse the message
-        with open(filepath, "rb") as f:
-            msg = email.message_from_binary_file(f, policy=MESSAGE_POLICY)
+        msg = parse_message(filepath.read_bytes())
 
         email_content = _message_body(msg)
 
@@ -1332,6 +1331,7 @@ def create_app(
                 body_html=body_html,
                 body_attributes=body_attributes,
                 attachments=email_data["attachments"],
+                has_omitted_parts=email_data["has_omitted_parts"],
                 images_blocked=images_blocked,
                 has_remote_content=has_remote_content,
                 sender_is_trusted=sender_is_trusted,
@@ -1389,7 +1389,7 @@ def create_app(
         _, filepath = readable_email(email_id)
         raw = filepath.read_bytes()
         sender = EmailParser.parse_file(content=raw).get("sender", "")
-        msg = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
+        msg = parse_message(raw)
         _, images_blocked = remote_content_state(parse_email_address(decode_header(sender))[1], msg)
         try:
             document = render_message_document(
@@ -1465,8 +1465,7 @@ def create_app(
         _, filepath = readable_email(email_id)
 
         # Parse email and find attachment
-        with open(filepath, "rb") as f:
-            msg = email.message_from_binary_file(f, policy=MESSAGE_POLICY)
+        msg = parse_message(filepath.read_bytes())
 
         parts = _attachment_parts(msg, read_lone_file(msg))
         if index >= len(parts):

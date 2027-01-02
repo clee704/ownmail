@@ -66,6 +66,9 @@
     {% elif images_blocked %}
     <p class="ownmail-pdf-note">{% if not standalone_csp %}Local archived message. {% endif %}Remote images, fonts and other external content are blocked.</p>
     {% endif %}
+    {% if has_omitted_parts %}
+    <p class="ownmail-pdf-note">This message has too many parts or nests them too deeply, so some were left out. The original .eml file has all of it.</p>
+    {% endif %}
     {% if body_html %}
     {# A click on a control, such as a video's menu, could otherwise open something above the header. #}
     <div id="ownmail-pdf-body"{% if print_page %} inert{% endif %}>

@@ -132,6 +132,9 @@
         {% if has_remote_content %}
         <script src="{{ url_for('static', filename='email-remote-content.js') }}"></script>
         {% endif %}
+        {% if has_omitted_parts %}
+        <p class="ownmail-image-banner">This message has too many parts or nests them too deeply, so some were left out. Download the .eml file for all of it.</p>
+        {% endif %}
 
         {% if body_html %}
             {#- A set block is Markup, so srcdoc needs forceescape. #}

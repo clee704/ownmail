@@ -12,7 +12,7 @@ from flask import Flask
 
 from ownmail.credential_file import helper_environment
 from ownmail.export import _export_rows, _publish_file, _read_source
-from ownmail.message_render import render_message_document
+from ownmail.message_render import SanitizerUnavailable, render_message_document
 from ownmail.sanitizer import HtmlSanitizer
 
 _RENDERER = Path(__file__).with_name("pdf_renderer.js")
@@ -132,8 +132,8 @@ def export_pdf(archive, output: Path, query: str = "") -> tuple[int, list[tuple[
     Return count, skipped files and undated count, as export_mbox does.
 
     Requires existing Node, Playwright, Chromium and sanitizer installations;
-    never installs or downloads them. Source-read failures are skipped. Fatal
-    rendering/output failures or Ctrl-C remove this invocation's incomplete output.
+    never installs or downloads them. Messages that cannot be read or rendered are
+    skipped. Renderer and output failures or Ctrl-C remove this invocation's incomplete output.
     """
     rows, undated = _export_rows(archive, output, query)
     node = shutil.which("node")
@@ -154,9 +154,15 @@ def export_pdf(archive, output: Path, query: str = "") -> tuple[int, list[tuple[
                 except (OSError, RuntimeError) as error:
                     skipped.append((email_id, str(error)))
                     continue
-                document = render_message_document(raw, sanitizer, template)
+                try:
+                    document = render_message_document(raw, sanitizer, template).encode("utf-8")
+                except SanitizerUnavailable:
+                    raise
+                except Exception as error:
+                    skipped.append((email_id, str(error) or type(error).__name__))
+                    continue
                 exported += 1
-                (temporary / f"{exported:06d}.html").write_text(document, encoding="utf-8")
+                (temporary / f"{exported:06d}.html").write_bytes(document)
             if exported:
                 _run_renderer(node, str(temporary), str(exported), timeout=_RENDER_SECONDS * (exported + 1))
             files = [temporary / f"{index:06d}.pdf" for index in range(1, exported + 1)]

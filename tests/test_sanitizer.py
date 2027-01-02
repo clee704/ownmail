@@ -2270,6 +2270,14 @@ class TestSanitizeErrorHandling(unittest.TestCase):
         self._ready(san, ['{"id": 99, "html": "stale"}\n', '{"id": 1, "html": "<p>ok</p>"}\n'])
         self.assertEqual(san.sanitize("<p>ok</p>")[0], "<p>ok</p>")
 
+    def test_reply_without_text_html_escapes_input(self):
+        """A reply that lacks usable HTML is a failure, not a pass-through."""
+        for reply in ('{"id": 1}', '{"id": 1, "html": null}', '{"id": 1, "html": ["<b>hi</b>"]}'):
+            with self.subTest(reply=reply):
+                san = HtmlSanitizer()
+                self._ready(san, [reply + "\n"])
+                self.assertEqual(san.sanitize("<b>hi</b>"), ("&lt;b&gt;hi&lt;/b&gt;", True, False))
+
     def test_dead_worker_triggers_restart(self):
         """An EOF on stdout means the worker died; it should be restarted."""
         san = HtmlSanitizer()

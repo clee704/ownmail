@@ -4,6 +4,7 @@ import base64
 import email
 import time
 from email.message import EmailMessage
+from html import escape as html_escape
 from unittest.mock import MagicMock
 
 import pytest
@@ -13,12 +14,19 @@ from ownmail import message_content, web
 from ownmail.message_content import (
     MAX_MIME_DEPTH,
     SRCSET_URL_RE,
+    _attachment_bytes,
     _attachment_parts,
     _css_has_remote_urls,
     _inline_cid_images,
     _message_body,
 )
-from ownmail.parser import MAX_PARSED_HEADER_LENGTH, MESSAGE_POLICY, EmailParser
+from ownmail.parser import (
+    MAX_MIME_PARTS,
+    MAX_PARSED_HEADER_LENGTH,
+    MESSAGE_POLICY,
+    EmailParser,
+    parse_message,
+)
 from ownmail.web import MAX_QUOTE_DEPTH, MAX_STYLED_LENGTH, _linkify, parse_recipients
 from tests import test_reader_spacing
 from tests.conftest import create_test_app, mock_archive_db
@@ -246,12 +254,124 @@ def test_forwards_within_the_limit_show_the_innermost_text():
     assert "Inner text" in _message_body(message)["body"]
 
 
-def test_attachments_nested_too_deeply_to_write_out_are_listed():
-    raw = nested_messages(600, b"Content-Disposition: attachment\r\n")
-    message = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
+def test_deeply_nested_attachments_are_listed_and_keep_their_contents():
+    header = b"Content-Disposition: attachment\r\n"
+    message = email.message_from_bytes(nested_messages(600, header), policy=MESSAGE_POLICY)
     attachments = _message_body(message)["attachments"]
-    assert len(attachments) == len(_attachment_parts(message, None)) == MAX_MIME_DEPTH + 1
-    assert attachments[0]["size"] == "Unknown size"
+    parts = _attachment_parts(message, None)
+    assert len(attachments) == len(parts) == MAX_MIME_DEPTH + 1
+    assert _attachment_bytes(parts[0]) == nested_messages(599, header)
+
+
+@pytest.fixture
+def open_message(tmp_path):
+    """Return a function that opens a raw message in the reader and on the Print page."""
+
+    def open_pages(raw):
+        (tmp_path / "m.eml").write_bytes(raw)
+        archive = MagicMock()
+        archive.archive_dir = tmp_path
+        archive.db = mock_archive_db()
+        archive.db.get_email_by_id.return_value = ("m", "m.eml", None, None, None, None)
+        client = create_test_app(archive).test_client()
+        responses = [client.get("/email/m"), client.get("/print/m")]
+        assert [response.status_code for response in responses] == [200, 200]
+        return [response.get_data(as_text=True) for response in responses]
+
+    return open_pages
+
+
+def nested_multiparts(levels):
+    opening = b"Content-Type: multipart/mixed; boundary=b%d\r\n\r\n--b%d\r\n"
+    text = b"Content-Type: text/plain\r\n\r\nVisible text\r\n--b0\r\n"
+    return opening % (0, 0) + text + b"".join(opening % (n, n) for n in range(1, levels)) + b"\r\nInner text\r\n"
+
+
+@pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize(
+    ("raw", "shown"),
+    [
+        (nested_multiparts(1200), "Visible text"),
+        (b"Content-Type: message/rfc822\r\n\r\n" + nested_messages(1199, b"Subject: Forwarded\r\n"), "Forwarded"),
+    ],
+    ids=["multiparts", "messages"],
+)
+def test_message_nested_past_python_limits_opens_with_a_note(open_message, raw, shown):
+    for page in open_message(b"From: a@example.com\r\n" + raw):
+        assert shown in page
+        assert "some were left out" in page
+
+
+@pytest.mark.parametrize("for_reading", [False, True])
+def test_message_nested_past_python_limits_is_indexed_and_read(for_reading):
+    parsed = EmailParser.parse_file(content=b"Subject: Deep\r\n" + nested_multiparts(1200), for_reading=for_reading)
+    assert parsed["subject"] == "Deep"
+    assert "Visible text" in parsed["body"]
+
+
+def many_parts(count, last=b""):
+    return (
+        b"Content-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nFirst text\r\n"
+        + b"--b\r\n\r\n\r\n" * (count - 1)
+        + last
+        + b"--b--\r\n"
+    )
+
+
+def test_parsing_stops_at_the_part_limit(open_message):
+    raw = many_parts(50_000)
+    message = parse_message(raw)
+    assert sum(1 for _ in message.walk()) == MAX_MIME_PARTS
+    for page in open_message(raw):
+        assert "First text" in page
+        assert "some were left out" in page
+    for for_reading in (False, True):
+        assert "First text" in EmailParser.parse_file(content=raw, for_reading=for_reading)["body"]
+
+
+def test_attached_message_at_the_part_limit_is_listed_without_contents():
+    last = b"--b\r\nContent-Type: message/rfc822\r\nContent-Disposition: attachment; filename=f.eml\r\n\r\nA: b\r\n\r\n"
+    message = parse_message(many_parts(MAX_MIME_PARTS - 2, last))
+    content = _message_body(message)
+    assert [attachment["filename"] for attachment in content["attachments"]] == ["f.eml"]
+    assert _attachment_bytes(_attachment_parts(message, None)[0]) == b""
+    assert content["has_omitted_parts"]
+
+
+def test_message_within_the_limits_has_no_note(open_message):
+    for page in open_message(many_parts(200, b"--b\r\n" + nested_messages(10))):
+        assert "Inner text" in page
+        assert "left out" not in page
+
+
+def test_deeply_nested_html_becomes_text_without_a_worker_restart(spacing_sanitizer):
+    markup = "<div>" * 5000 + "Text"
+    worker = spacing_sanitizer._process
+    assert spacing_sanitizer.sanitize(markup)[0] == html_escape(markup)
+    assert spacing_sanitizer._process is worker
+    assert "<p>Next</p>" in spacing_sanitizer.sanitize("<p>Next</p>")[0]
+
+
+def test_html_nested_as_deep_as_browsers_allow_is_sanitized(spacing_sanitizer):
+    clean = spacing_sanitizer.sanitize("<div>" * 512 + "Text")[0]
+    assert clean.count("<div>") == 512
+
+
+@pytest.mark.usefixtures("bounded_time")
+@pytest.mark.parametrize(
+    "markup",
+    [
+        f'<p style="font-family: a{" " * 200_000}b">Text</p>',
+        f"<style>p {{ font-family: a{' ' * 200_000}b }}</style><p>Text</p>",
+        f'<p style="{"url(javascript:" * 50_000}">Text</p>',
+        f'<p style="{"expression(" * 50_000}">Text</p>',
+    ],
+    ids=["inline-font", "stylesheet-font", "javascript-url", "expression"],
+)
+def test_long_styles_are_sanitized_in_linear_time(spacing_sanitizer, markup):
+    clean = spacing_sanitizer.sanitize(markup)[0]
+    assert "Text</p>" in clean
+    assert "javascript:" not in clean
 
 
 def test_part_order_matches_the_standard_walk():

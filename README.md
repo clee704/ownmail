@@ -548,8 +548,8 @@ the command fails clearly before creating output. Ownmail never installs or
 downloads renderer tooling, and mbox export does not require it.
 
 The output parent directory must exist. Existing files, directories and symlinks
-are refused. Unreadable message files are skipped and reported; the output contains
-the readable matches, and the command exits unsuccessfully to flag the partial
+are refused. Unreadable message files, and messages that fail to render as PDF, are
+skipped and reported; the output contains the other matches, and the command exits unsuccessfully to flag the partial
 export. Handled renderer/write errors or Ctrl-C remove the new incomplete export
 so the same command can be rerun. Output can be visible while being published;
 abrupt process termination can leave partial output. Source mail is never changed.
@@ -574,8 +574,10 @@ EML for attachment files.
 
 Python applications can call `ownmail.message_render.render_eml_content`
 with the original MIME bytes. It returns decoded headers, attachment
-descriptions and sanitized message content for the application's template.
-It reads no archive configuration and needs no running OwnMail service.
+descriptions and sanitized message content for the application's template. Its
+`has_omitted_parts` value is true if the message has more than 1,000 parts or
+more than 32 nested levels, so that some parts are missing.
+The function reads no archive configuration and needs no running OwnMail service.
 For HTML messages, provision the sanitizer once in the Python environment
 with `python -m ownmail setup --web` and Node.js with npm.
 

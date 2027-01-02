@@ -497,7 +497,10 @@ class HtmlSanitizer:
                         if response.get("error"):
                             logger.warning("DOMPurify error: %s", printable(response["error"], multiline=True))
                             return html_module.escape(html), True, False
-                        result_html = response.get("html", html)
+                        result_html = response.get("html")
+                        if not isinstance(result_html, str):
+                            logger.warning("HTML sanitizer reply has no HTML")
+                            return html_module.escape(html), True, False
                         needs_padding = response.get("needsPadding", True)
                         supports_dark = response.get("supportsDarkMode", False)
                         if self._verbose:

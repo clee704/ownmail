@@ -1,6 +1,5 @@
 """Render sanitized MIME content for an embedding viewer or OwnMail."""
 
-import email
 import html
 from typing import TypedDict
 
@@ -13,10 +12,14 @@ from ownmail.message_content import (
     decode_header,
     without_direction_controls,
 )
-from ownmail.parser import MESSAGE_POLICY, EmailParser
+from ownmail.parser import EmailParser, parse_message
 from ownmail.sanitizer import HtmlSanitizer
 
 _STANDALONE_CSP = "default-src 'none'; img-src {images}; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+
+
+class SanitizerUnavailable(OSError):
+    """No message with HTML can be rendered until the sanitizer works."""
 
 
 class RenderedMessage(TypedDict):
@@ -31,6 +34,7 @@ class RenderedMessage(TypedDict):
     body_attributes: dict[str, str]
     needs_padding: bool
     attachments: list[dict]
+    has_omitted_parts: bool
     has_remote_content: bool
 
 
@@ -43,7 +47,7 @@ def _render_message_content(
     detect_remote_content: bool,
 ) -> RenderedMessage:
     headers = EmailParser.parse_file(content=raw)
-    message = email.message_from_bytes(raw, policy=MESSAGE_POLICY)
+    message = parse_message(raw)
     content = _message_body(message)
     body_html = content["body_html"]
     body_attributes = {}
@@ -54,7 +58,7 @@ def _render_message_content(
         if not sanitizer.available and start_sanitizer:
             sanitizer.start(install=False)
         if not sanitizer.available:
-            raise OSError("HTML sanitizer unavailable; existing dependencies are required")
+            raise SanitizerUnavailable("HTML sanitizer unavailable; existing dependencies are required")
         body_html = _inline_cid_images(body_html, content["cid_images"])
         original = body_html
         body_html, needs_padding, _ = sanitizer.sanitize(body_html)
@@ -75,6 +79,7 @@ def _render_message_content(
         body_attributes=body_attributes,
         needs_padding=needs_padding,
         attachments=content["attachments"],
+        has_omitted_parts=content["has_omitted_parts"],
         has_remote_content=has_remote_content,
     )
 

@@ -10,6 +10,7 @@ from ownmail.attachment_text import HTML
 from ownmail.charsets import codec_name, decode_bytes
 from ownmail.parser import (
     MESSAGE_POLICY,
+    TooManyPartsDefect,
     _decode_body,
     extract_attachment_filename,
     is_attachment,
@@ -424,6 +425,13 @@ def _message_parts(msg):
             pending.extend((child, depth + 1) for child in reversed(part.get_payload()))
 
 
+def _has_omitted_parts(msg) -> bool:
+    """Whether the message has parts beyond MAX_MIME_PARTS or MAX_MIME_DEPTH, which the reader leaves out."""
+    if any(isinstance(defect, TooManyPartsDefect) for defect in msg.defects):
+        return True
+    return sum(1 for _ in _message_parts(msg)) < sum(1 for _ in msg.walk())
+
+
 def _message_body(msg) -> dict:
     """Extract the reader's MIME body, CID images and attachment descriptions."""
     # Extract body
@@ -552,7 +560,13 @@ def _message_body(msg) -> dict:
     if body_html:
         body = ""
 
-    return {"body": body, "body_html": body_html, "attachments": attachments, "cid_images": cid_images}
+    return {
+        "body": body,
+        "body_html": body_html,
+        "attachments": attachments,
+        "cid_images": cid_images,
+        "has_omitted_parts": _has_omitted_parts(msg),
+    }
 
 
 def _format_size(size_bytes: int) -> str:
@@ -599,7 +613,7 @@ def _attachment_parts(msg, lone) -> list:
 
 def _attachment_bytes(part) -> bytes:
     """Return the file content of an attachment part."""
-    if part.get_content_type() == "message/rfc822":
+    if part.get_content_type() == "message/rfc822" and part.is_multipart():
         # An attached message has no decoded payload; its file is the
         # message it holds
         return part.get_payload(0).as_bytes(policy=ATTACHED_MESSAGE_POLICY)
@@ -610,11 +624,7 @@ def _attachment_entry(part) -> dict:
     """Describe one attachment part for the detail template."""
     filename = extract_attachment_filename(part)
     content_type = (part.get_content_type() or "").lower()
-    try:
-        size = _format_size(len(_attachment_bytes(part)))
-    except RecursionError:
-        # Python cannot write out a message with hundreds of nested levels.
-        size = "Unknown size"
+    size = _format_size(len(_attachment_bytes(part)))
 
     # The extension is what people recognize; fall back to the MIME subtype
     # for the attachments that arrive without one.

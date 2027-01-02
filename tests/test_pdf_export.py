@@ -227,10 +227,34 @@ def test_failed_html_sanitization_is_not_presented_as_success(
             pass
 
     monkeypatch.setattr(pdf_export, "HtmlSanitizer", BrokenSanitizer)
-    with pytest.raises(OSError, match="sanitiz"):
-        pdf_export.export_pdf(archive, tmp_path / "pdfs")
-    assert not (tmp_path / "pdfs").exists()
-    assert fake_renderer == []
+    store("plain")
+    output = tmp_path / "pdfs"
+    if available:
+        count, [(skipped, reason)], _ = pdf_export.export_pdf(archive, output)
+        assert (count, skipped) == (1, "html")
+        assert "sanitiz" in reason
+        assert "Synthetic invoice body." in fake_renderer[0]
+    else:
+        # No other HTML message could be exported either.
+        with pytest.raises(OSError, match="sanitiz"):
+            pdf_export.export_pdf(archive, output)
+        assert not output.exists()
+        assert fake_renderer == []
+
+
+def test_message_that_fails_to_render_is_skipped(archive, store, fake_renderer, tmp_path, monkeypatch):
+    for identifier in ("one", "bad", "two"):
+        store(identifier)
+    render = pdf_export.render_message_document
+
+    def fail_for_bad(raw, *args):
+        if b"Subject: bad" in raw:
+            raise RecursionError("synthetic failure")
+        return render(raw, *args)
+
+    monkeypatch.setattr(pdf_export, "render_message_document", fail_for_bad)
+    assert pdf_export.export_pdf(archive, tmp_path / "pdfs") == (2, [("bad", "synthetic failure")], 0)
+    assert len(list((tmp_path / "pdfs").iterdir())) == 2
 
 
 def test_plain_pdf_needs_no_sanitizer_process(archive, store, fake_renderer, tmp_path, monkeypatch):

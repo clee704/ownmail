@@ -6,6 +6,7 @@ import email
 import email.utils
 import html
 import re
+from email.errors import MessageDefect
 from email.message import EmailMessage, Message
 from email.policy import default as email_policy
 from pathlib import Path
@@ -125,8 +126,41 @@ def _parse_header(name: str, value: str) -> str:
     return value.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
+# Python reads and writes nested parts with up to five calls for each level, and
+# raises RecursionError at 1,000 calls.
+MAX_PARSED_DEPTH = 100
+
+# Ordinary mail has far fewer parts. Each one takes time even if it is empty.
+MAX_MIME_PARTS = 1000
+
+
+class TooManyPartsDefect(MessageDefect):
+    """Parsing stopped at MAX_MIME_PARTS, so the message lacks its later parts."""
+
+
+class _TooManyParts(Exception):
+    """Stops Python's parser at MAX_MIME_PARTS."""
+
+
 class _ReadableMessage(EmailMessage):
-    """A message whose RFC 2231 parameters may name any charset."""
+    """A message with bounded nesting, whose RFC 2231 parameters may name any charset."""
+
+    depth = 0
+
+    def attach(self, payload):
+        """Add a part and record its depth, which the parser needs before it reads the part."""
+        payload.depth = self.depth + 1
+        super().attach(payload)
+
+    def get_content_type(self):
+        """Return the type, or that of an opaque file for a container at MAX_PARSED_DEPTH.
+
+        Python's parser then keeps the source of the container as its contents.
+        """
+        content_type = super().get_content_type()
+        if self.depth >= MAX_PARSED_DEPTH and content_type.startswith(("multipart/", "message/")):
+            return "application/octet-stream"
+        return content_type
 
     def get_param(self, param, failobj=None, header="content-type", unquote=True):
         """Return a parameter as text when Python cannot decode it.
@@ -144,6 +178,30 @@ class _ReadableMessage(EmailMessage):
 
 # The policy for every message that is read for display or indexing
 MESSAGE_POLICY = email_policy.clone(header_factory=_parse_header, message_factory=_ReadableMessage)
+
+
+def parse_message(raw: bytes) -> EmailMessage:
+    """Parse a message for display or indexing, up to MAX_MIME_PARTS parts.
+
+    A message with more parts has a TooManyPartsDefect.
+    """
+    created = []
+
+    def create(policy):
+        # Python also makes one message to test this function.
+        if len(created) > MAX_MIME_PARTS:
+            raise _TooManyParts
+        created.append(_ReadableMessage(policy))
+        return created[-1]
+
+    try:
+        return email.message_from_bytes(raw, create, policy=MESSAGE_POLICY)
+    except _TooManyParts:
+        if created[-1].get_payload() is None:
+            created[-1].set_payload("")  # A container whose first part was one too many
+        message = next(message for message in created if message.is_multipart())
+        message.defects.append(TooManyPartsDefect())
+        return message
 
 
 def _detect_charset(raw_bytes: bytes, declared_charset: str = None) -> str:
@@ -836,11 +894,11 @@ class EmailParser:
             raw_content = None
             if content is not None:
                 raw_content = content
-                msg = email.message_from_bytes(content, policy=MESSAGE_POLICY)
+                msg = parse_message(content)
             elif filepath is not None:
                 with open(filepath, "rb") as f:
                     raw_content = f.read()
-                msg = email.message_from_bytes(raw_content, policy=MESSAGE_POLICY)
+                msg = parse_message(raw_content)
             else:
                 raise ValueError("Must provide filepath or content")
         except Exception as e:
