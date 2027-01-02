@@ -399,6 +399,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 64 | TASK-280 | low | Found in TASK-262: a Gmail renewal that fails during a download still prints Google's raw answer |
 | 65 | TASK-281 | low | Found in TASK-233: reading the Active cache fails on Windows |
 | 66 | TASK-282 | low | Found in TASK-233: verify --fix opens the archive before it takes the lock |
+| 67 | TASK-283 | low | Found in TASK-262: a Gmail source that cannot sign in stops the download of the sources after it |
+| 68 | TASK-284 | low | Found in TASK-254: one file name that is not UTF-8 breaks the Trash list |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
