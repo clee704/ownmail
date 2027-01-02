@@ -4,7 +4,6 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -15,6 +14,7 @@ from unittest.mock import Mock
 import pytest
 
 from ownmail import downloads
+from ownmail.child_process import module_command
 from ownmail.downloads import DownloadManager
 
 
@@ -127,9 +127,7 @@ def test_manual_download_starts_asynchronously(manager, process, tmp_path, clock
     progress_path = manager._progress_path
     downloads.subprocess.Popen.assert_called_once_with(
         [
-            sys.executable,
-            "-m",
-            "ownmail",
+            *module_command("ownmail"),
             "--config",
             str((tmp_path / "config.yaml").resolve()),
             "--archive-root",

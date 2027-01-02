@@ -22,7 +22,7 @@ from google.oauth2.credentials import Credentials
 from keyring.backend import KeyringBackend
 from keyring.backends.fail import Keyring as NoKeyring
 
-from ownmail import cli, credential_file, pdf_export, sanitizer
+from ownmail import attachment_text, cli, credential_file, pdf_export, sanitizer
 from ownmail.credential_file import CredentialFile, CredentialFileError
 from ownmail.keychain import KeychainStorage
 from ownmail.providers import cleanup_auth
@@ -426,6 +426,7 @@ def test_helper_processes_do_not_get_the_passphrase(tmp_path, monkeypatch):
         lambda: sanitizer.HtmlSanitizer()._install("npm", {"dependencies": {"example": "^1.0.0"}}),
         sanitizer.HtmlSanitizer().start,
         lambda: pdf_export._run_renderer("node", timeout=1),
+        attachment_text.AttachmentReader()._worker,
     ):
         with (
             patch.object(sanitizer.HtmlSanitizer, "_ensure_deps", return_value=True),
@@ -433,7 +434,7 @@ def test_helper_processes_do_not_get_the_passphrase(tmp_path, monkeypatch):
             suppress(OSError),
         ):
             start()
-    assert len(environments) == 3
+    assert len(environments) == 4
     for environment in environments:
         assert not any(name.startswith("OWNMAIL_PASSPHRASE") for name in environment)
         assert environment["PATH"] == os.environ["PATH"]

@@ -4,13 +4,13 @@ import json
 import os
 import signal
 import subprocess
-import sys
 import tempfile
 import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from ownmail import inbox_checks
+from ownmail.child_process import module_command
 from ownmail.yaml_util import load_yaml
 
 _PROGRESS_PHASES = {"starting", "authenticating", "checking", "scanning", "downloading", "refreshing", "finished"}
@@ -187,9 +187,7 @@ class DownloadManager:
             # A subprocess preserves the downloader's main-thread SIGINT handling.
             self._process = subprocess.Popen(
                 [
-                    sys.executable,
-                    "-m",
-                    "ownmail",
+                    *module_command("ownmail"),
                     "--config",
                     str(self._config_path),
                     "--archive-root",

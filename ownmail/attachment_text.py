@@ -217,12 +217,16 @@ class AttachmentReader:
         if self._process is None:
             if not hasattr(signal, "setitimer"):
                 raise OSError("Attachments need process timers")  # Windows has none
+            # Imported here because the worker imports this module and needs no credential libraries
+            from ownmail.credential_file import helper_environment
+
             paths = [os.path.abspath(path) for path in sys.path]
             self._process = subprocess.Popen(
                 [sys.executable, "-I", "-c", _START, str(Path(__file__).parent), *paths],
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
+                env=helper_environment(),
                 start_new_session=True,  # Ctrl-C reaches only the command, which decides what to do
             )
         return self._process

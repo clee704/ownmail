@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from ownmail import downloads
+from ownmail.child_process import module_command
 from ownmail.cli import cmd_download
 from ownmail.config import validate_config
 from ownmail.download_progress import DownloadProgress
@@ -153,7 +154,7 @@ def test_existing_download_path_reports_active_refresh(manager, process, clock, 
         clock.current += timedelta(minutes=1)
         test_downloads.wake_and_wait(manager, waiting)
     command = downloads.subprocess.Popen.call_args.args[0]
-    assert command[1:3] == ["-m", "ownmail"]
+    assert command[:3] == module_command("ownmail")
     assert command[-3:] == ["download", "--progress-file", str(manager._progress_path)]
     reporter = DownloadProgress(manager._progress_path)
     reporter.set_phase("refreshing", "Synthetic")

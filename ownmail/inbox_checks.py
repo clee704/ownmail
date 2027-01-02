@@ -19,6 +19,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 
+from ownmail.child_process import module_command
 from ownmail.config import get_sources, validate_config
 from ownmail.yaml_util import load_yaml
 
@@ -48,7 +49,7 @@ class InboxHelper:
         """Start the helper. A thread passes each answer to report, and None when the helper has ended."""
         self._report = report
         self._process = subprocess.Popen(
-            [sys.executable, "-m", "ownmail.inbox_checks", str(config_path)],
+            [*module_command("ownmail.inbox_checks"), str(config_path)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             text=True,
