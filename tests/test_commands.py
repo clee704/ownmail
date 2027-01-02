@@ -1367,6 +1367,10 @@ class TestCmdUpdateLabels:
         }
         archive = EmailArchive(temp_dir, config)
 
+        (temp_dir / "emails").mkdir()
+        for name in ("msg1.eml", "msg2.eml"):
+            (temp_dir / "emails" / name).write_bytes(b"From: a@example.com\n\nbody\n")
+
         # Add emails with IMAP-style provider_id (folder:uid)
         eid1 = _eid("INBOX:100", "test@gmail.com")
         eid2 = _eid("[Gmail]/Sent Mail:200", "test@gmail.com")
@@ -1407,6 +1411,8 @@ class TestCmdUpdateLabels:
         }
         archive = EmailArchive(temp_dir, config)
 
+        (temp_dir / "emails").mkdir()
+        (temp_dir / "emails" / "msg1.eml").write_bytes(b"From: a@example.com\n\nbody\n")
         eid = _eid("INBOX:100", "test@gmail.com")
         archive.db.mark_downloaded(eid, "INBOX:100", "emails/msg1.eml", content_hash="abc", account="test@gmail.com")
 
@@ -1454,6 +1460,8 @@ class TestCmdUpdateLabels:
                 ("legacy", "Legacy:1", "legacy.eml", None),
             ],
         )
+        for name in ("work.eml", "home.eml", "legacy.eml"):
+            (temp_dir / name).write_bytes(b"From: a@example.com\n\nbody\n")
         cmd_update_labels(archive, source_name="home")
         assert self._labels(archive) == [("home", "Home"), ("legacy", "Legacy")]
         assert sidecar.read_labels(temp_dir / "work.eml") is None
@@ -1711,6 +1719,7 @@ class TestCmdUpdateLabels:
             ],
         )
         self._seed(archive, [("later", "Work:2", "later.eml", "later@example.test")])
+        (temp_dir / "later.eml").write_bytes(b"From: a@example.com\n\nbody\n")
         cmd_update_labels(archive)
         assert self._labels(archive) == [("later", "Work")]
         out = capsys.readouterr().out

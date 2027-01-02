@@ -224,7 +224,9 @@ def clean(archive, mailbox, *, apply=True, **kwargs):
 
 @pytest.fixture
 def archive(tmp_path):
-    return EmailArchive(tmp_path / "archive")
+    archive = EmailArchive(tmp_path / "archive")
+    (archive.archive_dir / ".sidecar.lock").touch()  # Made by the first change of a sidecar
+    return archive
 
 
 @pytest.fixture(params=[MOVE, COPY])

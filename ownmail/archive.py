@@ -17,7 +17,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Iterable
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from email.parser import BytesHeaderParser
 from email.utils import parseaddr
@@ -29,6 +29,7 @@ from ownmail import capture, roles, same_message, sidecar
 from ownmail.attachment_text import AttachmentReader, CommitFailed, reader_or_new
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
 from ownmail.database import DOWNLOAD_LOCK_SECONDS, ArchiveDatabase, interruptible_batch
+from ownmail.download_lock import SidecarLock
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
@@ -277,9 +278,10 @@ class EmailArchive:
         if any(label in roles.EPHEMERAL_LABELS for label in labels):
             raise ValueError("The label 'UNREAD' is not supported.")
 
-        filepath, metadata = self._local_label_metadata(email_id)
-        metadata["labels"] = list(dict.fromkeys(labels))
-        sidecar.write_metadata(filepath, metadata)
+        with SidecarLock(self.archive_dir):
+            filepath, metadata = self._local_label_metadata(email_id)
+            metadata["labels"] = list(dict.fromkeys(labels))
+            sidecar.write_metadata(filepath, metadata)
         try:
             self.db.set_labels_for_email(email_id, metadata["labels"])
         except sqlite3.Error:
@@ -336,30 +338,43 @@ class EmailArchive:
             True if the entry changed
         """
         moved = False
-        try:
-            with self.db.writing() as conn:
-                names = change(conn)
-                if not names:
-                    return False
-                src, dst = (self.archive_dir / name for name in names)
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                if src != dst and src.exists():
-                    if not rename_to_free_name(src, dst):
-                        folder = tempfile.mkdtemp(prefix="moved_", dir=dst.parent)  # Always an absolute name
-                        dst = dst.parent / os.path.basename(folder) / dst.name
-                        filename = str(dst.relative_to(self.archive_dir))
-                        conn.execute("UPDATE emails SET filename = ? WHERE email_id = ?", (filename, email_id))
-                        src.rename(dst)
-                    moved = True
-        except BaseException:
-            if moved:  # The entry kept its old name
-                rename_to_free_name(dst, src)
-            raise
-        # The label sidecar, if any, travels with its message
-        src_sidecar = sidecar.sidecar_path(src)
-        if src_sidecar.exists():
-            src_sidecar.rename(sidecar.sidecar_path(dst))
+        # The sidecar lock outlives the commit, so a label edit finds message, sidecar and entry at one place
+        with ExitStack() as held:
+            try:
+                with self.db.writing() as conn:
+                    names = change(conn)
+                    if not names:
+                        return False
+                    held.enter_context(SidecarLock(self.archive_dir))
+                    src, dst = (self.archive_dir / name for name in names)
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    if src != dst and src.exists():
+                        if not rename_to_free_name(src, dst):
+                            folder = tempfile.mkdtemp(prefix="moved_", dir=dst.parent)  # Always an absolute name
+                            dst = dst.parent / os.path.basename(folder) / dst.name
+                            filename = str(dst.relative_to(self.archive_dir))
+                            conn.execute("UPDATE emails SET filename = ? WHERE email_id = ?", (filename, email_id))
+                            src.rename(dst)
+                        moved = True
+            except BaseException:
+                if moved:  # The entry kept its old name
+                    rename_to_free_name(dst, src)
+                raise
+            # The label sidecar, if any, travels with its message
+            src_sidecar = sidecar.sidecar_path(src)
+            if src_sidecar.exists():
+                src_sidecar.rename(sidecar.sidecar_path(dst))
         return True
+
+    def _delete_files(self, filename: str) -> None:
+        """Delete a message file and its label sidecar, if any."""
+        filepath = self.archive_dir / filename
+        with SidecarLock(self.archive_dir):  # A label edit must not write the sidecar again
+            if filepath.exists():
+                filepath.unlink()
+            sidecar_file = sidecar.sidecar_path(filepath)
+            if sidecar_file.exists():
+                sidecar_file.unlink()
 
     def permanently_delete_emails(self, email_ids: list[str]) -> int:
         """Permanently delete emails (files + DB records).
@@ -371,12 +386,7 @@ class EmailArchive:
         for eid in email_ids:
             info = self.db.get_email_by_id(eid)
             if info:
-                filepath = self.archive_dir / info[1]  # filename
-                if filepath.exists():
-                    filepath.unlink()
-                sidecar_file = sidecar.sidecar_path(filepath)
-                if sidecar_file.exists():
-                    sidecar_file.unlink()
+                self._delete_files(info[1])
 
         return self.db.permanently_delete_emails(email_ids)
 
@@ -401,13 +411,7 @@ class EmailArchive:
         email_ids = [row[0] for row in rows]
         # Delete files (and their label sidecars, if any)
         for row in rows:
-            filename = row[1]
-            filepath = self.archive_dir / filename
-            if filepath.exists():
-                filepath.unlink()
-            sidecar_file = sidecar.sidecar_path(filepath)
-            if sidecar_file.exists():
-                sidecar_file.unlink()
+            self._delete_files(row[1])
 
         count = self.db.permanently_delete_emails(email_ids)
 

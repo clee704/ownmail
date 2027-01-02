@@ -13,10 +13,14 @@ crash never leaves a partially-written sidecar.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
+
+from ownmail.download_lock import SidecarLock
 
 SIDECAR_VERSION = 1
 
@@ -103,10 +107,31 @@ def write_labels(eml_path: Path, labels: list[str]) -> None:
     write_metadata(eml_path, {"version": SIDECAR_VERSION, "labels": deduped})
 
 
-def update_labels(eml_path: Path, labels: list[str]) -> None:
-    """Atomically replace the labels of a saved email, keeping the other metadata in its sidecar."""
-    labels = list(dict.fromkeys(labels))
-    write_metadata(eml_path, {**(read_metadata(eml_path) or {}), "version": SIDECAR_VERSION, "labels": labels})
+def update_labels(
+    archive_root: Path, eml_path: Path, change: Callable[[list[str] | None], list[str]]
+) -> tuple[list[str] | None, list[str]]:
+    """Change the labels of a saved email without losing what others write to its sidecar.
+
+    Args:
+        archive_root: Archive that the email belongs to
+        eml_path: Path to the .eml file
+        change: Returns the new labels for the saved ones, or for None if there is no sidecar yet
+
+    Returns:
+        The labels before and after
+
+    Raises:
+        UnreadableSidecar: The sidecar exists but cannot be read or parsed
+        FileNotFoundError: The email is no longer at this path, for example because it moved to Trash
+    """
+    with SidecarLock(archive_root):
+        if not eml_path.exists():
+            raise FileNotFoundError(errno.ENOENT, "The message file is missing or was moved")
+        before = load_labels(eml_path)
+        after = list(dict.fromkeys(change(before)))
+        if after != before:
+            write_metadata(eml_path, {**(load_metadata(eml_path) or {}), "version": SIDECAR_VERSION, "labels": after})
+    return before, after
 
 
 def write_metadata(eml_path: Path, data: dict) -> None:

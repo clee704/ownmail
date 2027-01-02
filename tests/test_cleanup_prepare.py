@@ -54,6 +54,7 @@ def save_legacy(archive, server, provider_id, *, labels=("Saved",), raw=None):
 def legacy(tmp_path):
     archive, server = EmailArchive(tmp_path / "archive"), Gmail()
     email_id, path = save_legacy(archive, server, "0")
+    (archive.archive_dir / ".sidecar.lock").touch()  # Made by the first change of a sidecar
     return archive, server, email_id, path
 
 
@@ -271,7 +272,7 @@ def test_label_edits_rebuild_and_trash_keep_the_proof(legacy):
     assert verify(archive, server, email_id).labels == ()
     assert archive.trash_email(email_id)
     assert archive.restore_email(email_id)
-    sidecar.update_labels(path, ["Saved", "UNREAD"])
+    sidecar.update_labels(archive.archive_dir, path, lambda saved: ["Saved", "UNREAD"])
     cmd_rebuild(archive, only="sidecars")
     cmd_rebuild(archive, force=True)
     assert sidecar.read_metadata(path)["confirmed"] == proof

@@ -1,4 +1,4 @@
-"""Process locks: one download or `verify --fix` per archive, one sanitizer dependency install at a time."""
+"""Process locks: one download or `verify --fix` per archive, one sidecar change or sanitizer install at a time."""
 
 import errno
 import sys
@@ -14,10 +14,11 @@ class DownloadInProgress(LockHeld):
 
 
 class ProcessLock:
-    """Hold a nonblocking process lock on a file until the context exits."""
+    """Hold a process lock on a file until the context exits. If it is held, fail, or wait if `wait` is set."""
 
     held_error = LockHeld
     held_message = "Another process holds this lock."
+    wait = False
 
     def __init__(self, path: Path):
         self.path = path
@@ -30,11 +31,11 @@ class ProcessLock:
                 import msvcrt
 
                 self._file.seek(0)
-                msvcrt.locking(self._file.fileno(), msvcrt.LK_NBLCK, 1)
+                msvcrt.locking(self._file.fileno(), msvcrt.LK_LOCK if self.wait else msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
 
-                fcntl.flock(self._file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(self._file.fileno(), fcntl.LOCK_EX if self.wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BaseException as exc:
             self._file.close()
             if isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
@@ -56,3 +57,16 @@ class DownloadLock(ProcessLock):
     def __init__(self, archive_root: Path):
         self.archive_root = archive_root.resolve()
         super().__init__(self.archive_root / ".download.lock")
+
+
+class SidecarLock(ProcessLock):
+    """Wait for, then hold, the lock on changes to an archive's label sidecars.
+
+    Hold it only while one message's sidecar is read and replaced, or moves with its message.
+    Never wait for the database's write lock meanwhile: others take this lock while they hold that one.
+    """
+
+    wait = True
+
+    def __init__(self, archive_root: Path):
+        super().__init__(archive_root.resolve() / ".sidecar.lock")

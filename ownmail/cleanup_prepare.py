@@ -14,6 +14,7 @@ from ownmail.cleanup_verify import (
     relocated,
     verify_local,
 )
+from ownmail.download_lock import SidecarLock
 from ownmail.live import IdentityLost, LiveLookupError
 from ownmail.providers.base import ConnectionLost
 from ownmail.providers.live_imap import saved_locator
@@ -41,11 +42,12 @@ def _confirm(archive_root, source, email_id, current, db_path, *, moved=False):
             where = "The folder it was saved from is not a label" if moved else "Labels only on the server"
             raise CleanupHold(f"{where}: " + ", ".join(sorted(missing)))
     path = Path(archive_root) / owned.filename
-    metadata = sidecar.read_metadata(path)
-    if metadata is None or metadata.get("labels") != list(owned.labels):
-        raise CleanupHold("Owned copy changed during verification")
-    metadata["confirmed"] = {**confirmation(owned), "confirmed_at": datetime.now(timezone.utc).isoformat()}
-    sidecar.write_metadata(path, metadata)
+    with SidecarLock(Path(archive_root)):
+        metadata = sidecar.read_metadata(path)
+        if metadata is None or metadata.get("labels") != list(owned.labels):
+            raise CleanupHold("Owned copy changed during verification")
+        metadata["confirmed"] = {**confirmation(owned), "confirmed_at": datetime.now(timezone.utc).isoformat()}
+        sidecar.write_metadata(path, metadata)
 
 
 def _only_copy(copies, unread):

@@ -20,6 +20,7 @@ import time
 from contextlib import closing
 from datetime import timezone
 from email.utils import parsedate_to_datetime
+from functools import partial
 from pathlib import Path
 
 from ownmail import reconcile, roles, sidecar
@@ -519,6 +520,11 @@ def _backfill_thread_inputs(
     print("-" * 50 + "\n")
 
 
+def _without_ephemeral(indexed: list[str], saved: list[str] | None) -> list[str]:
+    """Saved labels, or the indexed ones if there is no sidecar, without mail-client state."""
+    return [label for label in (indexed if saved is None else saved) if label not in roles.EPHEMERAL_LABELS]
+
+
 def _reconcile_label_sidecars(
     archive: EmailArchive,
     pattern: str | None = None,
@@ -572,44 +578,45 @@ def _reconcile_label_sidecars(
     purged = 0
     unchanged = 0
     missing_files = 0
-    unreadable = 0
+    skipped = 0
     start_time = time.time()
 
     conn = sqlite3.connect(db_path)
     try:
         for i, (email_id, filename) in enumerate(emails, 1):
+            if i % 200 == 0:
+                conn.commit()  # Other writers, such as a label edit, wait for it
+
             filepath = archive.archive_dir / filename
             if not filepath.exists():
                 missing_files += 1
                 continue
 
             db_labels = get_db_labels(conn, email_id)
+
+            without_ephemeral = partial(_without_ephemeral, db_labels)
             try:
-                sidecar_labels = sidecar.load_labels(filepath)
-            except sidecar.UnreadableSidecar as error:
+                before = sidecar_labels = sidecar.load_labels(filepath)
+                if before is None or before != without_ephemeral(before):
+                    before, sidecar_labels = sidecar.update_labels(archive.archive_dir, filepath, without_ephemeral)
+            except (OSError, sidecar.UnreadableSidecar) as error:
                 print(f"\n  Skipped {printable(filename)}: {printable(error)}")
-                unreadable += 1
+                skipped += 1
                 continue
             changed = False
 
-            if sidecar_labels is None:
-                # No sidecar yet - back-fill it from current DB state.
-                sidecar_labels = [lbl for lbl in db_labels if lbl not in roles.EPHEMERAL_LABELS]
-                sidecar.write_labels(filepath, sidecar_labels)
+            if before is None:
+                # No sidecar yet - it was back-filled from current DB state.
                 backfilled += 1
                 changed = True
                 if debug:
                     print(f"\n  Backfilled sidecar for {printable(filename)}: {sidecar_labels}")
-            else:
-                kept = [lbl for lbl in sidecar_labels if lbl not in roles.EPHEMERAL_LABELS]
-                if kept != sidecar_labels:
-                    # Read/unread is no longer archived - drop it from the sidecar.
-                    sidecar.update_labels(filepath, kept)
-                    if debug:
-                        print(f"\n  Purged ephemeral labels from {printable(filename)}: {sidecar_labels} -> {kept}")
-                    sidecar_labels = kept
-                    purged += 1
-                    changed = True
+            elif sidecar_labels != before:
+                # Read/unread is no longer archived - it was dropped from the sidecar.
+                purged += 1
+                changed = True
+                if debug:
+                    print(f"\n  Purged ephemeral labels from {printable(filename)}: {before} -> {sidecar_labels}")
 
             if sorted(sidecar_labels) != sorted(db_labels):
                 # Sidecar wins - rewrite the DB to match it.
@@ -621,9 +628,6 @@ def _reconcile_label_sidecars(
 
             if not changed:
                 unchanged += 1
-
-            if i % 200 == 0:
-                conn.commit()
 
             if i % 100 == 0 or i == len(emails):
                 elapsed = time.time() - start_time
@@ -642,8 +646,8 @@ def _reconcile_label_sidecars(
     print(f"  Unchanged: {unchanged}")
     if missing_files:
         print(f"  Skipped (file missing on disk): {missing_files}")
-    if unreadable:
-        print(f"  Skipped (unreadable sidecar, left unchanged): {unreadable}")
+    if skipped:
+        print(f"  Skipped (sidecar could not be read or written): {skipped}")
     print(f"  Done in {elapsed_total:.1f}s")
     print("-" * 50 + "\n")
 
@@ -1659,6 +1663,11 @@ def _update_labels_source(archive: EmailArchive, source: dict, *, include_legacy
     return True
 
 
+def _saved_or(derived: list[str], saved: list[str] | None) -> list[str]:
+    """Labels for a message whose sidecar wins over labels derived elsewhere."""
+    return derived if saved is None else saved
+
+
 def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> None:
     """Backfill labels for IMAP emails from the folder in their provider_id.
 
@@ -1678,7 +1687,10 @@ def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> No
     error_count = 0
 
     with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
-        for email_id, provider_id, filename in emails:
+        for i, (email_id, provider_id, filename) in enumerate(emails, 1):
+            if i % 200 == 0:
+                conn.commit()  # Other writers, such as a label edit, wait for it
+
             if ":" not in provider_id:
                 skip_count += 1
                 continue
@@ -1689,18 +1701,17 @@ def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> No
                 continue
 
             filepath = archive.archive_dir / filename
+            # Files are the source of truth — rebuild the DB from disk
+            # rather than flattening disk to one folder name.
             try:
-                sidecar_labels = sidecar.load_labels(filepath)
-            except sidecar.UnreadableSidecar as error:
+                saved, labels = sidecar.update_labels(archive.archive_dir, filepath, partial(_saved_or, [folder]))
+            except (OSError, sidecar.UnreadableSidecar) as error:
                 print(f"\n  Error processing {printable(filename)}: {printable(error)}")
                 error_count += 1
                 continue
-            # Files are the source of truth — rebuild the DB from disk
-            # rather than flattening disk to one folder name.
-            if not set_db_labels(conn, email_id, [folder] if sidecar_labels is None else sidecar_labels):
+            if not set_db_labels(conn, email_id, labels):
                 skip_count += 1
-            elif sidecar_labels is None:
-                sidecar.write_labels(filepath, [folder])
+            elif saved is None:
                 success_count += 1
             else:
                 restored_count += 1
@@ -1761,9 +1772,8 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
 
                 try:
                     filepath = archive.archive_dir / filename
-                    sidecar_labels = sidecar.load_labels(filepath)
-
-                    if sidecar_labels is None:
+                    labels = sidecar.load_labels(filepath)
+                    if labels is None:
                         labels = provider.get_labels_for_message(provider_id)
                         if labels is None:
                             # The call failed. Leave the email alone so a
@@ -1772,24 +1782,20 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
                             print(f"\n  Could not fetch labels for {printable(provider_id)}")
                             error_count += 1
                             continue
-                    else:
-                        # Already owned locally — the DB is what's stale here,
-                        # so rebuild it from disk without asking the server.
-                        labels = sidecar_labels
+                    # Labels already owned locally win — the DB is what's stale
+                    # here, so it is rebuilt from disk.
+                    saved, labels = sidecar.update_labels(archive.archive_dir, filepath, partial(_saved_or, labels))
 
-                    if not set_db_labels(conn, email_id, labels):
+                    indexed = set_db_labels(conn, email_id, labels)
+                    conn.commit()  # Other writers would wait for the next fetch
+                    if not indexed:
                         skip_count += 1
                         continue
 
-                    if sidecar_labels is None:
-                        sidecar.write_labels(filepath, labels)
+                    if saved is None:
                         success_count += 1
                     else:
                         restored_count += 1
-
-                    # Commit periodically
-                    if (success_count + restored_count) % 50 == 0:
-                        conn.commit()
 
                 except Exception as e:
                     print(f"\n  Error processing {printable(provider_id)}: {printable(e)}")
@@ -1823,6 +1829,17 @@ def _current_labels(conn, email_id: str, filepath: Path) -> list[str]:
     if labels is None:
         labels = get_db_labels(conn, email_id)
     return list(dict.fromkeys(labels))
+
+
+def _relabeled(
+    folders: list[str], strategy: str, unchecked: list[str], indexed: list[str], saved: list[str] | None
+) -> list[str]:
+    """An email's labels after the repair, from the saved ones or, without a sidecar, the indexed ones."""
+    labels = indexed if saved is None else saved
+    if strategy == "server":
+        # The scan does not tell whether the message left a folder that it could not check
+        return list(dict.fromkeys(folders + [label for label in labels if label in unchecked]))
+    return labels + [f for f in folders if f not in labels]
 
 
 def cmd_relabel(
@@ -1941,7 +1958,7 @@ def _relabel_source(
         changed: list[tuple[str, list[str], list[str]]] = []
         matched = 0
         unmatched = 0
-        unreadable = 0
+        skipped = 0
         interrupted = False
 
         def signal_handler(signum, frame):
@@ -1954,9 +1971,11 @@ def _relabel_source(
 
         original_handler = signal.signal(signal.SIGINT, signal_handler)
         try:
-            for email_id, provider_id, filename in emails:
+            for i, (email_id, provider_id, filename) in enumerate(emails, 1):
                 if interrupted:
                     break
+                if i % 200 == 0:
+                    conn.commit()  # Other writers, such as a label edit, wait for it
 
                 folders = membership.get(provider_id)
                 if folders is None:
@@ -1969,31 +1988,29 @@ def _relabel_source(
                 filepath = archive.archive_dir / filename
                 try:
                     current = _current_labels(conn, email_id, filepath)
-                except sidecar.UnreadableSidecar as error:
+                    new_labels = _relabeled(folders, strategy, provider.uncertain_folders, current, None)
+                    if set(new_labels) == set(current):
+                        continue
+                    if apply:
+                        # Sidecar first — it is the source of truth, so an
+                        # interrupt between the two writes leaves the repair on
+                        # disk and only the rebuildable index behind.
+                        saved, new_labels = sidecar.update_labels(
+                            archive.archive_dir,
+                            filepath,
+                            partial(_relabeled, folders, strategy, provider.uncertain_folders, current),
+                        )
+                        current = current if saved is None else saved
+                except (OSError, sidecar.UnreadableSidecar) as error:
                     print(f"\n  Skipped {printable(filename)}: {printable(error)}")
-                    unreadable += 1
-                    continue
-
-                if strategy == "server":
-                    # The scan does not tell whether the message left a folder that it could not check
-                    unchecked = [label for label in current if label in provider.uncertain_folders]
-                    new_labels = list(dict.fromkeys(folders + unchecked))
-                else:
-                    new_labels = current + [f for f in folders if f not in current]
-
-                if set(new_labels) == set(current):
+                    skipped += 1
                     continue
 
                 changed.append((filename, current, new_labels))
 
                 if apply:
-                    # Sidecar first — it is the source of truth, so an
-                    # interrupt between the two writes leaves the repair on
-                    # disk and only the rebuildable index behind.
-                    sidecar.update_labels(filepath, new_labels)
                     set_db_labels(conn, email_id, new_labels)
                     if len(changed) % 500 == 0:
-                        conn.commit()
                         print(f"  Rewritten {len(changed)}...\033[K", end="\r", flush=True)
         finally:
             signal.signal(signal.SIGINT, original_handler)
@@ -2019,8 +2036,8 @@ def _relabel_source(
     if provider.uncertain_folders:
         names = ", ".join(map(printable, provider.uncertain_folders))
         print(f"  ? Could not check: {names} (existing labels kept)")
-    if unreadable:
-        print(f"  Unreadable sidecar: {unreadable} (left untouched)")
+    if skipped:
+        print(f"  Sidecar could not be read or written: {skipped} (left untouched)")
 
     for filename, old, new in changed[:10]:
         print(f"\n    {printable(filename)}")
