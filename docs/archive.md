@@ -856,6 +856,19 @@ can never be opened, add it to `exclude_folders` to stop the error. Folders that
 server itself marks as not selectable are skipped without a message. `relabel` also
 lists folders that it could not check, and `--strategy server` keeps their labels.
 
+A download from an IMAP server asks for at most 25 messages at a time, and for fewer if
+they have more than 32 MB together. It uses the sizes that the server reports. A message
+without a reported size is downloaded alone.
+
+A message with a reported size over `max_message_mb` (200 if it is not set) is not
+downloaded. Each run reports it as an error and downloads the other messages. As after
+any error, the next run starts from the same position, so a higher limit gets the message.
+Until then, each run lists again the mail that came after that position. Server cleanup
+does not touch the message, because it only moves mail that is in the archive.
+
+The name of an IMAP folder with more than 1000 characters is not saved as a label. Its
+messages are saved without it, and the run names the folder.
+
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.
 

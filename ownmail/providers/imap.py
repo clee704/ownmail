@@ -10,6 +10,7 @@ import email
 import functools
 import imaplib
 import json
+import math
 import re
 import socket
 import ssl
@@ -19,7 +20,7 @@ from email.parser import BytesHeaderParser
 from pathlib import Path
 
 from ownmail import capture, roles
-from ownmail.live import LiveLookupError
+from ownmail.live import LiveLookupError, MessageTooLarge
 from ownmail.providers import gmail_imap_cleanup, imap_cleanup, live_imap
 from ownmail.providers.base import ConnectionLost, EmailProvider, TrashResult
 from ownmail.same_message import SENDER_HEADERS, sender_headers
@@ -30,6 +31,9 @@ from ownmail.thread_protection import ThreadProtection
 DEFAULT_PORT = 993  # IMAPS
 FETCH_BATCH_SIZE = 500  # UIDs per FETCH command (headers)
 FETCH_BODY_BATCH_SIZE = 25  # UIDs per FETCH command (full messages)
+BATCH_BYTES = 32_000_000  # Contents held at once, unless one message alone has more
+MAX_MESSAGE_MB = 200  # The max_message_mb of a source that does not set it
+MAX_LABEL_LENGTH = 1000  # Characters of a folder name as IMAP sends it
 FOLDER_BATCH_DELAY = 0.1  # Seconds between folder scans
 CONNECTION_TIMEOUT = 60  # Seconds to connect and receive the greeting
 READ_TIMEOUT = 300  # Seconds without any data; a search of a large folder sends nothing until it ends
@@ -202,6 +206,12 @@ def _reported_size(data, index) -> int | None:
     return sizes.pop() if len(sizes) == 1 else None
 
 
+def _fetched_uid(answer: bytes) -> int | None:
+    """The UID in a line of a FETCH answer."""
+    match = re.search(rb"\bUID (\d+)", live_imap.without_flags(answer))
+    return int(match[1]) if match else None
+
+
 @dataclass
 class _ServerCopy:
     """What a scan knows about one copy of a message with a Message-ID."""
@@ -236,6 +246,7 @@ class ImapProvider(EmailProvider):
         exclude_roles: list[str] | None = None,
         active_exclude_folders: list[str] | None = None,
         allow_cleanup: bool = False,
+        max_message_mb: int | None = None,
     ):
         """Initialize IMAP provider.
 
@@ -254,6 +265,8 @@ class ImapProvider(EmailProvider):
             active_exclude_folders: Folders omitted from Active tracking while
                 new eligible messages remain capture candidates.
             allow_cleanup: Whether trash_message may change the mailbox.
+            max_message_mb: Do not read messages that are larger, or None for
+                no limit.
         """
         self._account = account
         self._keychain = keychain
@@ -278,6 +291,9 @@ class ImapProvider(EmailProvider):
         self._scan_used_all_mail = False
         self._excluded_ids: frozenset[str] = frozenset()
         self._allow_cleanup = allow_cleanup
+        self._max_message_mb = max_message_mb
+        self._sizes: dict[str, int | None] = {}  # Message id -> its RFC822.SIZE, or None if the server did not tell it
+        self._long_folders: set[str] = set()  # Reported, because their names are no labels
         cleanup = gmail_imap_cleanup.GmailImapCleanup if self._is_gmail() else imap_cleanup.ImapCleanup
         self._cleanup = cleanup(self)
         self.follows_moves = not self._is_gmail()  # In Gmail, a message stays in All Mail
@@ -302,6 +318,58 @@ class ImapProvider(EmailProvider):
     @property
     def live_batch_size(self) -> int:
         return FETCH_BODY_BATCH_SIZE
+
+    def content_batches(self, message_ids, size):
+        """Split messages into batches by count and RFC822.SIZE. One of unknown size is alone in its batch."""
+        for start in range(0, len(message_ids), FETCH_BATCH_SIZE):
+            window = message_ids[start : start + FETCH_BATCH_SIZE]
+            self._ask_sizes(window)
+            batch, total = [], 0
+            for message_id in window:
+                contents = self._sizes.get(message_id)
+                contents = math.inf if contents is None else contents
+                if batch and (len(batch) == size or total + contents > BATCH_BYTES):
+                    yield batch
+                    batch, total = [], 0
+                batch.append(message_id)
+                total += contents
+            yield batch
+
+    def _ask_sizes(self, message_ids) -> None:
+        """Ask for the sizes that no scan saw, with one request for each folder."""
+        groups: dict[tuple, dict[int, str]] = {}
+        for message_id in message_ids:
+            locator = None if message_id in self._sizes else live_imap.locate(message_id)
+            if locator:
+                self._sizes[message_id] = None
+                folder, validity, uid = locator
+                groups.setdefault((folder, validity or self._current_validity.get(folder)), {})[uid] = message_id
+        for (folder, validity), ids in groups.items():
+            try:
+                if live_imap._select(self, folder) != validity and validity:
+                    continue
+                status, data = self._conn.uid("fetch", ",".join(map(str, ids)), "(UID RFC822.SIZE)")
+            except (LiveLookupError, imaplib.IMAP4.error):
+                continue  # The request for the contents reports what is wrong
+            for answer in data if status == "OK" else ():
+                if isinstance(answer, bytes):
+                    size = re.search(rb"\bRFC822\.SIZE (\d+)", live_imap.without_flags(answer), re.IGNORECASE)
+                    uid = _fetched_uid(answer)
+                    if size and uid in ids:
+                        self._sizes[ids[uid]] = int(size[1])
+
+    def too_large(self, message_id: str) -> MessageTooLarge | None:
+        """The error for a message whose reported size is over the limit."""
+        size = self._sizes.get(message_id)
+        if self._max_message_mb is None or size is None or size <= self._max_message_mb * 1_000_000:
+            return None
+        folder, _, uid = live_imap.locate(message_id)
+        return MessageTooLarge(
+            f"Message {uid} in {folder} has {size / 1_000_000:.1f} MB, "
+            f"more than max_message_mb ({self._max_message_mb}) allows"
+        )
+
+    live_read_ahead = FETCH_BATCH_SIZE  # As many as one request for sizes takes
 
     def read_live_messages(self, message_ids):
         """Read current lifecycle state and bodies in bounded folder batches."""
@@ -641,18 +709,20 @@ class ImapProvider(EmailProvider):
                 # these up by UID, and on servers where the two differ (any
                 # mailbox with deletions) a seq-keyed map silently misses every
                 # message, which loses cross-folder dedup and labels.
-                uid_match = re.search(rb"UID (\d+)", item[0])
-                if not uid_match or not item[1]:
+                uid = _fetched_uid(item[0])
+                if uid is None or not item[1]:
                     continue
+                size = _reported_size(data, index)
+                if folder in self._download_folders:
+                    self._sizes[self._composite_id(folder, uid)] = size
                 msg_id = self._extract_message_id(item[1])
                 if msg_id:
-                    uid = int(uid_match.group(1))
                     result[uid] = _ServerCopy(
                         folder,
                         uid,
                         msg_id,
                         sender_headers(BytesHeaderParser().parsebytes(item[1])),
-                        _reported_size(data, index),
+                        size,
                     )
 
         return result
@@ -818,7 +888,7 @@ class ImapProvider(EmailProvider):
         self.get_all_message_ids()
         if self._scan_used_all_mail:
             return None
-        return self._folder_lookup
+        return {composite_id: self._short_enough(folders) for composite_id, folders in self._folder_lookup.items()}
 
     def _scan_gmail(
         self,
@@ -1184,6 +1254,7 @@ class ImapProvider(EmailProvider):
         self.uncertain_folders = []
         self._relisted_folders = set()
         self._seen = {}
+        self._sizes = {}
         self.message_copies = {}
 
     def _read_uidvalidity(self, folder: str, select_data) -> str | None:
@@ -1273,12 +1344,22 @@ class ImapProvider(EmailProvider):
         folder, uid = composite_id.rsplit(":", 1)
         return folder, int(uid.partition("@")[0])
 
+    def _short_enough(self, labels) -> list[str]:
+        """Leave out the names over MAX_LABEL_LENGTH, and report each once."""
+        for name in {label for label in labels if len(label) > MAX_LABEL_LENGTH} - self._long_folders:
+            self._long_folders.add(name)
+            print(
+                f"\n  Folder {printable(name[:60])}... is not saved as a label: "
+                f"its name has more than {MAX_LABEL_LENGTH} characters"
+            )
+        return [label for label in labels if len(label) <= MAX_LABEL_LENGTH]
+
     def _archive_labels(self, labels):
         """Omit server status views while preserving ordinary folder names."""
         ignored = set(getattr(self, "_status_folders", ()))
         if self._is_gmail():
             ignored.update(roles.GMAIL_IMAP_STATUS_LABELS)
-        return [label for label in labels if label not in ignored]
+        return self._short_enough([label for label in labels if label not in ignored])
 
     def _get_labels_for_downloaded(self, composite_id: str, raw_data: bytes, folder: str) -> list[str]:
         """Determine labels for a downloaded message.
@@ -1313,6 +1394,9 @@ class ImapProvider(EmailProvider):
             Labels are the IMAP folder names where this message appears.
         """
         folder, uid = self._parse_composite_id(msg_id)
+
+        if error := self.too_large(msg_id):
+            raise error
 
         # readonly=True and BODY.PEEK[] both keep \Seen off: RFC 3501 says a
         # plain RFC822/BODY[] fetch sets \Seen as a side effect, which would
@@ -1386,6 +1470,9 @@ class ImapProvider(EmailProvider):
     def _fetch_folder_groups(self, folder_groups, results) -> None:
         """Fetch the messages of each folder into results, with labels left as None."""
         for folder, items in folder_groups.items():
+            too_large = {msg_id: error for msg_id, _ in items if (error := self.too_large(msg_id))}
+            results.update({msg_id: (None, [], str(error)) for msg_id, error in too_large.items()})
+            items = [item for item in items if item[0] not in too_large]
             # Select folder once for all messages in it. readonly=True is the
             # second half of the \Seen protection — see download_message.
             if not self._select_scanned(folder):
@@ -1422,9 +1509,8 @@ class ImapProvider(EmailProvider):
                 unproven = {}  # Checked last, so that a lost connection does not cost the other messages
                 for index, item in enumerate(data):
                     if isinstance(item, tuple) and len(item) == 2:
-                        uid_match = re.search(rb"UID (\d+)", item[0])
-                        if uid_match:
-                            uid = int(uid_match.group(1))
+                        uid = _fetched_uid(item[0])
+                        if uid is not None:
                             mid = uid_map.get(uid)
                             if mid:
                                 if _reported_size(data, index) == len(item[1]) and not warned:

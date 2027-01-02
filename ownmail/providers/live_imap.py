@@ -38,6 +38,7 @@ _FLAG_UPDATE = re.compile(rb"[1-9][0-9]* \((?:UID ([1-9][0-9]*) )?FLAGS \([^()]*
 _SIZE_APART = re.compile(
     rb"[1-9][0-9]* \( *(?:UID ([0-9]+))? *RFC822\.SIZE ([0-9]+) *(?:UID ([0-9]+))? *\)", re.IGNORECASE
 )
+_FLAGS = re.compile(rb"\bFLAGS \([^()]*\)")
 _BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> "(?:[^"\\]|\\.)"(?=[ )])', re.IGNORECASE)
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
@@ -198,6 +199,11 @@ def _uids(provider, criterion="ALL", *, complete=False):
     if len(values) != len(set(values)):
         raise LiveLookupError("IMAP search contains duplicate identities")
     return values
+
+
+def without_flags(answer):
+    """Remove the flags from a FETCH answer, because a flag can have the name UID or RFC822.SIZE."""
+    return _FLAGS.sub(b"", answer)
 
 
 def _message_id(folder, validity, uid):
@@ -391,7 +397,7 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
             index += 1
             continue
         if raw and isinstance(entry, bytes):
-            apart = _SIZE_APART.fullmatch(re.sub(rb"\bFLAGS \([^()]*\)", b"", entry))
+            apart = _SIZE_APART.fullmatch(without_flags(entry))
             if apart:
                 sizes_apart.setdefault(int(apart[1] or apart[3] or 0), set()).add(int(apart[2]))
                 index += 1
@@ -746,6 +752,11 @@ def saved_locator(provider_id):
     return (match[1], match[3], int(match[2])) if match else None
 
 
+def locate(message_id):
+    """The folder, UIDVALIDITY and UID in a live or saved ID, or None for another ID."""
+    return _locator(message_id) if is_message_id(message_id) else saved_locator(message_id)
+
+
 def names_saved(message_id, provider_id):
     """Whether a live ID has the folder and UID of a saved one, and its UIDVALIDITY if that is known."""
     if not is_message_id(message_id):
@@ -832,7 +843,9 @@ def read_messages(provider, message_ids):
                 continue
             if _select(provider, folder) != validity:
                 raise IdentityLost("IMAP UIDVALIDITY changed; prior identity is unverified")
-            uids = list(ids)
+            too_large = {uid: error for uid, message_id in ids.items() if (error := provider.too_large(message_id))}
+            result.update({ids[uid]: error for uid, error in too_large.items()})
+            uids = [uid for uid in ids if uid not in too_large]
             for offset in range(0, len(uids), FETCH_BODY_BATCH_SIZE):
                 batch = uids[offset : offset + FETCH_BODY_BATCH_SIZE]
                 try:

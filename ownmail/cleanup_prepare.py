@@ -1,6 +1,7 @@
 """Confirm older owned copies against the server so that cleanup can consider them."""
 
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 
 from ownmail import sidecar
@@ -16,7 +17,7 @@ from ownmail.cleanup_verify import (
 )
 from ownmail.download_lock import SidecarLock
 from ownmail.live import IdentityLost, LiveLookupError
-from ownmail.providers.base import ConnectionLost
+from ownmail.providers.base import ConnectionLost, split_batches
 from ownmail.providers.live_imap import saved_locator
 
 
@@ -109,16 +110,18 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
 
     def compare(batch) -> bool:
         """Compare one batch; return False when every message in it failed."""
-        results = provider.read_saved_messages([owned.provider_id for owned in batch])
         absent, settled = [], []
-        for owned in batch:
-            current = results.get(owned.provider_id, LiveLookupError("Live lookup failed"))
-            if isinstance(current, Exception) and not isinstance(current, IdentityLost):
-                fail(owned.email_id, "The server could not return this message")
-            elif current is None and provider.follows_moves:
-                absent.append(owned)
-            else:
-                settled.append(confirm(owned.email_id, current))
+        waiting = iter(batch)
+        for provider_ids in split_batches(provider, [owned.provider_id for owned in batch], len(batch)):
+            results = provider.read_saved_messages(provider_ids)
+            for owned in islice(waiting, len(provider_ids)):
+                current = results.get(owned.provider_id, LiveLookupError("Live lookup failed"))
+                if isinstance(current, Exception) and not isinstance(current, IdentityLost):
+                    fail(owned.email_id, "The server could not return this message")
+                elif current is None and provider.follows_moves:
+                    absent.append(owned)
+                else:
+                    settled.append(confirm(owned.email_id, current))
         return any(settled + follow(absent))
 
     def follow(absent, *, proven=False) -> list[bool]:

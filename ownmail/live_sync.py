@@ -16,8 +16,9 @@ from ownmail.active_search import OwnedLookup, capture_id, owned_match
 from ownmail.attachment_text import AttachmentReader
 from ownmail.database import DOWNLOAD_LOCK_SECONDS, ArchiveDatabase, is_locked
 from ownmail.download_progress import FAILURE_REASONS
-from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot
-from ownmail.providers.base import ConnectionLost
+from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot, MessageTooLarge
+from ownmail.providers.base import ConnectionLost, split_batches
+from ownmail.terminal import printable
 
 
 def capture_provenance(archive, path, raw, metadata):
@@ -170,8 +171,7 @@ def _read_messages(provider, message_ids, *, progress=None):
     reader = getattr(provider, "read_live_messages", None)
     if progress:
         progress.flush()
-    for start in range(0, len(message_ids), size):
-        batch = message_ids[start : start + size]
+    for batch in split_batches(provider, message_ids, size):
         if not callable(reader):
             for message_id in batch:
                 try:
@@ -296,6 +296,9 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
             reason = "index"
         elif isinstance(error, OSError):
             reason = "storage"
+        elif isinstance(error, MessageTooLarge):
+            reason = "download"
+            print(f"  Not downloaded: {printable(error)}", flush=True)
         else:
             reason = "active_refresh"
         failure_reason = FAILURE_REASONS[reason]
@@ -305,6 +308,7 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
 
     def refresh_messages(messages, lookup):
         pending = []
+        read_ahead = getattr(type(provider), "live_read_ahead", None) or _batch_size(provider)
 
         def read_pending():
             listed_by_id = {item.message_id: item for item in pending}
@@ -347,7 +351,7 @@ def sync_live(archive, provider, *, since=None, until=None, progress=None) -> di
                     yield listed, replace(listed, raw=raw)
                     continue
             pending.append(listed)
-            if len(pending) >= _batch_size(provider):
+            if len(pending) >= read_ahead:
                 yield from read_pending()
         yield from read_pending()
 

@@ -250,8 +250,7 @@ class ImapCleanup:
         """
         wanted = [each for each in message_ids if self._digests.get(each) in {None, *contents}]
         found = {}
-        for offset in range(0, len(wanted), self._provider.live_batch_size):
-            batch = wanted[offset : offset + self._provider.live_batch_size]
+        for batch in self._provider.content_batches(wanted, self._provider.live_batch_size):
             for message_id, message in live_imap.read_messages(self._provider, batch).items():
                 self._digests.pop(message_id, None)
                 digest = hashlib.sha256(message.raw).digest() if isinstance(message, LiveMessage) else None

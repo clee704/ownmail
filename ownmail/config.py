@@ -310,6 +310,12 @@ def validate_config(config: dict[str, Any]) -> list[str]:
                 errors.append(f"Source '{name}': allow_cleanup is only supported for imap; use authorize-cleanup")
             elif type(source["allow_cleanup"]) is not bool:
                 errors.append(f"Source '{name}': allow_cleanup must be true or false")
+        if "max_message_mb" in source:
+            limit = source["max_message_mb"]
+            if source_type != "imap":
+                errors.append(f"Source '{name}': max_message_mb is only supported for imap")
+            elif isinstance(limit, bool) or not isinstance(limit, int) or limit < 1:
+                errors.append(f"Source '{name}': max_message_mb must be a whole number of at least 1")
         errors.extend(_validate_active_scope(name, source))
         if "exclude_labels" in source:
             labels = source["exclude_labels"]

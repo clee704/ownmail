@@ -595,7 +595,7 @@ def cmd_download(
                 print("-" * 50 + "\n")
 
             elif source_type == "imap":
-                from ownmail.providers.imap import ImapProvider
+                from ownmail.providers.imap import MAX_MESSAGE_MB, ImapProvider
 
                 host = source.get("host", "imap.gmail.com")
                 port = source.get("port", 993)
@@ -610,6 +610,7 @@ def cmd_download(
                     source_name=name,
                     exclude_roles=source.get("exclude_roles"),
                     active_exclude_folders=source.get("active_exclude_folders"),
+                    max_message_mb=source.get("max_message_mb", MAX_MESSAGE_MB),
                 )
 
                 if progress:

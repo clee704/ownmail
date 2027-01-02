@@ -64,7 +64,8 @@ def test_the_messages_of_finished_folders_are_archived(tmp_path):
         provider.read_live_messages(ids)
     assert list(error.value.results) == ids[:1]
 
-    provider._conn.commands = Commands(last=listing + 1 + 3 + 1)
+    # Before it reads, a refresh selects each folder and asks for the sizes
+    provider._conn.commands = Commands(last=listing + 3 * 2 + 1 + 3 + 1)
     result = archive.backup(provider, active_downloads=True)
     assert result["success_count"] == result["error_count"] == 1
     assert result["failed_ids"] == ["source"]
@@ -82,7 +83,7 @@ def test_messages_without_a_state_check_are_not_archived():
     assert error.value.results == {}
 
 
-@pytest.mark.parametrize("command", ["list", "fetch"])
+@pytest.mark.parametrize("command", ["list", "size", "fetch"])
 def test_a_lost_connection_keeps_the_cached_mail_and_the_cursor(tmp_path, command):
     archive = EmailArchive(tmp_path / "archive")
     provider = provider_for({"Archive": [1], "INBOX": [2]})
@@ -100,13 +101,14 @@ def test_a_lost_connection_keeps_the_cached_mail_and_the_cursor(tmp_path, comman
     complete = Commands()
     provider._conn.commands = complete
     provider.list_live_messages(incremental=True, sync_state=before[0])
-    # Reading the new message lists the folders, selects one, searches and fetches
-    last = 1 if command == "list" else len(complete) + 4
+    # Reading the new message selects its folder and asks for the size, then lists the folders, selects,
+    # searches and fetches
+    last = 1 if command == "list" else len(complete) + (2 if command == "size" else 6)
     provider._conn.commands = Commands(last)
     progress = DownloadProgress(tmp_path / "progress.json")
     result = archive.backup(provider, active_downloads=True, progress=progress)
     assert len(provider._conn.commands) == last
-    assert provider._conn.commands[-1][0] == command
+    assert provider._conn.commands[-1][0] == ("fetch" if command == "size" else command)
     assert result["error_count"] == progress.errors == 1
     assert not result["active_complete"]
     assert progress.failure_reason == FAILURE_REASONS["timeout"]

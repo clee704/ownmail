@@ -2593,6 +2593,8 @@ class _MailboxServer:
                 size = len(mail[uid])
                 data += [(b"1 (UID %d RFC822.SIZE %d BODY[] {%d}" % (uid, size, size), mail[uid]), b")"]
             return "OK", data
+        if args[1] == "(UID RFC822.SIZE)":
+            return "OK", [b"1 (UID %d RFC822.SIZE %d)" % (uid, len(mail[uid])) for uid in map(int, args[0].split(","))]
         data = []
         for uid in map(int, args[0].split(",")):
             head = mail[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"

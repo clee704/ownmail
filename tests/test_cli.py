@@ -2192,13 +2192,15 @@ class TestCmdDownloadSources:
         with patch("ownmail.providers.imap.ImapProvider", return_value=provider) as mock_cls:
             with patch.object(archive, "backup", return_value=self._result()):
                 assert cmd_download(archive, self._imap_config(port=1993, exclude_folders=["Spam"])) is True
+                assert mock_cls.call_args.kwargs["max_message_mb"] == 200
+                assert cmd_download(archive, self._imap_config(port=1993, exclude_folders=["Spam"], max_message_mb=5))
 
         kwargs = mock_cls.call_args.kwargs
         assert kwargs["host"] == "imap.example.com"
         assert kwargs["port"] == 1993
         assert kwargs["exclude_folders"] == ["Spam"]
-        provider.authenticate.assert_called_once()
-        provider.close.assert_called_once()
+        assert kwargs["max_message_mb"] == 5
+        assert provider.authenticate.call_count == provider.close.call_count == 2
         assert "Download Complete!" in capsys.readouterr().out
 
     @pytest.mark.parametrize("step", ["connecting", "checking for new mail"])

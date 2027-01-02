@@ -97,6 +97,10 @@ sources:
   #   # to the server's Trash (default: false).
   #   # allow_cleanup: true
   #
+  #   # Skip and report messages that are larger, in MB (default: 200).
+  #   # See docs/archive.md.
+  #   # max_message_mb: 200
+  #
   #   # Exact captured folder/label names, with the same omission limits above.
   #   exclude_labels: []
   #

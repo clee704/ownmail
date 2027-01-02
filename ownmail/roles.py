@@ -274,11 +274,13 @@ def _decode_folder_name(name: str) -> str:
     """Read the modified UTF-7 of IMAP folder names (RFC 3501 section 5.1.3), or return an invalid name as it is."""
 
     def decode(match):
+        if not match[2]:
+            raise ValueError("The encoded part has no end")
         text = match[1].replace(",", "/")
         return base64.b64decode(text + "=" * (-len(text) % 4), validate=True).decode("utf-16-be") if text else "&"
 
     try:
-        return re.sub("&([^-]*)-", decode, name)
+        return re.sub("&([^&-]*)(-?)", decode, name)
     except ValueError:
         return name
 

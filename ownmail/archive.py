@@ -33,7 +33,7 @@ from ownmail.download_lock import SidecarLock
 from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
-from ownmail.providers.base import ConnectionLost, EmailProvider
+from ownmail.providers.base import ConnectionLost, EmailProvider, split_batches
 from ownmail.terminal import printable
 from ownmail.threads import refresh_threads
 
@@ -600,6 +600,7 @@ class EmailArchive:
 
         # Track failed message IDs for reporting
         failed_ids: list[str] = []
+        batches = split_batches(provider, new_ids, batch_size)
         lost: ConnectionLost | None = None
 
         if progress:
@@ -614,8 +615,10 @@ class EmailArchive:
 
             i = 0
             while i < len(new_ids) and not interrupted:
-                # Get batch of IDs to download
-                batch_ids = new_ids[i : i + batch_size]
+                try:
+                    batch_ids = next(batches)
+                except ConnectionLost as e:  # While asking for sizes
+                    lost, batch_ids = e, []
 
                 # Show progress
                 if success_count > 0 and last_rate > 0:

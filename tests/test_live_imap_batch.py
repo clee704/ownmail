@@ -22,6 +22,7 @@ class BatchMailbox:
         self.flags = {}
         self.labels = {}
         self.omitted = set()
+        self.sizes = {}
         self.fetch_error = None
         self.transform = lambda rows: rows
 
@@ -81,6 +82,8 @@ class BatchMailbox:
             if "BODY.PEEK[]" in args[1]:
                 raw = f"Subject: {uid}\r\n\r\nBody {uid}".encode()
                 rows.extend([(metadata + f" RFC822.SIZE {len(raw)} BODY[] {{{len(raw)}}}".encode(), raw), b")"])
+            elif args[1] == "(UID RFC822.SIZE)":
+                rows.append(f"{seq} (UID {uid} RFC822.SIZE {self.sizes.get(uid, 20)})".encode())
             else:
                 rows.append(metadata + b")")
         return "OK", self.transform(rows)

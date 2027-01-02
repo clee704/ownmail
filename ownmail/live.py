@@ -9,6 +9,10 @@ class LiveLookupError(RuntimeError):
     """Current state could not be established; retain any cached copy."""
 
 
+class MessageTooLarge(LiveLookupError):
+    """The message is larger than the configured limit, so its contents were not requested."""
+
+
 class IdentityLost(LiveLookupError):
     """The server no longer knows the message by its saved identity, and a retry cannot change that."""
 

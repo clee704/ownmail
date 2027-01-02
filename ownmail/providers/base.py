@@ -1,7 +1,7 @@
 """Abstract base class for email providers."""
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 
 from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot
@@ -159,6 +159,11 @@ class EmailProvider(ABC):
 
     live_batch_size = 1
 
+    def content_batches(self, message_ids: list[str], size: int) -> Iterator[list[str]]:
+        """Split messages into batches of at most this many, whose contents can be held together."""
+        for start in range(0, len(message_ids), size):
+            yield message_ids[start : start + size]
+
     def read_live_messages(self, message_ids: list[str]) -> dict[str, LiveMessage | None | Exception]:
         """Read bounded current observations, retaining successful partial results."""
         results = {}
@@ -222,3 +227,9 @@ class EmailProvider(ABC):
             message_id=message_id,
             reason="Provider cannot establish complete thread state",
         )
+
+
+def split_batches(provider, message_ids: list[str], size: int) -> Iterator[list[str]]:
+    """The content batches of a provider, which can be a stand-in with only some of the methods."""
+    split = getattr(type(provider), "content_batches", EmailProvider.content_batches)
+    return split(provider, message_ids, size)

@@ -155,12 +155,16 @@ class Mailbox:
             if uid not in self.folders[self.selected]:
                 continue
             raw, flags = self.folders[self.selected][uid]
+            if fields == "(UID RFC822.SIZE)":
+                rows.append(f"1 (UID {uid} RFC822.SIZE {len(raw)})".encode())
+                continue
             if "HEADER.FIELDS" in fields:
                 names = re.search(r"FIELDS \(([^)]*)\)", fields)[1].lower().split()
                 header = re.split(rb"\r\n(?![ \t])", raw.split(b"\r\n\r\n")[0])
+                size = f" RFC822.SIZE {len(raw)}" if "RFC822.SIZE" in fields else ""
                 kept = [line for line in header if line.split(b":")[0].decode().lower() in names]
                 raw = b"".join(line + b"\r\n" for line in kept) + b"\r\n"
-                metadata = f"1 (UID {uid} BODY[HEADER.FIELDS ({' '.join(names).upper()})]"
+                metadata = f"1 (UID {uid}{size} BODY[HEADER.FIELDS ({' '.join(names).upper()})]"
             else:
                 metadata = f"1 (UID {uid} FLAGS ({' '.join(sorted(flags))})"
             if "BODY" not in fields:
@@ -1598,7 +1602,7 @@ def test_moved_message_with_a_header_on_two_lines_is_found(archive, mailbox, nam
     refile(mailbox)
 
     def unfold(command, answer):
-        if command != "fetch" or b"HEADER" not in answer[1][0][0]:
+        if command != "fetch" or "HEADER" not in str(answer[1]):
             return answer
         [(metadata, raw), end] = answer[1]
         raw = raw.replace(b"\r\n ", b" ")
