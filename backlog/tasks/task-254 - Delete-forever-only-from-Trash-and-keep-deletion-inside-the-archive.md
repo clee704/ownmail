@@ -4,7 +4,7 @@ title: 'Delete forever only from Trash, and keep deletion inside the archive'
 status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
-updated_date: '2027-01-02 05:47'
+updated_date: '2027-01-02 05:55'
 labels:
   - security
   - storage
@@ -55,4 +55,8 @@ Review follow-up:
 - Files are removed only after exactly one row is removed. If the message file is gone and a later step fails, the message is reported as incomplete and the next deletion finishes it.
 - An index error for one message (a constraint, a trigger or text that is not UTF-8) is reported and the run goes on. Any other index error ends the run with a partial report.
 - Restore refuses a message whose file is neither in Trash nor at its original place. A move to Trash refuses a `trash` folder that is a link.
+
+- A new name must pass the same check as an existing one: relative, inside the archive after links, and not a folder. A failed move removes the `moved_` folder that it made.
+- A run that is stopped, for example with Ctrl-C, still prints what it kept. `download` and `serve` print an error of the automatic expiry and go on.
+- The test for direct index connections reads the syntax tree, so it also finds an aliased import.
 <!-- SECTION:NOTES:END -->

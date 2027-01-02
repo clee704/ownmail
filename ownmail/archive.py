@@ -18,7 +18,7 @@ import tempfile
 import time
 import unicodedata
 from collections.abc import Callable, Iterable
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, closing, suppress
 from datetime import datetime, timezone
 from email.parser import BytesHeaderParser
 from email.utils import parseaddr
@@ -261,8 +261,10 @@ class EmailArchive:
         except (OSError, RuntimeError, ValueError):  # A link loop, or a null character in the name
             return False
 
-    def _owned_path(self, filename: str | None, *, in_trash: bool = False, new: bool = False) -> Path:
+    def _owned_path(self, filename: str | None, *, in_trash: bool = False) -> Path:
         """Return the path of an indexed file, which may be missing, for an action that moves or removes it.
+
+        A name that a file is about to get must pass too: a link or a folder can have it already.
 
         The index can be damaged or planted, so its name alone does not decide which file that is.
         Every archived message ends in .eml, and no index, lock or label file does.
@@ -270,16 +272,22 @@ class EmailArchive:
         Args:
             filename: Name from the index
             in_trash: Require the trash folder of the archive
-            new: The file is about to get this name, so what has the name now does not matter
 
         Raises:
-            OutsideArchive: The name, its folder or what it links to is elsewhere, or it is not a message file
+            OutsideArchive: The name is not relative, or it, its folder or what it links to is elsewhere, or it is not a message file
         """
-        if isinstance(filename, str) and filename.lower().endswith(".eml") and "\0" not in filename:
+        if (
+            isinstance(filename, str)
+            and filename.lower().endswith(".eml")
+            and "\0" not in filename  # Windows resolves such a name without an error
+            and not Path(filename).anchor  # ownmail stores only relative names
+        ):
             path = self.archive_dir / filename
             # The folder counts too, because removing or moving a link changes the folder that holds it.
-            if self._is_inside(path.parent, in_trash=in_trash) and (
-                new or (self._is_inside(path, in_trash=in_trash) and not path.is_dir())
+            if (
+                self._is_inside(path.parent, in_trash=in_trash)
+                and self._is_inside(path, in_trash=in_trash)
+                and not path.is_dir()
             ):
                 return path
         raise OutsideArchive(f"The index names no message file inside the {'trash folder' if in_trash else 'archive'}")
@@ -425,6 +433,7 @@ class EmailArchive:
             OSError: The file must not or cannot move, so nothing changed
         """
         moved = False
+        folder = None
         # The sidecar lock outlives the commit, so a label edit finds message, sidecar and entry at one place
         with ExitStack() as held:
             try:
@@ -433,7 +442,7 @@ class EmailArchive:
                     if not names:
                         return False
                     held.enter_context(SidecarLock(self.archive_dir))
-                    src, dst = self._owned_path(names[0]), self._owned_path(names[1], in_trash=to_trash, new=True)
+                    src, dst = self._owned_path(names[0]), self._owned_path(names[1], in_trash=to_trash)
                     found = src if src.exists() else dst  # An interrupted move can leave the file at its new name
                     if not to_trash and not found.is_file():
                         raise FileNotFoundError("The message file is missing")
@@ -450,6 +459,9 @@ class EmailArchive:
             except BaseException:
                 if moved:  # The entry kept its old name
                     rename_to_free_name(dst, src)
+                if folder:
+                    with suppress(OSError):  # Not empty, if the message could not go back
+                        os.rmdir(folder)
                 raise
             # The label sidecar, if any, travels with its message
             src_sidecar = sidecar.sidecar_path(src)
@@ -462,7 +474,8 @@ class EmailArchive:
 
         Any other email stays, as does one whose file is not in the trash folder,
         belongs to another message too, or cannot be removed. Those last three
-        are printed. An error of the whole database stops the run.
+        are printed, also when the run ends early. An error of the whole database
+        ends it.
 
         Each entry goes in one transaction with its files. If the run stops after
         a file is removed, the entry is still in the trash, and the next run
@@ -476,47 +489,52 @@ class EmailArchive:
         Returns:
             Number of emails deleted
         """
-        deleted = untried = 0
+        deleted, untried = 0, len(email_ids)
         kept, incomplete = [], []
         query = "SELECT filename FROM emails WHERE email_id = ? AND trashed_at IS NOT NULL"
         cutoff = ()
         if expired_days is not None:
             query, cutoff = f"{query} AND {EXPIRED}", (f"-{expired_days}",)
-        for number, email_id in enumerate(email_ids, 1):
-            file_gone = False
-            try:
-                with self.db.writing() as conn:
-                    row = conn.execute(query, (email_id, *cutoff)).fetchone()
-                    if not row:
-                        continue
-                    with SidecarLock(self.archive_dir):  # A label edit must not write the sidecar again
-                        filepath = self._owned_path(row[0], in_trash=True)
-                        self._require_sole_entry(conn, email_id, filepath)
-                        if self.db.permanently_delete_emails([email_id], conn=conn) != 1:
-                            raise sqlite3.IntegrityError("The index did not remove the entry")
-                        filepath.unlink(missing_ok=True)
-                        file_gone = True
-                        sidecar.sidecar_path(filepath).unlink(missing_ok=True)
-            except (OSError, LockHeld, sqlite3.Error) as error:
-                (incomplete if file_gone else kept).append(f"{email_id}: {error}")
-                if is_database_failure(error):
-                    untried = len(email_ids) - number
-                    break
-            else:
-                deleted += 1
-
-        for title, lines in (
-            ("Not deleted from trash", kept),
-            ("Message file deleted, but still listed in trash until the next deletion", incomplete),
-        ):
-            if lines:
-                print(f"⚠️ {title}: {len(lines)} email(s)", flush=True)
-                for line in lines[:5]:
-                    print(f"  {printable(line)}", flush=True)
-                if len(lines) > 5:
-                    print(f"  ... and {len(lines) - 5} more", flush=True)
-        if untried:
-            print(f"⚠️ Stopped because of the database error. Not tried: {untried} email(s)", flush=True)
+        try:
+            for email_id in email_ids:
+                untried -= 1
+                file_gone = False
+                try:
+                    with self.db.writing() as conn:
+                        row = conn.execute(query, (email_id, *cutoff)).fetchone()
+                        if not row:
+                            continue
+                        with SidecarLock(self.archive_dir):  # A label edit must not write the sidecar again
+                            filepath = self._owned_path(row[0], in_trash=True)
+                            self._require_sole_entry(conn, email_id, filepath)
+                            if self.db.permanently_delete_emails([email_id], conn=conn) != 1:
+                                raise sqlite3.IntegrityError("The index did not remove the entry")
+                            filepath.unlink(missing_ok=True)
+                            file_gone = True
+                            sidecar.sidecar_path(filepath).unlink(missing_ok=True)
+                except (OSError, LockHeld, sqlite3.Error) as error:
+                    (incomplete if file_gone else kept).append(f"{email_id}: {error}")
+                    if is_database_failure(error):
+                        break
+                except BaseException:  # Such as Ctrl-C
+                    if file_gone:
+                        incomplete.append(f"{email_id}: interrupted")
+                    raise
+                else:
+                    deleted += 1
+        finally:
+            for title, lines in (
+                ("Not deleted from trash", kept),
+                ("Message file deleted, but still listed in trash until the next deletion", incomplete),
+            ):
+                if lines:
+                    print(f"⚠️ {title}: {len(lines)} email(s)", flush=True)
+                    for line in lines[:5]:
+                        print(f"  {printable(line)}", flush=True)
+                    if len(lines) > 5:
+                        print(f"  ... and {len(lines) - 5} more", flush=True)
+            if untried:
+                print(f"⚠️ Stopped early. Deleted: {deleted}. Not tried: {untried} email(s)", flush=True)
         return deleted
 
     def empty_trash(self, expired_only: bool = False, days: int = 30) -> int:

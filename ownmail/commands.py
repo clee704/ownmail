@@ -2157,7 +2157,7 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
     """
     moved = 0
     missing = 0
-    untried = 0
+    untried = len(candidates)
     failed = []
     interrupted = False
 
@@ -2171,9 +2171,10 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
 
     original_handler = signal.signal(signal.SIGINT, signal_handler)
     try:
-        for number, candidate in enumerate(candidates, 1):
+        for candidate in candidates:
             if interrupted:
                 break
+            untried -= 1
             try:
                 if archive.trash_email(candidate.email_id):
                     moved += 1
@@ -2182,16 +2183,15 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
             except (OSError, LockHeld, sqlite3.Error) as error:
                 failed.append(f"{candidate.email_id}: {error}")
                 if is_database_failure(error):
-                    untried = len(candidates) - number
                     break
             if moved % 500 == 0:
                 print(f"  Moved {moved}...\033[K", end="\r", flush=True)
     finally:
         signal.signal(signal.SIGINT, original_handler)
+        _print_file_list(failed, "Could not move", verbose=False)
+        if untried:
+            print(f"Stopped early. Moved: {moved}. Not tried: {untried} emails")
 
-    _print_file_list(failed, "Could not move", verbose=False)
-    if untried:
-        print(f"Stopped because of the database error. Not tried: {untried} emails")
     return moved, missing
 
 

@@ -1,6 +1,6 @@
 """Trash, restore and permanent deletion act only on files of the archive."""
 
-import re
+import ast
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -10,6 +10,7 @@ import pytest
 
 from ownmail import commands, sidecar
 from ownmail.archive import EmailArchive, OutsideArchive
+from ownmail.cli import cmd_download
 from ownmail.download_lock import LockHeld, SidecarLock
 from ownmail.index_connection import connect_index
 from tests.conftest import create_test_app
@@ -138,6 +139,18 @@ def test_trash_refuses_a_file_outside_the_archive(archive, kind):
     assert victim.exists() and sidecar.sidecar_path(victim).exists()
     assert (archive.archive_dir / name).exists()
     assert entry(archive, email_id) == (name, None, None)
+
+
+def test_deletion_keeps_a_link_outside_that_leads_back_into_trash(archive):
+    """Removing a link changes the folder that holds it."""
+    planted, _ = add(archive, "planted")
+    archive.trash_email(planted)
+    victim, name = lead_outside(archive, "trash", "folder link")
+    victim.unlink()
+    victim.symlink_to(archive.trash_dir / f"{planted}.eml")
+    change(archive, planted, filename=name)
+    assert archive.permanently_delete_emails([planted]) == 0
+    assert victim.is_symlink() and entry(archive, planted)
 
 
 @pytest.mark.parametrize("name", ["sources", "", ".", "sources/folder.eml"])
@@ -407,17 +420,117 @@ def test_trash_refuses_a_trash_folder_that_is_a_link(archive, target):
     assert entry(archive, email_id)[2] is None
 
 
-def test_a_null_character_in_a_name_is_refused(archive):
-    email_id, _ = add(archive, "message")
+@pytest.mark.parametrize("opened", ["absolute", "relative", "linked"])
+@pytest.mark.parametrize(
+    "name",
+    [
+        None,
+        b"sources/work/a.eml",
+        "sources/work/a\0b.eml",
+        "sources/a\0b/c.eml",
+        "sources/work/a.eml\0.eml",
+        "",
+        ".",
+        "..",
+        "sources/work",
+        "sources/work/folder.eml",
+        "sources/work/link.eml",
+        "sources/work/dangling.eml",
+        "{root}/sources/work/taken.eml",
+        "{root}/sources/work/free.eml",
+    ],
+)
+def test_restore_refuses_a_name_that_no_message_can_get(tmp_path, monkeypatch, opened, name):
+    root = tmp_path / "archive"
+    root.mkdir()
+    (tmp_path / "linked").symlink_to(root)
+    monkeypatch.chdir(root)
+    archive = EmailArchive({"absolute": root, "relative": Path("."), "linked": tmp_path / "linked"}[opened])
+    email_id, path = add(archive, "message")
+    (path.parent / "folder.eml").mkdir()
+    (path.parent / "taken.eml").write_bytes(b"taken")
+    (tmp_path / "victim.eml").write_bytes(b"victim")
+    (path.parent / "link.eml").symlink_to(tmp_path / "victim.eml")
+    (path.parent / "dangling.eml").symlink_to(tmp_path / "missing.eml")
+    assert archive.trash_email(email_id)
+    change(archive, email_id, original_filename=name.format(root=root) if isinstance(name, str) else name)
+    before = entry(archive, email_id)
+
+    with pytest.raises(OutsideArchive):
+        archive.restore_email(email_id)
+    response = create_test_app(archive).test_client().post("/restore-bulk", data={"ids": email_id})
+
+    assert (response.status_code, response.text) == (409, "1 of 1 messages were not moved.")
+    assert (root / "trash" / f"{email_id}.eml").exists()
+    assert entry(archive, email_id) == before
+    assert not list(root.rglob("moved_*"))
+
+
+def test_a_move_that_fails_leaves_no_empty_folder(archive, monkeypatch):
+    email_id, path = add(archive, "message")
     archive.trash_email(email_id)
-    for name in ("sources/work/a\0b.eml", "sources/a\0b/c.eml", "sources/work/a.eml\0.eml"):
-        change(archive, email_id, original_filename=name)
-        with pytest.raises(OutsideArchive):
-            archive.restore_email(email_id)
-        for new in (False, True):
-            with pytest.raises(OutsideArchive):
-                archive._owned_path(name, new=new)
-    assert (archive.trash_dir / f"{email_id}.eml").exists()
+    path.write_bytes(b"taken")
+    monkeypatch.setattr(Path, "rename", lambda *_: (_ for _ in ()).throw(PermissionError(13, "Permission denied")))
+    with pytest.raises(PermissionError):
+        archive.restore_email(email_id)
+    assert (archive.trash_dir / f"{email_id}.eml").exists() and path.read_bytes() == b"taken"
+    assert not list(archive.archive_dir.rglob("moved_*"))
+
+
+def test_trash_refuses_an_id_that_leads_out_of_the_trash_folder(archive):
+    email_id, path = add(archive, "message")
+    planted = "../sources/work/evil"
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET email_id = ?", (planted,))
+    with pytest.raises(OutsideArchive):
+        archive.trash_email(planted)
+    assert path.exists() and not (path.parent / "evil.eml").exists()
+    assert entry(archive, planted)[2] is None
+
+
+@pytest.mark.parametrize("stop", [KeyboardInterrupt, RuntimeError])
+def test_a_run_that_is_stopped_still_lists_what_it_kept(archive, monkeypatch, capsys, stop):
+    refused, good, halfway, last = (add(archive, name)[0] for name in ("refused", "good", "halfway", "last"))
+    _, name = lead_outside(archive, "sources/work", "parent")
+    change(archive, refused, filename=name)
+    candidates = [SimpleNamespace(email_id=email_id) for email_id in (refused, good, halfway, last)]
+    with monkeypatch.context() as patch:
+        fail_after(patch, archive, 2, stop)
+        with pytest.raises(stop):
+            commands._move_to_bin(archive, candidates)
+    output = capsys.readouterr().out
+    assert refused in output and "Stopped early. Moved: 1. Not tried: 1 emails" in output
+
+    for email_id in (halfway, last):
+        archive.trash_email(email_id)
+    change(archive, refused, trashed_at="2001-01-01")
+    sidecar_path = sidecar.sidecar_path
+
+    def stop_halfway(path):
+        if halfway in path.name:
+            raise stop
+        return sidecar_path(path)
+
+    monkeypatch.setattr("ownmail.archive.sidecar.sidecar_path", stop_halfway)
+    with pytest.raises(stop):
+        archive.permanently_delete_emails([refused, good, halfway, last])
+    output = capsys.readouterr().out
+    assert f"{refused}: " in output and f"{halfway}: interrupted" in output
+    assert "Stopped early. Deleted: 1. Not tried: 1 email(s)" in output
+
+
+@pytest.mark.parametrize("start", ["download", "serve"])
+def test_a_start_reports_an_expiry_that_stopped(archive, monkeypatch, capsys, start):
+    def fail(**_):
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(archive.db, "get_expired_trash", fail)
+    if start == "serve":
+        create_test_app(archive)
+    else:
+        # A source without a credential is skipped before any connection.
+        cmd_download(archive, {"sources": [{"name": "work", "type": "gmail_api", "account": "a@example.com"}]})
+    assert "Could not finish deleting expired mail from trash: database is locked" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("in_trash", [False, True])
@@ -554,12 +667,48 @@ def test_an_index_connection_does_not_trust_its_schema(archive):
                 conn.execute("SELECT * FROM planted")
 
 
+def opens_sqlite_directly(source):
+    """Tell whether a module calls sqlite3.connect, also through an alias or an imported name."""
+    nodes = list(ast.walk(ast.parse(source)))
+    modules = {
+        alias.asname or "sqlite3"
+        for node in nodes
+        if isinstance(node, ast.Import)
+        for alias in node.names
+        if alias.name.split(".")[0] == "sqlite3"
+    }
+    return any(
+        isinstance(node, ast.ImportFrom)
+        and (node.module or "").split(".")[0] == "sqlite3"
+        and any(alias.name in ("connect", "Connection", "dbapi2", "*") for alias in node.names)
+        or isinstance(node, ast.Attribute)
+        and node.attr == "connect"
+        and ast.unparse(node.value).split(".")[0] in modules
+        for node in nodes
+    )
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "import sqlite3\nsqlite3.connect(path)",
+        "def run():\n    import sqlite3 as sql\n    sql.connect(path)",
+        "import sqlite3\nopen_index = sqlite3.connect",
+        "import sqlite3.dbapi2 as db\ndb.connect(path)",
+        "import sqlite3.dbapi2\nsqlite3.dbapi2.connect(path)",
+        "from sqlite3 import connect as open_index",
+    ],
+)
+def test_a_direct_connection_is_found(source):
+    assert opens_sqlite_directly(source)
+
+
 def test_every_index_connection_uses_the_helper():
     """The sign-in store and the in-memory word list are not the index."""
     direct = {
         path.name
         for folder in ("ownmail", "scripts")
         for path in (ROOT / folder).rglob("*.py")
-        if re.search(r"\bsqlite3\.connect\(", path.read_text(encoding="utf-8"))
+        if opens_sqlite_directly(path.read_text(encoding="utf-8"))
     }
     assert direct == {"index_connection.py", "mcp_passkeys.py", "spelling.py"}

@@ -44,8 +44,8 @@ one: mail then cannot move to Trash.
 
 If a deletion removes the message file and then fails, the message is reported
 separately. It stays listed in Trash until the next deletion removes the rest. An
-error of the whole index, for example when it is locked, ends the run after a
-report of what was not done.
+error of the whole index, for example when it is locked, or Ctrl-C ends the run after
+a report of what was not done.
 
 Captured labels preserve organization, such as Projects or Receipts. Mailbox
 status is omitted: IMAP message flags are not saved, and Gmail API system labels

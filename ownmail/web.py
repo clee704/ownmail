@@ -848,8 +848,8 @@ def create_app(
         expired = archive.auto_expire_trash(days=30)
         if expired > 0:
             print(f"🗑️ Auto-expired {expired} email(s) from trash", flush=True)
-    except Exception:
-        pass  # Don't prevent startup
+    except Exception as error:  # Don't prevent startup
+        print(f"⚠️ Could not finish deleting expired mail from trash: {printable(error)}", flush=True)
 
     index_memo = IndexMemo(archive.db.db_path)
 
