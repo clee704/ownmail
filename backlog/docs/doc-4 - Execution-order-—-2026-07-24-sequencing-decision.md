@@ -389,6 +389,10 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 54 | ~~TASK-272~~ | low | **Closed for now, not built.** The maintainer has no mailbox to test the Microsoft sign-in with |
 | 55 | TASK-273 | medium | reconcile --apply moves archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
 | 56 | ~~TASK-274~~ | low | **Done.** Two sidebar entries named Trash confused readers |
+| 57 | ~~TASK-230~~ | low | **Done.** A folder that the server refused to open was skipped without a message |
+| 58 | ~~TASK-231~~ | low | **Done.** relabel could remove the label of a folder that it could not check |
+| 59 | TASK-275 | low | Found in TASK-231: a refused header request still makes relabel remove a label |
+| 60 | TASK-276 | low | Found in TASK-245: a folder list with a warning can drop cached Active mail |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
