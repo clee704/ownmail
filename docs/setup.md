@@ -2,6 +2,9 @@
 
 [Back to README](../README.md)
 
+For a server that runs all the time, with the web interface on your phone and an AI
+client, follow [Always-on setup](always-on.md).
+
 ## Email providers
 
 `ownmail setup` connects a provider, saves its credentials in the system keychain

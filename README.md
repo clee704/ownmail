@@ -121,7 +121,8 @@ asks you to run `ownmail setup --web`. That command installs or refreshes only
 those dependencies, without credential prompts. With them installed, local
 reading and search work without internet; keep `ownmail serve` running while you
 browse. A phone also needs a connection to that server. See
-[browser and mobile access](docs/setup.md#browser-and-mobile-access).
+[browser and mobile access](docs/setup.md#browser-and-mobile-access), or
+[Always-on setup](docs/always-on.md) for a server that runs all the time.
 
 ### Download from the browser
 
@@ -439,7 +440,9 @@ Restart it after changing the configuration. Without the extra,
 Claude reaches a custom connector from Anthropic's cloud, so the server needs a
 public HTTPS address. `--public-url` requires OAuth for every `/mcp` request, and
 only someone who can run a command on the host and use a passkey you enrolled
-there can approve a client.
+there can approve a client. For a server that runs all the time, follow
+[Always-on setup](docs/always-on.md), which covers the proxy, the tunnel, services,
+file access and final checks.
 
 Before you connect one, consider what it can do:
 
