@@ -1057,17 +1057,16 @@ class ArchiveDatabase:
         with closing(connect_index(self.db_path)) as conn, conn:
             return conn.execute("SELECT COUNT(*) FROM emails WHERE trashed_at IS NOT NULL").fetchone()[0]
 
-    def get_expired_trash(self, days: int = 30) -> list[tuple]:
-        """Get trashed emails older than N days.
+    def get_trashed_ids(self, expired_days: int | None = None) -> list[str]:
+        """List the IDs of trashed emails, or only of those trashed more than N days ago.
 
-        Returns:
-            List of (email_id, filename)
+        It reads no other column, so a damaged file name cannot hide the other emails.
         """
+        query, cutoff = "SELECT email_id FROM emails WHERE trashed_at IS NOT NULL", ()
+        if expired_days is not None:
+            query, cutoff = f"{query} AND {EXPIRED}", (f"-{expired_days}",)
         with closing(connect_index(self.db_path)) as conn, conn:
-            return conn.execute(
-                f"SELECT email_id, filename FROM emails WHERE trashed_at IS NOT NULL AND {EXPIRED}",
-                (f"-{days}",),
-            ).fetchall()
+            return [email_id for (email_id,) in conn.execute(query, cutoff)]
 
     def mark_downloaded(
         self,

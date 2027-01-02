@@ -1,6 +1,7 @@
 """Tests for EmailArchive class."""
 
 import errno
+import hashlib
 import os
 import resource
 import sqlite3
@@ -2215,9 +2216,12 @@ class TestTrashSidecarHandling:
         rel = "emails/2024/01/mail.eml"
         filepath = temp_dir / rel
         filepath.parent.mkdir(parents=True)
-        filepath.write_bytes(b"From: a@example.com\r\nSubject: S\r\n\r\nbody\r\n")
+        raw = b"From: a@example.com\r\nSubject: S\r\n\r\nbody\r\n"
+        filepath.write_bytes(raw)
         email_id = _eid("msg1")
-        archive.db.mark_downloaded(email_id, "msg1", rel, email_date="2024-01-01T00:00:00+00:00")
+        archive.db.mark_downloaded(
+            email_id, "msg1", rel, hashlib.sha256(raw).hexdigest(), email_date="2024-01-01T00:00:00+00:00"
+        )
         if labels:
             sidecar_mod.write_labels(filepath, list(labels))
         return archive, email_id, filepath

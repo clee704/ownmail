@@ -4,7 +4,7 @@ title: 'Delete forever only from Trash, and keep deletion inside the archive'
 status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
-updated_date: '2027-01-02 05:55'
+updated_date: '2027-01-02 06:03'
 labels:
   - security
   - storage
@@ -59,4 +59,8 @@ Review follow-up:
 - A new name must pass the same check as an existing one: relative, inside the archive after links, and not a folder. A failed move removes the `moved_` folder that it made.
 - A run that is stopped, for example with Ctrl-C, still prints what it kept. `download` and `serve` print an error of the automatic expiry and go on.
 - The test for direct index connections reads the syntax tree, so it also finds an aliased import.
+
+- Restore takes a file at the original place for its own message only when the content has the stored hash. Without a stored hash it refuses.
+- A new name that another message has in the index counts as taken, even if that file is missing. The message then goes to a `moved_` folder.
+- Empty Trash and expiry read only the IDs first. The file name is read for each message, so one damaged name is reported and the others are deleted.
 <!-- SECTION:NOTES:END -->

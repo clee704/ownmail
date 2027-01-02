@@ -3,6 +3,7 @@
 import ast
 import sqlite3
 from contextlib import closing, contextmanager
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -19,18 +20,27 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
-def archive(tmp_path):
+def archive(request, tmp_path, monkeypatch):
+    if getattr(request, "param", "absolute") == "relative":
+        monkeypatch.chdir(tmp_path)
+        return EmailArchive(Path("archive"))
     return EmailArchive(tmp_path / "archive")
+
+
+any_root = pytest.mark.parametrize("archive", ["absolute", "relative"], indirect=True)
 
 
 def add(archive, name, source="work"):
     """Archive one message with a sidecar, and return its ID and path."""
     path = archive.get_emails_dir(source) / f"{name}.eml"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(f"Subject: {name}\r\n\r\n{name}\r\n".encode())
+    raw = f"Subject: {name}\r\n\r\n{name}\r\n".encode()
+    path.write_bytes(raw)
     sidecar.write_labels(path, [name])
     email_id = archive.db.make_email_id(source, name)
-    archive.db.mark_downloaded(email_id, name, str(path.relative_to(archive.archive_dir)), account=source)
+    archive.db.mark_downloaded(
+        email_id, name, str(path.relative_to(archive.archive_dir)), sha256(raw).hexdigest(), source
+    )
     return email_id, path
 
 
@@ -303,6 +313,7 @@ def test_a_deletion_that_stops_halfway_is_reported_as_incomplete(archive, monkey
     assert not path.exists() and entry(archive, email_id)[2]
 
 
+@any_root
 @pytest.mark.parametrize("alias", ["same", "dot", "case", "accent", "kelvin sign", "linked folder"])
 @pytest.mark.parametrize("delete", DELETIONS.values(), ids=DELETIONS)
 def test_deletion_keeps_a_file_of_another_message(archive, capsys, delete, alias):
@@ -323,7 +334,7 @@ def test_deletion_keeps_a_file_of_another_message(archive, capsys, delete, alias
         "linked folder": f"bin/{path.name}",
     }[alias]
     if alias == "linked folder":
-        (archive.archive_dir / "bin").symlink_to(archive.trash_dir)
+        (archive.archive_dir / "bin").symlink_to("trash")
     if not (archive.archive_dir / name).exists():
         pytest.skip("This disk takes the two names for different files")
     change(archive, victim, filename=f"trash/{path.name}")
@@ -336,6 +347,7 @@ def test_deletion_keeps_a_file_of_another_message(archive, capsys, delete, alias
     assert planted in capsys.readouterr().out
 
 
+@any_root
 @pytest.mark.parametrize("name", ["work/victim.eml", "WORK/VICTIM.EML"])
 def test_moves_keep_a_file_of_another_message(archive, name):
     """A file that moves away with the wrong message would later be deleted with it."""
@@ -370,15 +382,15 @@ def test_expiry_keeps_a_message_that_was_trashed_again_after_it_was_listed(archi
     for email_id in (again, old):
         archive.trash_email(email_id)
         change(archive, email_id, trashed_at="2001-01-01")
-    listed = archive.db.get_expired_trash
+    listed = archive.db.get_trashed_ids
 
     def list_then_move(days):
-        rows = listed(days=days)
+        rows = listed(days)
         archive.restore_email(again)
         archive.trash_email(again)
         return rows
 
-    monkeypatch.setattr(archive.db, "get_expired_trash", list_then_move)
+    monkeypatch.setattr(archive.db, "get_trashed_ids", list_then_move)
     assert archive.auto_expire_trash() == 1
     assert (archive.trash_dir / f"{again}.eml").exists() and entry(archive, again)[2]
     assert entry(archive, old) is None
@@ -398,6 +410,99 @@ def test_restore_needs_the_file_at_one_of_its_places(archive):
     aside.rename(path)  # As after a restore that stopped between the move and the commit
     assert archive.restore_email(email_id)
     assert path.exists() and entry(archive, email_id)[2] is None
+
+
+@pytest.mark.parametrize(
+    ("recorded", "reason"), [("keep", "has other content"), (None, "no stored hash"), ("", "no stored hash")]
+)
+def test_restore_takes_only_its_own_content_for_an_interrupted_move(archive, recorded, reason):
+    """The Trash file can also be missing after a deletion that stopped halfway."""
+    email_id, path = add(archive, "message")
+    archive.trash_email(email_id)
+    (archive.trash_dir / f"{email_id}.eml").unlink()
+    path.write_bytes(b"Subject: someone else\r\n\r\n")
+    if recorded != "keep":
+        change(archive, email_id, content_hash=recorded)
+    before = entry(archive, email_id)
+
+    with pytest.raises(OSError, match=reason):
+        archive.restore_email(email_id)
+    assert entry(archive, email_id) == before
+    assert path.read_bytes() == b"Subject: someone else\r\n\r\n"
+
+
+@any_root
+@pytest.mark.parametrize("action", ["trash", "restore"])
+def test_a_move_does_not_take_the_name_of_a_message_whose_file_is_missing(archive, action):
+    moving, path = add(archive, "moving")
+    other, other_path = add(archive, "other")
+    if action == "restore":
+        archive.trash_email(moving)
+        taken = "sources/work/moving.eml"
+    else:
+        taken = f"trash/{moving}.eml"
+    other_path.unlink()
+    change(archive, other, filename=taken)
+
+    assert (archive.trash_email if action == "trash" else archive.restore_email)(moving)
+
+    filename = entry(archive, moving)[0]
+    assert "moved_" in filename and not Path(filename).is_absolute()
+    moved = archive.archive_dir / filename
+    assert moved.exists() and sidecar.read_labels(moved) == ["moving"]
+    assert entry(archive, other)[0] == taken and not (archive.archive_dir / taken).exists()
+
+
+@pytest.mark.parametrize("delete", ["empty trash", "expiry"])
+def test_a_damaged_file_name_in_trash_does_not_stop_the_others(archive, capsys, delete):
+    damaged, good = (add(archive, name)[0] for name in ("damaged", "good"))
+    for email_id in (damaged, good):
+        archive.trash_email(email_id)
+        change(archive, email_id, trashed_at="2001-01-01")
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET filename = CAST(x'ff' AS TEXT) WHERE email_id = ?", (damaged,))
+
+    assert DELETIONS[delete](archive, []) == 1
+    assert entry(archive, good) is None
+    assert damaged in capsys.readouterr().out
+
+
+def test_a_damaged_file_name_does_not_stop_windows(archive, monkeypatch):
+    """Python on Windows decodes file names with surrogatepass, which refuses most bytes that are not UTF-8."""
+    damaged, good = (add(archive, name)[0] for name in ("damaged", "good"))
+    archive.trash_email(good)
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET filename = CAST(x'ff' AS TEXT) WHERE email_id = ?", (damaged,))
+    monkeypatch.setattr("os.fsdecode", lambda name: name.decode("utf-8", "surrogatepass"))
+    assert archive.permanently_delete_emails([good]) == 1
+
+
+def test_deletion_keeps_a_file_that_cannot_be_compared(archive, monkeypatch, capsys):
+    planted, victim = (add(archive, name)[0] for name in ("planted", "victim"))
+    for email_id in (planted, victim):
+        archive.trash_email(email_id)
+    change(archive, planted, filename=f"trash/{victim}.eml")
+    looked = []
+
+    def fail(*paths):
+        looked.append(paths)
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("ownmail.archive.is_same_file", fail)
+    assert archive.permanently_delete_emails([planted]) == 0
+    assert looked and (archive.trash_dir / f"{victim}.eml").exists()
+    assert planted in capsys.readouterr().out
+
+
+def test_an_interruption_before_the_file_is_gone_is_reported_as_not_deleted(archive, monkeypatch, capsys):
+    email_id, _ = add(archive, "message")
+    archive.trash_email(email_id)
+    fail_after(monkeypatch, archive, 0, KeyboardInterrupt)
+    with pytest.raises(KeyboardInterrupt):
+        archive.permanently_delete_emails([email_id])
+    output = capsys.readouterr().out
+    assert "Not deleted from trash: 1" in output and f"{email_id}: interrupted" in output
+    assert (archive.trash_dir / f"{email_id}.eml").exists()
 
 
 def test_trash_does_not_change_an_entry_without_a_file(archive):
@@ -521,10 +626,10 @@ def test_a_run_that_is_stopped_still_lists_what_it_kept(archive, monkeypatch, ca
 
 @pytest.mark.parametrize("start", ["download", "serve"])
 def test_a_start_reports_an_expiry_that_stopped(archive, monkeypatch, capsys, start):
-    def fail(**_):
+    def fail(*_):
         raise sqlite3.OperationalError("database is locked")
 
-    monkeypatch.setattr(archive.db, "get_expired_trash", fail)
+    monkeypatch.setattr(archive.db, "get_trashed_ids", fail)
     if start == "serve":
         create_test_app(archive)
     else:

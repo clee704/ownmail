@@ -38,7 +38,9 @@ their labels. Moving mail to Trash and restoring it work only inside the archive
 
 A message stays where it is and is reported when its index entry leads elsewhere,
 for example through a symbolic link to another folder, or names a file that
-another message has too. Restoring a message whose file is missing is refused.
+another message has too. Restoring a message whose file is missing is refused. If
+a file at its original place could be the message, ownmail compares it with the
+stored hash first.
 The archive folder itself can be a symbolic link, but its `trash` folder cannot be
 one: mail then cannot move to Trash.
 

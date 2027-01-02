@@ -292,30 +292,52 @@ class EmailArchive:
                 return path
         raise OutsideArchive(f"The index names no message file inside the {'trash folder' if in_trash else 'archive'}")
 
-    def _require_sole_entry(self, conn: sqlite3.Connection, email_id: str, path: Path) -> None:
-        """Refuse a file that another message names too, perhaps with other case or through a linked folder.
+    def _other_entries(self, conn: sqlite3.Connection, email_id: str, filename: str) -> list[Path]:
+        """List the files of other messages that have this name, perhaps with other case or through a linked folder.
 
         Call it under the write lock. It does not find an entry whose own file is a
         link to this one, because that would need a look at every file of the archive.
+        """
+        folders = {}
+        key = name_key(full_name(self.archive_dir, filename, folders))
+        # LIKE ignores only the case of ASCII letters, so any other name is compared below.
+        # The end of a planted name is enough, because LIKE refuses a pattern that is very long.
+        pattern = f"%{re.sub(r'[^ -~]', '%', os.path.basename(filename)[-255:])}%"
+        names = (
+            name.decode("utf-8", "surrogateescape")  # Not os.fsdecode, which refuses some bytes on Windows
+            for (name,) in conn.execute(
+                """SELECT CAST(filename AS BLOB) FROM emails
+                   WHERE email_id != ? AND (filename LIKE ? OR filename GLOB '*[^ -~]*')""",
+                (email_id, pattern),
+            )
+        )
+        return [
+            self.archive_dir / name for name in names if name_key(full_name(self.archive_dir, name, folders)) == key
+        ]
+
+    def _require_sole_entry(self, conn: sqlite3.Connection, email_id: str, filename: str) -> None:
+        """Refuse a file that another message names too.
 
         Raises:
             OSError: Another entry names the file, or it cannot be looked at
         """
-        folders = {}
-        key = name_key(full_name(self.archive_dir, str(path), folders))
-        # LIKE ignores only the case of ASCII letters, so any other name is compared below.
-        # The end of a planted name is enough, because LIKE refuses a pattern that is very long.
-        pattern = f"%{re.sub(r'[^ -~]', '%', path.name[-255:])}%"
-        for (other,) in conn.execute(
-            """SELECT CAST(filename AS BLOB) FROM emails
-               WHERE email_id != ? AND (filename LIKE ? OR filename GLOB '*[^ -~]*')""",
-            (email_id, pattern),
-        ):
-            other = os.fsdecode(other)
-            if name_key(full_name(self.archive_dir, other, folders)) == key and is_same_file(
-                path, self.archive_dir / other
-            ):
-                raise OSError("Another message in the index has the same file")
+        path = self.archive_dir / filename
+        if any(is_same_file(path, other) for other in self._other_entries(conn, email_id, filename)):
+            raise OSError("Another message in the index has the same file")
+
+    def _require_content(self, conn: sqlite3.Connection, email_id: str, path: Path) -> None:
+        """Refuse a file at the original place of a message unless an interrupted move left the message there.
+
+        Raises:
+            OSError: The file is missing, or its content is not known to be that of the message
+        """
+        if not path.is_file():
+            raise FileNotFoundError("The message file is missing")
+        (recorded,) = conn.execute("SELECT content_hash FROM emails WHERE email_id = ?", (email_id,)).fetchone()
+        if not recorded:
+            raise OSError("The message file is not in Trash, and no stored hash can confirm the file at its old place")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != recorded:
+            raise OSError("The message file is not in Trash, and the file at its old place has other content")
 
     def _local_label_metadata(self, email_id: str) -> tuple[Path, dict]:
         """Read owned metadata without replacing an unreadable sidecar."""
@@ -418,7 +440,7 @@ class EmailArchive:
         """Move a message to the name that a change of its index entry gives it.
 
         Both happen under the write lock, so verify never takes the file for missing.
-        If another file has the new name, the message goes to a new folder beside it.
+        If another file or message has the new name, the message goes to a new folder beside it.
 
         Args:
             email_id: Email ID of the message
@@ -443,13 +465,14 @@ class EmailArchive:
                         return False
                     held.enter_context(SidecarLock(self.archive_dir))
                     src, dst = self._owned_path(names[0]), self._owned_path(names[1], in_trash=to_trash)
-                    found = src if src.exists() else dst  # An interrupted move can leave the file at its new name
-                    if not to_trash and not found.is_file():
-                        raise FileNotFoundError("The message file is missing")
-                    self._require_sole_entry(conn, email_id, found)
+                    found = src.exists()
+                    if not found and not to_trash:
+                        self._require_content(conn, email_id, dst)
+                    self._require_sole_entry(conn, email_id, names[0] if found else names[1])
                     dst.parent.mkdir(parents=True, exist_ok=True)
-                    if src != dst and src.exists():
-                        if not rename_to_free_name(src, dst):
+                    if src != dst and found:
+                        # Another message can have the new name although its file is missing
+                        if self._other_entries(conn, email_id, names[1]) or not rename_to_free_name(src, dst):
                             folder = tempfile.mkdtemp(prefix="moved_", dir=dst.parent)  # Always an absolute name
                             dst = dst.parent / os.path.basename(folder) / dst.name
                             filename = str(dst.relative_to(self.archive_dir))
@@ -506,20 +529,18 @@ class EmailArchive:
                             continue
                         with SidecarLock(self.archive_dir):  # A label edit must not write the sidecar again
                             filepath = self._owned_path(row[0], in_trash=True)
-                            self._require_sole_entry(conn, email_id, filepath)
+                            self._require_sole_entry(conn, email_id, row[0])
                             if self.db.permanently_delete_emails([email_id], conn=conn) != 1:
                                 raise sqlite3.IntegrityError("The index did not remove the entry")
                             filepath.unlink(missing_ok=True)
                             file_gone = True
                             sidecar.sidecar_path(filepath).unlink(missing_ok=True)
-                except (OSError, LockHeld, sqlite3.Error) as error:
-                    (incomplete if file_gone else kept).append(f"{email_id}: {error}")
+                except BaseException as error:
+                    (incomplete if file_gone else kept).append(f"{email_id}: {str(error) or 'interrupted'}")
+                    if not isinstance(error, (OSError, LockHeld, sqlite3.Error)):  # Such as Ctrl-C
+                        raise
                     if is_database_failure(error):
                         break
-                except BaseException:  # Such as Ctrl-C
-                    if file_gone:
-                        incomplete.append(f"{email_id}: interrupted")
-                    raise
                 else:
                     deleted += 1
         finally:
@@ -547,15 +568,12 @@ class EmailArchive:
         Returns:
             Number of emails deleted
         """
-        if expired_only:
-            rows = self.db.get_expired_trash(days=days)
-        else:
-            rows = self.db.get_trashed_emails(limit=100000, offset=0)
-
-        if not rows:
+        expired_days = days if expired_only else None
+        email_ids = self.db.get_trashed_ids(expired_days)
+        if not email_ids:
             return 0
 
-        count = self.permanently_delete_emails([row[0] for row in rows], expired_days=days if expired_only else None)
+        count = self.permanently_delete_emails(email_ids, expired_days=expired_days)
         try:
             self.trash_dir.rmdir()
         except OSError:
