@@ -4,6 +4,7 @@ import base64
 import http.client
 import json
 import time
+import webbrowser
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
@@ -55,6 +56,22 @@ def _thread_message_roles(message: dict, thread_id: str | None = None) -> frozen
     return frozenset(role for label in labels if (role := roles.role_for_gmail_label(label)))
 
 
+# The token errors of RFC 6749 section 5.2, and two that Google documents for a token that stopped working
+_REJECTIONS = frozenset(
+    {
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "admin_policy_enforced",
+        "deleted_client",
+    }
+)
+_NO_ANSWER = "Google could not be reached to sign in to Gmail, or gave no usable answer. Try again later."
+
+
 def _is_rejection(error: RefreshError) -> bool:
     """Whether a new sign-in is needed. google-auth raises the same error when an answer is unusable."""
     if getattr(error, "retryable", False):  # Versions before 2.12 do not mark server errors
@@ -62,7 +79,7 @@ def _is_rejection(error: RefreshError) -> bool:
     answer = error.args[1] if len(error.args) > 1 else None
     if isinstance(answer, dict):
         code = answer.get("error")
-        return isinstance(code, str) and code not in ("internal_failure", "server_error", "temporarily_unavailable")
+        return isinstance(code, str) and code in _REJECTIONS
     # google-auth gives no answer with these two, and only the text tells them from the body of an error page.
     return str(error).startswith(("Reauthentication is needed", "The credentials do not contain the necessary fields"))
 
@@ -87,12 +104,14 @@ def _lost_connection(creds):
         google_http.httplib2.HttpLib2Error,
         http.client.HTTPException,
         OSError,
+        # google-auth reads an answer without checking its form
+        TypeError,
+        AttributeError,
+        ValueError,
     ) as error:
         if isinstance(error, RefreshError) and _is_rejection(error):
             raise
-        raise ConnectionLost(
-            "Google could not be reached to sign in to Gmail, or gave no usable answer. Try again later."
-        ) from None
+        raise ConnectionLost(_NO_ANSWER) from None
 
 
 class GmailProvider(EmailProvider):
@@ -384,10 +403,13 @@ class GmailProvider(EmailProvider):
             # appear valid locally but have been invalidated on Google's side)
             try:
                 with _lost_connection(creds):
-                    self._service.users().getProfile(userId="me").execute()
+                    address = cleanup_auth.signed_in_address(self._service)
             except RefreshError:
                 print("⚠ Token has been expired or revoked. Re-authenticating...")
                 creds = None
+            else:
+                if address is None:
+                    raise ConnectionLost(_NO_ANSWER)
 
         # Outside the handlers above, so that an error here does not carry Google's answer along
         if not creds:
@@ -433,8 +455,13 @@ class GmailProvider(EmailProvider):
         started = time.monotonic()
         try:
             creds = flow.run_local_server(port=0, timeout_seconds=cleanup_auth.CONSENT_SECONDS)
-        except AttributeError:  # The library reads the answer without checking that one came
-            if time.monotonic() - started >= cleanup_auth.CONSENT_SECONDS:
+        except webbrowser.Error:
+            raise
+        except OSError:
+            raise ConnectionLost(_NO_ANSWER) from None
+        except Exception as error:  # Its text can hold the answer of the token server
+            # At the time limit, the library reads an answer that did not come
+            if isinstance(error, AttributeError) and time.monotonic() - started >= cleanup_auth.CONSENT_SECONDS:
                 problem = f"The browser did not answer within {cleanup_auth.CONSENT_SECONDS // 60} minutes"
             else:
                 problem = "The sign-in ended without a usable answer"

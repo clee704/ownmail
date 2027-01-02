@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
-updated_date: '2027-01-02 05:28'
+updated_date: '2027-01-02 05:48'
 labels:
   - security
   - gmail
@@ -53,4 +53,6 @@ Review fixes:
 - Error text from the token server is never shown, also not with `--verbose`, because it can hold a token.
 - A refused sign-in names the address that Gmail shows.
 - The 5 minutes cover the wait for the browser to connect. A browser that connects and sends nothing can hold the sign-in longer; the person at the terminal can press Ctrl-C.
+
+Second review: the server marks the downloads that it starts with OWNMAIL_UNATTENDED, because on Windows an empty input can report that it is a terminal. Only the token errors of RFC 6749 and two that Google documents (admin_policy_enforced, deleted_client) count as a rejected token. Any other error code, and a renewal or account check whose answer has the wrong form, is a lost connection and the token stays. A failed exchange of the browser code no longer shows the text of the token server. A stored token is not compared with the configured address. Not confirmed: that an empty input passes for a terminal on Windows (simulated in a test), and that Google sends those two codes on a renewal. A download that Windows Task Scheduler starts has no mark.
 <!-- SECTION:NOTES:END -->

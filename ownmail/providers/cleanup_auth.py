@@ -60,11 +60,17 @@ def _validate_credentials(creds):
         raise ValueError("Unknown cleanup expiry")
 
 
-def account_problem(service, account: str) -> str | None:
-    """Ask Gmail which account a service is signed in to, and say what is wrong if it is another one."""
+def signed_in_address(service) -> str | None:
+    """Ask Gmail which account a service is signed in to. None means that the answer does not say."""
     profile = service.users().getProfile(userId="me", fields="emailAddress").execute()
     address = profile.get("emailAddress") if isinstance(profile, dict) else None
-    if not isinstance(address, str) or not address:
+    return address if isinstance(address, str) and address else None
+
+
+def account_problem(service, account: str) -> str | None:
+    """Say what is wrong if a service is signed in to another account."""
+    address = signed_in_address(service)
+    if address is None:
         return f"Gmail did not say whether this is {account}"
     if address.casefold() != account.casefold():
         return f"Gmail shows the account as {printable(address)}, and the configured account is {account}"

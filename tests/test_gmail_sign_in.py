@@ -3,6 +3,7 @@
 import json
 import sys
 import traceback
+import webbrowser
 from datetime import datetime
 from http.client import BadStatusLine, IncompleteRead
 from types import SimpleNamespace
@@ -13,14 +14,17 @@ import pytest
 import requests
 from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
+from google_auth_oauthlib.flow import InstalledAppFlow
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
+from requests_oauthlib import OAuth2Session
 
 from ownmail.cli import main
 from ownmail.download_progress import FAILURE_REASONS
 from ownmail.live import LiveLookupError
 from ownmail.providers import cleanup_auth, gmail
 from ownmail.providers.base import ConnectionLost
+from ownmail.terminal import UNATTENDED
 
 ACCOUNT = "alice@example.com"
 SECRETS = ("old-access", "old-refresh", "new-access", "new-refresh")
@@ -149,8 +153,25 @@ def test_a_stored_token_stays_when_gmail_gives_no_answer(sign_in, capsys, failur
         answer(504, "upstream request timeout old-refresh"),
         answer(502, "<html>old-refresh</html>"),
         answer(502, message="old-refresh"),
+        answer(502, error="Bad Gateway", error_description="old-refresh"),
+        answer(200, "<html>old-refresh</html>"),
+        answer(200, '{"access_token": "old-refresh'),
+        answer(200, access_token="new-access", expires_in="old-refresh"),
     ],
-    ids=["offline", "slow", "503", "503 HTML", "503 empty", "504 text", "502 HTML", "502 JSON"],
+    ids=[
+        "offline",
+        "slow",
+        "503",
+        "503 HTML",
+        "503 empty",
+        "504 text",
+        "502 HTML",
+        "502 JSON",
+        "502 error",
+        "200 HTML",
+        "200 truncated",
+        "200 bad expiry",
+    ],
 )
 def test_an_expired_token_stays_when_its_renewal_gets_no_answer(sign_in, capsys, result):
     sign_in.keychain.load_gmail_token.return_value = credentials("old", 2020)
@@ -244,6 +265,77 @@ def test_the_answer_of_the_token_server_is_never_shown(sign_in, monkeypatch, cap
 
     assert_no_secret(capsys, failure)
     sign_in.keychain.save_gmail_token.assert_not_called()
+
+
+@pytest.mark.parametrize("body", [b"<html>old-access</html>", b'{"emailAddress": "alice@ex', b"{}", b"[]"])
+def test_a_stored_token_needs_a_usable_account_check(sign_in, monkeypatch, capsys, body):
+    monkeypatch.setattr(gmail, "build", build)
+    monkeypatch.setattr(httplib2.Http, "request", lambda *args, **kwargs: (httplib2.Response({"status": "200"}), body))
+
+    with pytest.raises(ConnectionLost) as lost:
+        sign_in.provider.authenticate()
+
+    sign_in.consent.assert_not_called()
+    assert_no_secret(capsys, lost)
+
+
+def test_a_stored_token_of_another_address_still_works(sign_in):
+    """An account configured under another spelling keeps downloading."""
+    sign_in.profile.return_value = {"emailAddress": "other@example.com"}
+
+    sign_in.provider.authenticate()
+
+    sign_in.consent.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "result,expected",
+    [
+        (answer(400, error="invalid_grant", error_description="new-refresh"), LiveLookupError),
+        (requests.ConnectionError("new-refresh"), ConnectionLost),
+    ],
+    ids=["refused", "offline"],
+)
+def test_a_failed_exchange_of_the_browser_code_shows_no_answer(sign_in, monkeypatch, capsys, result, expected):
+    """Runs the library's own exchange, whose errors repeat what the token server says."""
+    refuse(sign_in, "missing")
+    if isinstance(result, MagicMock):
+        result.text = result.content.decode()
+    sign_in.token_server.side_effect = [result]
+    client = {
+        "client_id": "client",
+        "client_secret": "secret",
+        "auth_uri": "https://a.test",
+        "token_uri": "https://t.test",
+    }
+    flow = InstalledAppFlow(OAuth2Session("client", state="state"), "installed", {"installed": client})
+    sign_in.consent.side_effect = lambda **options: flow.fetch_token(code="code")
+
+    with pytest.raises(expected) as failure:
+        sign_in.provider.authenticate()
+
+    sign_in.token_server.assert_called_once()
+    sign_in.keychain.save_gmail_token.assert_not_called()
+    assert_no_secret(capsys, failure)
+
+
+def test_a_missing_browser_is_named(sign_in):
+    refuse(sign_in, "missing")
+    sign_in.consent.side_effect = webbrowser.Error("could not locate runnable browser")
+
+    with pytest.raises(webbrowser.Error):
+        sign_in.provider.authenticate()
+
+
+def test_a_download_that_the_server_starts_has_no_terminal(sign_in, monkeypatch):
+    """On Windows, the empty input of such a download can report that it is a terminal."""
+    refuse(sign_in, "missing")
+    monkeypatch.setenv(UNATTENDED, "1")
+
+    with pytest.raises(LiveLookupError, match="in a terminal"):
+        sign_in.provider.authenticate()
+
+    sign_in.consent.assert_not_called()
 
 
 def test_only_the_time_limit_is_reported_as_one(sign_in, capsys):

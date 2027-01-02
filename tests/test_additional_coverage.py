@@ -47,6 +47,9 @@ class TestGmailProviderDownloadMessage:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             # Encode a simple email
             raw_email = b"From: test@example.com\r\nSubject: Test\r\n\r\nBody"
@@ -82,6 +85,9 @@ class TestGmailProviderDownloadMessage:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             raw_email = b"From: test@example.com\r\nSubject: Test\r\n\r\nBody"
             encoded = base64.urlsafe_b64encode(raw_email).decode()
@@ -117,6 +123,7 @@ class TestGmailProviderDownloadMessage:
             mock_build.return_value = mock_service
 
             mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com",
                 "historyId": "99999",
             }
 
