@@ -332,7 +332,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzp | ~~TASK-233~~ | low | **Done.** A lost database lost the Gmail ID of older messages that cleanup had confirmed |
 | 23zzq | ~~TASK-234~~ | medium | **Done.** A sidecar that could not be read was replaced, and the user's labels were lost |
 | 23zzr | ~~TASK-235~~ | low | **Done.** Two overlapping writes to one sidecar could lose a label edit |
-| 23zzs | TASK-236 | high | The maintainer asked to clean up IMAP servers too and chose to hold mail linked to Inbox or Drafts; moves server mail and needs a PR |
+| 23zzs | ~~TASK-236~~ | high | **Done.** Cleanup works on IMAP servers and holds mail linked to Inbox or Drafts |
 | 23zzt | ~~TASK-237~~ | medium | **Closed, not built.** TASK-241 cleans up a Gmail account that stays on IMAP, so no switch to the Gmail API is needed |
 | 23zzu | TASK-238 | low | Found while checking TASK-236: a lock held for more than five seconds stops a download, and fails a test on a busy worker |
 | 23zzv | TASK-239 | medium | Found in the TASK-236 review: an IMAP folder name with a non-ASCII letter never gets its role |

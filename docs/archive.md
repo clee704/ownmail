@@ -661,7 +661,8 @@ removal, and after the provider empties Trash only the archived copy is left.
 - **iCloud:** Apple documents that messages in Trash are erased after 30 days, or
   sooner if another mail app is set to do so. Some users report that the 30 days
   count from the date of the message, so older mail would be erased soon after the
-  move. ownmail has not verified this. See
+  move. A test on a real account did not show this: two messages from 2012 and 2013
+  were still in Trash 33 hours after the move. See
   [Apple's description](https://support.apple.com/en-au/guide/icloud/mm6b1a7ab7/icloud).
 - **Other IMAP providers:** the `\Trash` role specifies intended folder use,
   without a retention guarantee. Check the provider's policy before you set

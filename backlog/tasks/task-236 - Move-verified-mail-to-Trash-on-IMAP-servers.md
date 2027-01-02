@@ -1,10 +1,10 @@
 ---
 id: TASK-236
 title: Move verified mail to Trash on IMAP servers
-status: In Progress
+status: Done
 assignee: []
 created_date: '2026-12-31 04:13'
-updated_date: '2027-01-01 06:58'
+updated_date: '2027-01-02 08:10'
 labels:
   - imap
   - cleanup
@@ -49,7 +49,7 @@ This moves server mail, so it lands through a PR.
 - [x] #4 Mail in Inbox, Drafts, Trash or Spam, with an unknown state, or linked to such Inbox or Drafts mail under the chosen rule is held
 - [x] #5 The move uses UID MOVE, or UID COPY and UID EXPUNGE of the single message when the server does not list MOVE; without UIDPLUS, or without one clear Trash folder, the source is held
 - [x] #6 Tests cover a changed UIDVALIDITY, a reused UID, a message moved to another folder, duplicate Message-IDs, copies in several folders, and a connection lost between copy and expunge
-- [ ] #7 Trash retention is documented for iCloud and mailbox.org, including whether iCloud counts from the message date
+- [x] #7 Trash retention is documented for iCloud and mailbox.org, including whether iCloud counts from the message date
 - [x] #8 Cleanup stays a preview by default and needs a separate opt-in for each IMAP source
 <!-- AC:END -->
 
@@ -120,4 +120,6 @@ Trash after the first full run on mailbox.org (2026-12-31): about two hours late
 Later look at Trash on mailbox.org (2026-12-31, about seven hours after the full run): by now every moved message with a date more than about a month in the past is gone from Trash, and every newer one is still there, without an exception on either side. So the time in Trash counts from the message date in this account. What erases them, a setting of the server or a mail program, is unknown. docs/archive.md now says this.
 
 iCloud on the same day, about eight hours after the two test moves: both messages are still in Trash, although they are years old. Too early for criterion 7; look again from 2027-01-02.
+
+iCloud Trash on 2027-01-02, about 33 hours after the two test moves, read-only: both messages are still there with the archived contents, although they are from 2012 and 2013. So iCloud did not erase them by their own date, and docs/archive.md now says this. That it erases them 30 days after the move is Apple's statement and was not tested. This settles criterion 7.
 <!-- SECTION:NOTES:END -->
