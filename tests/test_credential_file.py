@@ -11,6 +11,7 @@ import threading
 import warnings
 from contextlib import suppress
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import keyring
@@ -275,6 +276,27 @@ class TestPassphrase:
     def test_a_systemd_credential_is_accepted(self, readable, monkeypatch):
         """systemd gives access with an access list, which shows as mode 0440."""
         monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(readable.parent))
+        assert self.read() == "from file"
+        monkeypatch.chdir(readable.parent)
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", ".")
+        with pytest.raises(CredentialFileError, match="chmod 600"):
+            self.read()
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no such modes")
+    @pytest.mark.parametrize("error", [PermissionError, RuntimeError])
+    def test_an_unusable_systemd_folder_changes_nothing(self, readable, monkeypatch, error):
+        resolve = Path.resolve
+
+        def fail(path, *args, **kwargs):
+            if path.name == "unusable":
+                raise error
+            return resolve(path, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", fail)
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(readable.parent / "unusable"))
+        with pytest.raises(CredentialFileError, match="chmod 600"):
+            self.read()
+        readable.chmod(0o600)
         assert self.read() == "from file"
 
     @pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="Needs /dev/fd")

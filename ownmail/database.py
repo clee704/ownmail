@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ownmail import roles
 from ownmail.attachment_text import CommitFailed
+from ownmail.file_access import make_private_folder
 from ownmail.index_connection import connect_index
 from ownmail.query import parse_query
 from ownmail.search_limit import watch_connection
@@ -196,7 +197,7 @@ class ArchiveDatabase:
         self.db_path = effective_db_dir / "ownmail.db"
         archive_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         if db_dir:
-            db_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            make_private_folder(db_dir)
 
         is_new_db = not self.db_path.exists()
         if is_new_db:

@@ -38,7 +38,7 @@ from ownmail.database import (
 )
 from ownmail.download_lock import LockHeld, SidecarLock
 from ownmail.download_progress import DownloadProgress
-from ownmail.durable import flush_file, flush_folder
+from ownmail.durable import flush_file, flush_path
 from ownmail.file_access import make_private_folder
 from ownmail.index_connection import connect_index
 from ownmail.keychain import KeychainStorage
@@ -901,7 +901,7 @@ class EmailArchive:
                             size_bytes = filepath.stat().st_size
                             labels = self._labels_for_capture(provider.source_name, labels or [])
                             sidecar.write_labels(filepath, labels)
-                            flush_folder(filepath.parent)
+                            flush_path(filepath.parent)
                         except OSError as e:
                             self._batch_conn.commit()  # The next download can take long
                             print(f"\n  Error saving labels for {printable(msg_id)}: {printable(e)}")
@@ -1237,7 +1237,7 @@ class EmailArchive:
             metadata = sidecar.read_metadata(filepath)
             if metadata is not None:
                 sidecar.write_metadata(dest_filepath, metadata)
-            flush_folder(dest_filepath.parent)  # Before the index says that the message is saved
+            flush_path(dest_filepath.parent)  # Before the index says that the message is saved
 
             result = self._register_and_index(dest_filepath, raw_data, provider_id, account, conn, parsed=parsed)
 
@@ -1610,6 +1610,8 @@ class EmailArchive:
                 ):
                     number += 1
                     filepath = msg_dir / f"{date_prefix}_{safe_id}_{number}.eml"
+                if temp_path.exists():  # An earlier version can have left the saved file without a flush
+                    flush_path(filepath)
             finally:
                 temp_path.unlink(missing_ok=True)
 

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from ownmail import cli
-from ownmail.file_access import UnsafeConfigError
+from ownmail.file_access import UnsafeConfigError, access_problem
 from ownmail.yaml_util import load_yaml
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="Windows has no such owners and modes")
@@ -38,6 +38,16 @@ def test_a_configuration_of_another_user_is_refused(config, monkeypatch):
     _report_owner(monkeypatch, os.getuid() + 1, files=True, links=False)
     with pytest.raises(UnsafeConfigError, match=f"belongs to another user.* run: sudo chown -h {os.getuid()} '"):
         load_yaml(config)
+
+
+def test_wrong_owner_and_mode_are_repaired_together(config, monkeypatch):
+    config.chmod(0o644)
+    status = config.stat()
+    monkeypatch.setattr(os, "getuid", lambda: status.st_uid + 1)
+    name = f"'{config}'"
+    command = f"run: sudo chown -h {status.st_uid + 1} {name}"
+    assert access_problem(config, status, private=True).endswith(f"{command} && chmod 600 {name}")
+    assert access_problem(config, config.parent.stat(), private=True).endswith(command)
 
 
 @pytest.mark.parametrize("linked", [False, True])

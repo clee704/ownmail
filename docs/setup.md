@@ -131,9 +131,9 @@ or to root.
 Keep `config.yaml` on a file system that stores owners and modes. A FAT volume, or a
 Windows folder in WSL without the `metadata` mount option, does not.
 
-`ownmail setup` and the settings page replace `config.yaml` with a new file. In a
-container, mount the folder that contains it, because a file that is mounted by itself
-cannot be replaced.
+`ownmail setup` and the settings page replace `config.yaml` with a new file, so your
+user must be able to create files in its folder. In a container, mount the folder that
+contains it, because a file that is mounted by itself cannot be replaced.
 
 Run commands from the directory containing `config.yaml`, or give its path before
 the command:

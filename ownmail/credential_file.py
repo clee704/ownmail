@@ -15,7 +15,7 @@ import tempfile
 import time
 import warnings
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 
 import keyring
@@ -69,12 +69,15 @@ def _passphrase_file_problem(path: Path, status: os.stat_result) -> str | None:
     if not stat.S_ISREG(status.st_mode):  # A pipe from a shell or a password manager leaves no copy to protect
         return None
     path = path.resolve()
-    service = os.environ.get("CREDENTIALS_DIRECTORY")
-    if service and path.parent == Path(service).resolve():
+    problem = access_problem(path, status, private=True)
+    service = os.environ.get("CREDENTIALS_DIRECTORY", "")
+    if problem and os.path.isabs(service):
         # systemd keeps this folder private. It gives a file of root to the service through
         # an access list, which looks like access for the group.
-        return None
-    return access_problem(path, status, private=True)
+        with suppress(OSError, RuntimeError):
+            if path.parent == Path(service).resolve():
+                return None
+    return problem
 
 
 def _read_passphrase(path: Path, new: bool) -> str:

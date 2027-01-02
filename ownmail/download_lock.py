@@ -53,10 +53,12 @@ class ProcessLock:
         """Keep other users from opening the lock file of an earlier version, because they could hold the lock."""
         if os.name == "nt":  # It has no such modes
             return
-        mode = stat.S_IMODE(os.fstat(self._file.fileno()).st_mode)
-        if mode & 0o077:
+        status = os.fstat(self._file.fileno())
+        mode = stat.S_IMODE(status.st_mode)
+        if mode & 0o077 and stat.S_ISREG(status.st_mode) and status.st_nlink == 1:
             with suppress(OSError):  # Another user owns it, or the file system has no modes
-                os.fchmod(self._file.fileno(), mode & 0o700)
+                if os.path.samestat(self.path.lstat(), status):  # A link can lead to a file with another purpose
+                    os.fchmod(self._file.fileno(), mode & 0o700)
 
     def __exit__(self, exc_type, exc_value, traceback):
         # Closing releases the OS lock; retaining the inode avoids races with waiters.

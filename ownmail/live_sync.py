@@ -16,7 +16,7 @@ from ownmail.active_search import OwnedLookup, capture_id, owned_match
 from ownmail.attachment_text import AttachmentReader
 from ownmail.database import DOWNLOAD_LOCK_SECONDS, ArchiveDatabase, is_locked
 from ownmail.download_progress import FAILURE_REASONS
-from ownmail.durable import flush_file, flush_folder
+from ownmail.durable import flush_file, flush_path
 from ownmail.file_access import make_private_folder
 from ownmail.index_connection import connect_index
 from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot, MessageTooLarge
@@ -94,6 +94,8 @@ def _capture(archive, provider, message, lookup, attachments) -> bool:
             os.link(temporary, path)
         finally:
             os.unlink(temporary)
+    else:  # An earlier version can have left it without a flush
+        flush_path(path)
     if path.is_symlink() or hashlib.sha256(path.read_bytes()).hexdigest() != entry["content_hash"]:
         raise ValueError("Existing capture file does not match the observed message")
     metadata_path = sidecar.sidecar_path(path)
@@ -108,6 +110,7 @@ def _capture(archive, provider, message, lookup, attachments) -> bool:
             or not isinstance(metadata.get("labels"), list)
         ):
             raise ValueError("Existing capture metadata could not be verified")
+        flush_path(metadata_path)
     else:
         metadata = {
             "version": sidecar.SIDECAR_VERSION,
@@ -116,7 +119,7 @@ def _capture(archive, provider, message, lookup, attachments) -> bool:
             "capture": {**entry, "labels_complete": True},
         }
         sidecar.write_metadata(path, metadata)
-    flush_folder(directory)  # Before the index says that the message is saved
+    flush_path(directory)  # Before the index says that the message is saved
     _, _, captured_at = capture_provenance(archive, path, message.raw, metadata)
     with closing(connect_index(archive.db.db_path, timeout=DOWNLOAD_LOCK_SECONDS)) as conn, conn:
         parsed = archive._parse_for_index(message.raw, path.name, conn, attachments)

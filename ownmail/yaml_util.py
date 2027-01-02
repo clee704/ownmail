@@ -1,7 +1,6 @@
 """YAML utilities using ruamel.yaml for comment-preserving round-trip editing."""
 
 import os
-import stat
 import tempfile
 from contextlib import suppress
 from io import StringIO
@@ -10,7 +9,7 @@ from typing import Any
 
 from ruamel.yaml import YAML
 
-from ownmail.durable import flush_file, flush_folder
+from ownmail.durable import flush_file, flush_path
 from ownmail.file_access import UnsafeConfigError, access_problem
 
 _MAX_LINKS = 10  # Between the given path and the configuration file
@@ -73,13 +72,16 @@ def save_yaml(data: dict[str, Any], dest: str | Path) -> None:
         with os.fdopen(descriptor, "w") as f:
             yml.dump(data, f)
             flush_file(f)
-        if old:
-            if os.name != "nt":  # It has no such owners
-                for owner in (-1, old.st_uid):  # Setting the group is often possible when setting the owner is not
-                    with suppress(OSError):
-                        os.chown(temporary, owner, old.st_gid)
-            os.chmod(temporary, stat.S_IMODE(old.st_mode))
+        if old and os.name != "nt":  # It has no such owners, and could not rename a read-only file
+            for owner in (-1, old.st_uid):  # Setting the group is often possible when setting the owner is not
+                with suppress(OSError):
+                    os.chown(temporary, owner, old.st_gid)
+            mode = old.st_mode & 0o777
+            if os.stat(temporary).st_gid != old.st_gid:
+                mode &= 0o707 | (mode & 0o007) << 3  # The new group gets no more than all users have
+            os.chmod(temporary, mode)
         os.replace(temporary, path)
-        flush_folder(path.parent)
+        with suppress(OSError):  # The new file is in place, so the save did not fail
+            flush_path(path.parent)
     finally:
         Path(temporary).unlink(missing_ok=True)
