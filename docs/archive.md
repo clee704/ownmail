@@ -369,7 +369,7 @@ message.
 Other messages stay held and are listed with the reason. For a label that exists
 only on the server, add it to the archived message or remove it on the server,
 then run the command again. Mail from `import`, and mail that `scan` added without
-a capture record, has no server message ID and stays held.
+a capture record or a confirmation, has no server message ID and stays held.
 
 #### Messages that were moved to another folder
 
@@ -668,6 +668,15 @@ ownmail scan
 ```
 
 Run `ownmail <command> --help` for source selection and dry-run options.
+
+`scan` restores the account and server message ID of a file from its JSON sidecar.
+Newer captures record them, and `prepare-cleanup` adds them to an older message that
+it [confirms](#confirming-older-messages). A confirmation counts only if
+`cleanup` would accept it: the source and account are in `config.yaml`, and the file is
+in the folder of that source and has the confirmed contents. Any other message gets a
+local ID and the account from `--account` or its From header. So does a message whose
+confirmed ID another message in the index already has; cleanup then holds it.
+
 After an interrupted import, run the same command again. It uses the files that
 are already saved and leaves no extra copies.
 

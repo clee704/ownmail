@@ -765,6 +765,12 @@ def names_saved(message_id, provider_id):
     return saved_locator(provider_id) in {(folder, validity, uid), (folder, None, uid)}
 
 
+def composite_id(message_id):
+    """The "folder:uid@uidvalidity" form of a live ID."""
+    folder, validity, uid = _locator(message_id)
+    return f"{folder}:{uid}@{validity}"
+
+
 def _with_folder_names(message, folders):
     """Replace Gmail's system labels with folder names: \\Sent becomes, for example, [Gmail]/Sent Mail."""
     names = {

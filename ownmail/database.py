@@ -7,7 +7,7 @@ import signal
 import sqlite3
 import stat
 from collections import Counter
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext
 from datetime import datetime
 from pathlib import Path
 
@@ -540,18 +540,19 @@ class ArchiveDatabase:
     # Sync State (per-account)
     # -------------------------------------------------------------------------
 
-    def get_sync_state(self, account: str, key: str) -> str | None:
+    def get_sync_state(self, account: str, key: str, conn: sqlite3.Connection | None = None) -> str | None:
         """Get sync state value for an account.
 
         Args:
             account: Email address
             key: State key (e.g., 'history_id')
+            conn: Optional existing connection, to see what it has not committed
 
         Returns:
             State value, or None if not set
         """
         state_key = f"{account}/{key}"
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with nullcontext(conn) if conn else closing(sqlite3.connect(self.db_path)) as conn:
             result = conn.execute("SELECT value FROM sync_state WHERE key = ?", (state_key,)).fetchone()
             return result[0] if result else None
 
