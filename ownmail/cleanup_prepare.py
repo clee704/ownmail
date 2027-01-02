@@ -129,7 +129,8 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
         if not absent:
             return []
         settled = []
-        for owned, (copies, unread) in zip(absent, provider.find_copies([owned.raw for owned in absent])):
+        found = provider.find_copies([owned.raw for owned in absent], [owned.provider_id for owned in absent])
+        for owned, (copies, unread) in zip(absent, found):
             if any(isinstance(copy, Exception) for copy in copies):
                 fail(owned.email_id, "The server could not return a message with the same headers")
                 settled.append(False)

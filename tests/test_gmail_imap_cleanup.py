@@ -80,6 +80,17 @@ class Gmail(Mailbox):
         self.messages[uid] = Message(raw, thread, set(labels), set(flags), found_by)
         return uid
 
+    def select(self, folder, readonly):
+        answer = super().select(folder, readonly)
+        if answer[0] == "OK":  # Each folder counts its own UIDs
+            offset = 0 if self.selected == ALL else 100 * (list(self.attributes).index(self.selected) + 1)
+            self.untagged_responses["UIDNEXT"] = [str(offset + self.next_uid()).encode()]
+        return answer
+
+    def next_uid(self):
+        """In All Mail."""
+        return max(self.messages, default=0) + 1
+
     def _message(self, uid):
         return self.messages[uid % 100]
 
@@ -248,6 +259,16 @@ def test_scheduled_folder_holds_the_conversation(archive, mailbox, filed):
     assert clean(archive, mailbox)[1] == [("trashed", None)]
 
 
+def test_folder_list_with_a_warning_holds_the_message(archive, mailbox, filed):
+    """A Scheduled folder that the list lacks would not be searched."""
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    mailbox.transform = lambda command, answer: warned(mailbox, answer) if command == "list" else answer
+    protection = provider.check_thread_protection(_message_id(ALL, "10", filed))
+    assert not protection.allows_cleanup
+    assert "warning with the folder list" in protection.reason
+
+
 @pytest.mark.parametrize("size", sorted(FOLDER_SIZE_LIMITS))
 def test_all_mail_with_the_size_of_a_limit_can_hide_messages(archive, mailbox, filed, size):
     mailbox.others = size - 1
@@ -282,13 +303,65 @@ def test_run_continues_when_its_own_moves_reach_the_size_of_a_limit(archive, mai
     assert [status for status, _ in clean(archive, mailbox)[1]] == ["trashed"] * 3
 
 
+def finished(provider, uid, validity="10"):
+    return provider.check_thread_protection(_message_id(ALL, validity, uid)).allows_cleanup
+
+
 def test_all_mail_can_stay_at_the_size_of_a_limit_after_a_move(archive, mailbox, filed):
+    moved = mailbox.put(mail("moved"), thread=2)
+    mailbox.others = 999
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    assert finished(provider, moved)
+    assert provider.trash_message(_message_id(ALL, "10", moved), str(2)).status == "trashed"
+    assert [finished(provider, filed) for _ in range(2)] == [True, True]  # 1000 messages
+    mailbox.others = 998
+    assert finished(provider, filed)
+    mailbox.others = 999
+    assert not finished(provider, filed)
+
+
+def test_all_mail_that_falls_to_the_size_of_a_limit_without_a_move_holds_the_next_message(archive, mailbox, filed):
     mailbox.others = 1000
     provider = connect(mailbox)
     provider.verify_cleanup_account()
-    for size, allowed in ((1000, True), (1000, True), (999, True), (1000, False)):
-        mailbox.others = size - 1
-        assert provider.check_thread_protection(_message_id(ALL, "10", filed)).allows_cleanup is allowed
+    assert finished(provider, filed)  # 1001 messages
+    mailbox.others = 999  # The limit was turned on while one message could be hidden by it
+    assert not finished(provider, filed)
+
+
+@pytest.mark.parametrize(
+    "change,next_uid",
+    [
+        ("new mail", None),
+        ("new mail", b"unknown"),
+        ("new mail", b"4294967296"),  # Too high for a UID
+        ("new mail", b"0001"),
+        ("rebuilt", None),
+    ],
+)
+def test_change_at_the_size_of_a_limit_after_a_move_holds_the_next_message(archive, mailbox, filed, change, next_uid):
+    if next_uid:
+        select = mailbox.select
+
+        def select_with_wrong_next_uid(folder, readonly):
+            answer = select(folder, readonly)
+            mailbox.untagged_responses["UIDNEXT"] = [next_uid]
+            return answer
+
+        mailbox.select = select_with_wrong_next_uid
+    moved = mailbox.put(mail("moved"), thread=2)
+    mailbox.others = 999
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    assert finished(provider, moved)
+    assert provider.trash_message(_message_id(ALL, "10", moved), str(2)).status == "trashed"
+    if change == "rebuilt":
+        mailbox.validity[ALL] = "11"
+    else:
+        mailbox.put(mail("new"), thread=3)
+        mailbox.others = 998  # Two messages are gone and one is new, so the size proves nothing
+    assert not finished(provider, filed, mailbox.validity[ALL])
 
 
 @pytest.mark.parametrize("before", [999, 1002])  # New mail came in, or a limit was turned on
@@ -379,6 +452,23 @@ def test_message_that_changes_just_before_the_move_is_held(archive, mailbox, fil
     mailbox.before = interfere
     assert clean(archive, mailbox)[1] == [("held", reason)]
     assert mailbox.changes() == []
+
+
+@pytest.mark.parametrize(
+    "update,status",
+    [
+        (rb"1 (FLAGS (\Draft))", "held"),
+        (rb"1 (UID 1 FLAGS (\Seen \Deleted))", "held"),
+        (rb"1 (UID 1 FLAGS (\Seen))", "trashed"),
+    ],
+)
+def test_flag_update_during_the_last_check_holds_the_message(archive, mailbox, filed, update, status):
+    assert filed == 1
+    mailbox.transform = lambda command, answer: (
+        ("OK", [*answer[1], update]) if command == "fetch" and mailbox.writable else answer
+    )
+    assert [found for found, _ in clean(archive, mailbox)[1]] == [status]
+    assert bool(mailbox.changes()) is (status == "trashed")
 
 
 @pytest.mark.parametrize(

@@ -65,8 +65,10 @@ def _close_socket(conn: imaplib.IMAP4) -> None:
         pass
 
 
-# What imaplib makes of BAD, BAd, Bad and No, and of OK [CORRUPTION]
-_WARNINGS = ("BAD", "BA", "B", "N", "CORRUPTION")
+# Where imaplib keeps warnings that are not under NO
+_WARNINGS = ("BAD", "CORRUPTION")
+# The name of an answer and of the code in it, also in the line that ends a command
+_NAMES = re.compile(rb"(?i)(?:\*(?: [0-9]+)?|[A-Z]+[0-9]+) (?:(?:OK|NO|BAD|BYE|PREAUTH) \[)?[A-Z-]+")
 
 
 def _request(name: str):
@@ -74,8 +76,7 @@ def _request(name: str):
 
     @functools.wraps(method)
     def request(self, *args, **kwargs):
-        # Callers look for warnings under NO. imaplib reads only the capital letters of a name such as No,
-        # and keeps what it does not know until the next select.
+        # Callers look for warnings under NO. imaplib keeps the other kinds until the next select.
         for kind in _WARNINGS:
             self.untagged_responses.pop(kind, None)
         try:
@@ -109,6 +110,12 @@ class Connection(imaplib.IMAP4_SSL):
     select = _request("select")
     status = _request("status")
     uid = _request("uid")
+
+    def readline(self):
+        # A server may write these names in small letters too, but imaplib then drops or misreads the line
+        line = super().readline()
+        names = _NAMES.match(line)
+        return names[0].upper() + line[names.end() :] if names else line
 
 
 def connect(host: str, port: int = DEFAULT_PORT) -> Connection:
@@ -207,9 +214,17 @@ def _reported_size(data, index) -> int | None:
 
 
 def _fetched_uid(answer: bytes) -> int | None:
-    """The UID in a line of a FETCH answer."""
-    match = re.search(rb"\bUID (\d+)", live_imap.without_flags(answer))
-    return int(match[1]) if match else None
+    """The UID in a FETCH answer, if it has exactly one."""
+    uids = re.findall(rb"(?<![^ (])UID (\d+)(?![^ )])", live_imap.without_flags(answer), re.IGNORECASE)
+    return int(uids[0]) if len(uids) == 1 else None
+
+
+def _literal_uid(data, index) -> int | None:
+    """The UID that comes with the literal at this index of a FETCH answer."""
+    rest = data[index + 1] if index + 1 < len(data) else None
+    # A server may send the UID after the literal instead. Another line starts the answer for another message.
+    own = isinstance(rest, bytes) and rest.startswith((b" ", b")"))
+    return _fetched_uid(data[index][0] + (rest if own else b""))
 
 
 @dataclass
@@ -285,7 +300,7 @@ class ImapProvider(EmailProvider):
         self._label_folders: list[str] = []
         self._download_folders: list[str] = []
         self._unconfirmed: list[str] = []  # Folders whose UIDs the last scan could not list or match with archived ids
-        self._headerless: list[str] = []  # Folders where it knows the UIDs, but the server refused message headers
+        self._incomplete: list[str] = []  # Folders where it knows the UIDs, but can lack messages or their headers
         self._cursor: dict[str, dict] = {}  # Folder -> its position after the last finished sync
         self._relisted_folders: set[str] = set()  # Rebuilt folders that the last scan listed in full
         self._seen: dict[tuple, list[dict]] = {}
@@ -422,9 +437,9 @@ class ImapProvider(EmailProvider):
         """Whether the folder in the ID no longer has the message."""
         return self._cleanup.has_left(message_id)
 
-    def find_copies(self, contents):
-        """Find where the server has messages with these contents now."""
-        return self._cleanup.find_copies(contents)
+    def find_copies(self, contents, message_ids=()):
+        """Find where the server has messages with these contents now. The IDs tell where they were."""
+        return self._cleanup.find_copies(contents, message_ids)
 
     def check_thread_protection(self, message_id: str) -> ThreadProtection:
         """Report the state of the Gmail conversation, or on other servers what Inbox and Drafts refer to."""
@@ -582,9 +597,11 @@ class ImapProvider(EmailProvider):
         if uidvalidity != known_validity:
             self._relisted_folders.add(folder)
 
-        uids = self._search_uids(folder)
+        uids = self._list_uids(folder)
         if uids is None:
             return []
+        if folder in self._incomplete:
+            return uids
 
         self._watermarks[folder] = {"max_uid": max(uids, default=0), "uidvalidity": uidvalidity or known_validity}
         return uids
@@ -615,15 +632,48 @@ class ImapProvider(EmailProvider):
         store a new position for that folder, or its mail is never listed.
         """
         try:
-            status, data = self._conn.uid("search", None, criterion)
-        except imaplib.IMAP4.error:  # The server answered BAD, not NO
-            status = "BAD"
-        if status == "OK":
-            return [int(uid) for uid in data[0].split()] if data[0] else []
+            return self._search(criterion)
+        except imaplib.IMAP4.error:
+            pass
         if folder not in self._unconfirmed:
             self._unconfirmed.append(folder)
         print(f"  Could not check {printable(folder)}: the server refused to search it. The next run checks it again.")
         return None
+
+    def _search(self, criterion: str) -> list[int]:
+        """The UIDs that a search of the selected folder finds, or an error if the server refuses it."""
+
+        def search(part):
+            status, data = self._conn.uid("search", None, part)
+            if status != "OK":
+                raise imaplib.IMAP4.error(f"SEARCH {part} failed")
+            return [int(uid) for uid in data[0].split()] if data and data[0] else []
+
+        return live_imap.search_in_parts(self._conn, criterion, search)
+
+    def _list_uids(self, folder: str, first: int = 1) -> list[int] | None:
+        """The UIDs in the selected folder from the first one on, or None after a failure as in _search_uids.
+
+        If a search comes with a warning, it can lack messages. The count of the folder shows whether a list of
+        all messages is complete. Without that proof, the caller must not store a new position for the folder.
+        """
+        list_all = first <= 1 or live_imap.range_is_long(self._conn, first)
+        uids = self._search_uids(folder, "ALL" if list_all else f"UID {first}:*")
+        if uids is not None and self._conn.untagged_responses.get("NO"):
+            every = uids if list_all else self._search_uids(folder)
+            if every is None:
+                return None
+            if live_imap.lists_all(self._conn, every):
+                uids = []  # A message that is only in the range arrived since. Others before it can be missing
+            elif folder not in self._incomplete:
+                self._incomplete.append(folder)
+                print(
+                    f"  Could not check all of {printable(folder)}: the server gave a warning with the search. "
+                    "The next run checks it again."
+                )
+            uids = sorted({*uids, *every})
+        # A range up to * also finds the last message if that is older
+        return uids and [uid for uid in uids if uid >= first]
 
     def _enumerate_excluded(self, all_mail: str) -> frozenset[str]:
         """Composite ids in All Mail that a transient excluded role holds now.
@@ -656,11 +706,11 @@ class ImapProvider(EmailProvider):
         ids: set[str] = set()
         for role in sorted(wanted):
             criterion = _ALL_MAIL_ROLE_SEARCH[role]
-            status, data = self._conn.uid("search", None, criterion)
-            if status != "OK":
-                raise RuntimeError(f"Cannot determine which messages are in {role}: SEARCH {criterion} failed")
-            if data and data[0]:
-                ids.update(self._composite_id(all_mail, int(uid)) for uid in data[0].split())
+            try:
+                uids = self._search(criterion)
+            except imaplib.IMAP4.error as error:
+                raise RuntimeError(f"Cannot determine which messages are in {role}: {error}") from error
+            ids.update(self._composite_id(all_mail, uid) for uid in uids)
 
         return frozenset(ids)
 
@@ -672,16 +722,25 @@ class ImapProvider(EmailProvider):
         would forget it.
 
         A failed SEARCH raises: reading it as "all deleted" would drop
-        messages that were only filed, and nothing would list them again.
+        messages that were only filed, and nothing would list them again. If
+        the SEARCH comes with a warning, the next run asks again for each
+        message that it can have missed.
         """
         select_data = self._open_folder(all_mail)
         if select_data is None:
             raise RuntimeError(f"Cannot select folder: {all_mail}")
         self._read_uidvalidity(all_mail, select_data)
-        status, data = self._conn.uid("search", None, "ALL")
-        if status != "OK" or not data or data[0] is None:
+        try:
+            uids = self._search("ALL")
+        except imaplib.IMAP4.error as error:
+            raise RuntimeError(f"Cannot determine which messages are still in {all_mail}") from error
+        complete = live_imap.lists_all(self._conn, uids)
+        if not uids and not complete:
             raise RuntimeError(f"Cannot determine which messages are still in {all_mail}")
-        return ids & {self._composite_id(all_mail, int(uid)) for uid in data[0].split()}
+        found = ids & {self._composite_id(all_mail, uid) for uid in uids}
+        if self._conn.untagged_responses.get("NO") and not complete:
+            self._excluded_ids |= ids - found
+        return found
 
     def _get_copies(self, folder: str, uids: list[int]) -> dict[int, _ServerCopy]:
         """Fetch what identifies each message of a batch of UIDs.
@@ -710,8 +769,8 @@ class ImapProvider(EmailProvider):
                 status = "BAD"
             if status != "OK":
                 self._watermarks.pop(folder, None)
-                if folder not in self._headerless:
-                    self._headerless.append(folder)
+                if folder not in self._incomplete:
+                    self._incomplete.append(folder)
                     print(
                         f"  Could not check {printable(folder)}: the server refused to send message headers. "
                         "The next run checks it again."
@@ -726,7 +785,7 @@ class ImapProvider(EmailProvider):
                 # these up by UID, and on servers where the two differ (any
                 # mailbox with deletions) a seq-keyed map silently misses every
                 # message, which loses cross-folder dedup and labels.
-                uid = _fetched_uid(item[0])
+                uid = _literal_uid(data, index)
                 if uid is None or not item[1]:
                     continue
                 size = _reported_size(data, index)
@@ -1171,13 +1230,11 @@ class ImapProvider(EmailProvider):
                 all_mail_rebuilt = all_mail_rebuilt or folder == all_mail
 
             # Search for UIDs > old_max_uid
-            all_uids = self._search_uids(folder, f"UID {old_max_uid + 1}:*" if old_max_uid > 0 else "ALL")
+            all_uids = self._list_uids(folder, old_max_uid + 1)
             if all_uids is None:
                 if folder_state:
                     new_state[folder] = folder_state
                 continue
-            # Filter out the boundary UID (IMAP search is inclusive)
-            all_uids = [uid for uid in all_uids if uid > old_max_uid]
 
             if all_uids:
                 if all_mail and folder == all_mail:
@@ -1194,10 +1251,10 @@ class ImapProvider(EmailProvider):
                     copies = self._get_copies(folder, all_uids)
                     for uid in all_uids:
                         self._add_candidate(seen, new_ids, folder, uid, copies.get(uid), folder in downloadable)
-                if folder in self._headerless:
-                    if folder_state:
-                        new_state[folder] = folder_state
-                    continue
+            if folder in self._incomplete:
+                if folder_state:
+                    new_state[folder] = folder_state
+                continue
 
             # From the UIDs listed above, for the reason in _get_folder_uids
             new_state[folder] = {
@@ -1273,7 +1330,7 @@ class ImapProvider(EmailProvider):
         self._download_folders = download_folders
         self._current_validity = {}
         self._unconfirmed = []
-        self._headerless = []
+        self._incomplete = []
         self._relisted_folders = set()
         self._seen = {}
         self._sizes = {}
@@ -1302,7 +1359,7 @@ class ImapProvider(EmailProvider):
     @property
     def uncertain_folders(self) -> list[str]:
         """The folders that the last scan could not check in full, so their labels are not certain."""
-        return list(dict.fromkeys(self._unconfirmed + self._headerless))
+        return list(dict.fromkeys(self._unconfirmed + self._incomplete))
 
     @property
     def unchecked_folders(self) -> list[str]:
@@ -1536,7 +1593,7 @@ class ImapProvider(EmailProvider):
                 unproven = {}  # Checked last, so that a lost connection does not cost the other messages
                 for index, item in enumerate(data):
                     if isinstance(item, tuple) and len(item) == 2:
-                        uid = _fetched_uid(item[0])
+                        uid = _literal_uid(data, index)
                         if uid is not None:
                             mid = uid_map.get(uid)
                             if mid:

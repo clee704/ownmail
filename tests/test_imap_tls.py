@@ -17,7 +17,7 @@ from ownmail.cli import cmd_setup
 from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
 from ownmail.providers.base import ConnectionLost
 from ownmail.providers.imap import ImapProvider, connect
-from ownmail.providers.live_imap import CUT_SHORT, _message_id, read_messages
+from ownmail.providers.live_imap import CUT_SHORT, _all_uids, _has_warning, _message_id, _select, read_messages
 
 PASSWORD = "synthetic-app-password"
 
@@ -343,20 +343,23 @@ def test_closes_the_socket_after_a_refused_login(server_for, authority, provider
     assert opened[0].sock.fileno() == -1
 
 
-@pytest.mark.parametrize(
-    "nothing,status",
-    [
-        (b"* SEARCH\r\n", "trashed"),
-        (b"* SEARCH\r\n* NO Some messages could not be searched\r\n", "denied"),
-        (b"", "trashed"),  # As iCloud answers; the count then shows that nothing was found
-    ],
-)
-@pytest.mark.parametrize("move", [True, False])
-def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, move, nothing, status):
-    server = server_for(_certificate("localhost", authority))
+_MOVE, _COPY = b'UID MOVE 5 "Deleted Messages"', b'UID COPY 5 "Deleted Messages"'
+_LAST_CHECK = b"UID FETCH 5 (UID FLAGS)"
+_STORE, _EXPUNGE = b"UID STORE 5 +FLAGS.SILENT (\\Deleted)", b"UID EXPUNGE 5"
+
+
+def _clean_up(server, *, move, nothing=b"* SEARCH\r\n", added=(None, b"")):
+    """Move one message. Return the result, and the commands that changed something.
+
+    The server adds the second part of added to its answer to the command in the first part.
+    """
     erased = False
 
     def answer(command):
+        lines = ordinary(command)
+        return added[1] + lines if command == added[0] else lines
+
+    def ordinary(command):
         nonlocal erased
         if command == b"UID SEARCH UID 5":
             return (nothing if erased else b"* SEARCH 5\r\n") + b"TAG OK done\r\n"
@@ -378,6 +381,7 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
             b'EXAMINE "Archive"': b"* 1 EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK [READ-ONLY] done\r\n",
             b"UID FETCH 5 (UID FLAGS)": b"* 1 FETCH (UID 5 FLAGS (\\Seen))\r\nTAG OK done\r\n",
             b'UID COPY 5 "Deleted Messages"': b"TAG OK [COPYUID 20 5 9] done\r\n",
+            b"UID STORE 5 +FLAGS.SILENT (\\Deleted)": b"TAG OK done\r\n",
         }.get(command)
 
     server.answer = answer
@@ -386,20 +390,109 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
     provider = ImapProvider("alice@example.com", keychain, host="localhost", port=server.port, allow_cleanup=True)
     provider.authenticate()
     try:
-        assert provider.trash_message(_message_id("Archive", "10", 5), None).status == status
+        result = provider.trash_message(_message_id("Archive", "10", 5), None)
     finally:
         provider.close()
     sent = [line.split(b" ", 1)[1].strip() for line in server.received]
-    changes = [
+    return result, [
         line
         for line in sent
         if line.startswith((b"UID MOVE", b"UID COPY", b"UID STORE", b"UID EXPUNGE", b"EXPUNGE", b"CLOSE"))
     ]
-    assert changes == (
-        [b'UID MOVE 5 "Deleted Messages"']
-        if move
-        else [b'UID COPY 5 "Deleted Messages"', b"UID STORE 5 +FLAGS.SILENT (\\Deleted)", b"UID EXPUNGE 5"]
-    )
+
+
+@pytest.mark.parametrize(
+    "nothing,status",
+    [
+        (b"* SEARCH\r\n", "trashed"),
+        (b"* SEARCH\r\n* NO Some messages could not be searched\r\n", "denied"),
+        (b"", "trashed"),  # As iCloud answers; the count then shows that nothing was found
+    ],
+)
+@pytest.mark.parametrize("move", [True, False])
+def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, move, nothing, status):
+    server = server_for(_certificate("localhost", authority))
+    result, changes = _clean_up(server, move=move, nothing=nothing)
+    assert result.status == status
+    assert changes == ([_MOVE] if move else [_COPY, _STORE, _EXPUNGE])
+
+
+@pytest.mark.parametrize(
+    "command,line,move,status,sent",
+    [
+        (b'SELECT "Archive"', b"* OK [UIDVALIDITY 11] now", True, "held", []),
+        (_LAST_CHECK, b"* OK [UIDVALIDITY 10] now", True, "trashed", [_MOVE]),  # The same number changes nothing
+        (_LAST_CHECK, b"* OK [UIDVALIDITY 11] now", True, "held", []),
+        (_LAST_CHECK, b"* No [UidValidity 11] now", True, "held", []),
+        (_COPY, b"* OK [UIDVALIDITY 11] now", False, "denied", [_COPY]),
+        (_STORE, b"* OK [UIDVALIDITY 11] now", False, "denied", [_COPY, _STORE]),
+    ],
+)
+def test_cleanup_stops_when_the_server_announces_a_rebuilt_folder(
+    server_for, authority, command, line, move, status, sent
+):
+    """The UID can then name another message."""
+    server = server_for(_certificate("localhost", authority))
+    added = command, line + b"\r\n"
+    result, changes = _clean_up(server, move=move, added=added)
+    assert (result.status, changes) == (status, sent)
+
+
+@pytest.mark.parametrize(
+    "line,name,value",
+    [
+        (b"* 3 Exists", "EXISTS", b"3"),
+        (b"* 1 EXpunge", "EXPUNGE", b"1"),
+        (b"* ok [uidnext 7] next", "UIDNEXT", b"7"),
+        (b"* No [Alert] Look at this", "ALERT", b""),
+        (b"TAG ok [UidValidity 11] done", "UIDVALIDITY", b"11"),
+        (b"* status [Work]/Mail (MESSAGES 3)", "STATUS", b"[Work]/Mail (MESSAGES 3)"),  # A folder name
+    ],
+)
+def test_names_in_small_letters_are_read(server_for, authority, provider_for, line, name, value):
+    server = server_for(_certificate("localhost", authority))
+    body = b"* 1 expunge\r\n"  # The contents of a message stay as they are
+    answer = b"* 1 fetch (UID 5 BODY[] {%d}\r\n%s)\r\n" % (len(body), body) + line + b"\r\n"
+    server.answer = {
+        b"UID FETCH 5 (BODY.PEEK[])": answer + (b"" if line.startswith(b"TAG") else b"TAG Ok done\r\n")
+    }.get
+    provider = provider_for(server)
+    provider.authenticate()
+    provider._conn.select("First", readonly=True)
+    status, data = provider._conn.uid("fetch", "5", "(BODY.PEEK[])")
+    assert (status, data[0][1]) == ("OK", body)
+    assert provider._conn.untagged_responses[name][-1] == value
+
+
+def test_cleanup_holds_a_message_that_becomes_a_draft_during_the_last_check(server_for, authority):
+    server = server_for(_certificate("localhost", authority))
+    added = _LAST_CHECK, b"* 1 FETCH (FLAGS (\\Draft))\r\n"
+    result, changes = _clean_up(server, move=True, added=added)
+    assert (result.status, changes) == ("held", [])
+
+
+@pytest.mark.parametrize("warned", [False, True])
+def test_folder_with_more_uids_than_imaplib_reads_in_one_line_is_searched(server_for, authority, provider_for, warned):
+    server = server_for(_certificate("localhost", authority))
+    count, top = 100_000, 4_294_967_295  # The highest UIDs, so that one line would have 1.1 million bytes
+
+    def answer(command):
+        if command.startswith(b"EXAMINE"):
+            return b"* %d EXISTS\r\n* OK [UIDVALIDITY 10] ok\r\nTAG OK done\r\n" % count
+        if command.startswith(b"UID SEARCH"):
+            first, _, last = command.split()[2].partition(b":")
+            first, last = (int(first), count if last == b"*" else int(last)) if last else (1, count)
+            uids = b" ".join(b"%d" % (top - count + number) for number in range(first, last + 1))
+            warning = b"* NO Look at this\r\n" if warned and first == 1 else b""
+            return b"* SEARCH " + uids + b"\r\n" + warning + b"TAG OK done\r\n"
+
+    server.answer = answer
+    provider = provider_for(server)
+    provider.authenticate()
+    _select(provider, "Archive")
+    assert _all_uids(provider) == list(range(top - count + 1, top + 1))
+    assert _has_warning(provider) is warned
+    assert len(provider._get_folder_uids("Archive")) == count
 
 
 @pytest.mark.parametrize("warning", [b"NO", b"No", b"BAD", b"BAd", b"Bad", b"OK [CORRUPTION]"])

@@ -25,7 +25,8 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
 
     def __init__(self, provider):
         super().__init__(provider)
-        self._size = 0  # What All Mail had when it was last opened
+        self._shown = None  # The UIDVALIDITY, size and next UID of All Mail when it was last opened
+        self._moved = False  # Whether cleanup moved a message since then
 
     def verify(self):
         """Require Gmail's extensions and an All Mail folder that shows every message."""
@@ -35,7 +36,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         missing = {"X-GM-EXT-1", "MOVE"} - features
         if missing:
             raise LiveLookupError(f"Gmail does not list the features that cleanup needs: {', '.join(sorted(missing))}")
-        folders = live_imap._folders(self._provider)
+        folders = self._list_folders()
         imap_cleanup.check_folders(folders)
         self._open(_all_mail(folders))
         self._features = features
@@ -44,7 +45,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         """Complete a ThreadProtection with the state of every message in the Gmail conversation."""
         provider = self._provider
         folder, validity, uid = live_imap._locator(result.message_id)
-        folders = live_imap._folders(provider)
+        folders = self._list_folders()
         imap_cleanup.check_folders(folders)
         if folder != _all_mail(folders):
             return replace(result, reason="Only the copy in All Mail can be moved")
@@ -73,7 +74,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         # These folders also find a member that All Mail does not show
         for name, other in folders.items():
             if imap_cleanup.is_active(other) and not other.roles & {roles.TRASH, roles.SPAM}:
-                live_imap._select(provider, name)
+                self._open_folder(name)
                 if self._search(conversation):
                     return replace(result, active=True, reason=_ACTIVE)
         return replace(result, complete=True, reason=None)
@@ -96,13 +97,14 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
         # The folders show what happened, also when Gmail reported a failure
         identity = f"X-GM-MSGID {int(message.identity_token.removeprefix('gmail:'), 16)}"
         try:
-            live_imap._select(self._provider, trash)
+            self._open_folder(trash)
             in_trash = self._search(identity)
-            live_imap._select(self._provider, folder)
+            self._open_folder(folder)
             left = self._search(identity)
         except LiveLookupError:
             return "denied", "The result of the move could not be checked"
         if in_trash and not left:
+            self._moved = True
             return "trashed", None
         if left == [uid] and not in_trash:
             return "uncertain", "Gmail did not move the message"
@@ -116,19 +118,22 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
 
     def _open(self, all_mail):
         """Open All Mail and return its UIDVALIDITY, unless an account setting can hide messages."""
-        validity = live_imap._select(self._provider, all_mail)
+        validity = self._open_folder(all_mail)
+        following = self._next_uid()
         count = self._provider._conn.response("EXISTS")[1][-1]
         if not isinstance(count, bytes) or not count.isdigit():
             raise LiveLookupError("Gmail did not report the size of All Mail")
         size = int(count)
-        # A run's own move can bring All Mail down to one of these sizes
-        if size in FOLDER_SIZE_LIMITS and size not in (self._size, self._size - 1):
+        # A run's own move can bring All Mail down to one of these sizes. With the same next UID, no mail arrived
+        # since then that a limit could hide.
+        own = following and self._shown == (validity, size + self._moved, following)
+        if size in FOLDER_SIZE_LIMITS and not own:
             raise LiveLookupError(
                 f"All Mail has exactly {size} messages, which is one of Gmail's folder size limits, so messages "
                 "can be hidden. In Gmail, open Settings > Forwarding and POP/IMAP and turn off the folder size "
                 "limit. If it is off, try again when All Mail has another size"
             )
-        self._size = size
+        self._shown, self._moved = (validity, size, following), False
         return validity
 
     def _search(self, criterion):

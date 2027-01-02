@@ -23,12 +23,6 @@ _HEADERS = re.compile(rb"\bBODY\[HEADER\.FIELDS \(([^)]*)\)\] \{([0-9]+)\}$", re
 _NO_HEADERS = re.compile(rb'(.*\bBODY\[HEADER\.FIELDS \([^)]*\)\] )""(.*)', re.IGNORECASE | re.DOTALL)
 
 
-def _has_alert(conn):
-    """Whether the server sent an alert. imaplib keeps the code only if it is in capitals."""
-    lines = conn.untagged_responses.get("OK", [])
-    return "ALERT" in conn.untagged_responses or any(b"[ALERT]" in line.upper() for line in lines)
-
-
 class ImapCleanup:
     """Cleanup requests over one connection, and what they already learned about the server."""
 
@@ -38,8 +32,10 @@ class ImapCleanup:
         self._identifiers = {}  # Folder -> (UIDVALIDITY, {uid: identifiers}) of its Active mail
         self._checked = {}  # Ordinary folder -> when its flags were last searched
         self._listed = {}  # Folder -> when is_absent last listed it, and its UIDVALIDITY, next UID and UIDs then
-        self._uids = {}  # Folder -> its UIDVALIDITY and UIDs when has_left first asked about it
+        self._uids = {}  # Folder -> its UIDVALIDITY, next UID and UIDs when has_left last listed it
         self._places = None  # What _traits returns -> IDs of the messages with it, and the folders not read
+        self._places_state = None, {}  # What _folder_state said then, and the UIDVALIDITY and next UID of each folder
+        self._followed = {}  # Folder and UIDVALIDITY -> the UID after the highest one that find_copies was asked about
         self._digests = {}  # ID -> SHA-256 of the messages that find_copies read
         self.unread = set()  # Folders that has_left or find_copies could not list
 
@@ -86,23 +82,27 @@ class ImapCleanup:
             folders = live_imap._folders(self._provider)
         except imaplib.IMAP4.error as error:
             raise LiveLookupError("The IMAP server refused the folder list") from error
-        if self._provider._conn.untagged_responses.get("NO"):
-            raise LiveLookupError("The IMAP server gave a warning with the folder list, so a folder can be missing")
+        if live_imap._has_warning(self._provider):
+            raise LiveLookupError(live_imap._FOLDERS_WARNED)
         return folders
 
     def _list_messages(self, folder):
         """Return the UIDVALIDITY of a folder and the UIDs of all its messages."""
-        return live_imap._select(self._provider, folder), self._all_uids()
+        return self._open_folder(folder), self._all_uids()
+
+    def _open_folder(self, folder, *, readonly=True):
+        """Open a folder and return its UIDVALIDITY, unless the server gives a warning."""
+        return live_imap._select(self._provider, folder, readonly=readonly, complete=True)
 
     def _all_uids(self, criterion="ALL"):
         """Return the UIDs of all messages in the open folder."""
         provider = self._provider
-        uids = live_imap._uids(provider, criterion, complete=True)
+        uids = live_imap._all_uids(provider, criterion, complete=True)
         # Mail can arrive during the search, so use the latest count. It proves nothing if
         # mail was also erased, because the list can then have a UID that is gone.
-        count = provider._conn.response("EXISTS")[1][-1]
+        count = live_imap.number(provider._conn.response("EXISTS")[1][-1])
         erased = provider._conn.response("EXPUNGE")[1] != [None]
-        if erased or not isinstance(count, bytes) or not count.isdigit() or len(uids) < int(count):
+        if erased or count is None or len(uids) < count:
             raise LiveLookupError("IMAP search is incomplete")
         return uids
 
@@ -110,7 +110,7 @@ class ImapCleanup:
         if is_active(state):
             validity, uids = self._list_messages(folder)
         else:
-            validity = live_imap._select(self._provider, folder)
+            validity = self._open_folder(folder)
             uids = self._flagged_uids(folder, validity, state)
         known_validity, known = self._identifiers.get(folder, (None, {}))
         if known_validity != validity:
@@ -129,12 +129,13 @@ class ImapCleanup:
         if uids is not None:
             return uids
         uids = []
-        for message in live_imap._folder_messages(provider, folder, state, complete=True):
+        listed, present = self._list_messages(folder)
+        for message in live_imap._metadata_messages(provider, folder, listed, state, present):
             if isinstance(message, Exception):
                 raise message
             if message.state not in {"eligible", "discarded"}:
                 uids.append(live_imap._locator(message.message_id)[2])
-        if live_imap._select(provider, folder) != validity:
+        if {listed, self._open_folder(folder)} != {validity}:
             raise LiveLookupError("IMAP UIDVALIDITY changed during state checks")
         return uids
 
@@ -149,6 +150,7 @@ class ImapCleanup:
             status, data = self._provider._conn.uid("fetch", ",".join(map(str, batch)), fields)
             if status != "OK" or not isinstance(data, list) or self._provider._conn.untagged_responses.get("NO"):
                 raise LiveLookupError("IMAP fetch failed")
+            live_imap.require_same_uids(self._provider)
             for index, item in enumerate(data):
                 # A server may send the UID after the headers instead
                 rest = data[index + 1] if index + 1 < len(data) and isinstance(data[index + 1], bytes) else b""
@@ -190,18 +192,18 @@ class ImapCleanup:
     def _list_again(self, folder):
         conn = self._provider._conn
         validity = live_imap._select(self._provider, folder)
-        warned = "NO" in conn.untagged_responses or _has_alert(conn)
-        count = conn.untagged_responses.get("EXISTS", [None])[-1]
+        warned = "NO" in conn.untagged_responses or "ALERT" in conn.untagged_responses
+        count = live_imap.announced(conn, "EXISTS")
         # Mail that arrives from now on gets this UID or a higher one
-        following = conn.untagged_responses.get("UIDNEXT", [None])[-1]
-        if warned or not all(isinstance(number, bytes) and number.isdigit() for number in (count, following)):
+        following = live_imap.announced(conn, "UIDNEXT")
+        if warned or count is None or following is None:
             return
         # If the next UID is 1, the folder never had a message
-        if int(following) > 1 and int(count) * (len(following) + 1) <= SEARCH_BYTES:
+        if following > 1 and count * (len(str(following)) + 1) <= SEARCH_BYTES:
             # Mail that arrives before the search could make the answer too long, so the range leaves it out
-            uids = self._all_uids(f"UID 1:{int(following) - 1}")
-            if not _has_alert(conn):
-                self._listed[folder] = time.monotonic(), validity, int(following), set(uids)
+            uids = self._all_uids(f"UID 1:{following - 1}")
+            if "ALERT" not in conn.untagged_responses:
+                self._listed[folder] = time.monotonic(), validity, following, set(uids)
 
     def has_left(self, message_id):
         """Whether the folder no longer has the message. No if it was rebuilt or, as unread tells, not read."""
@@ -209,25 +211,52 @@ class ImapCleanup:
         folder, validity, uid = live_imap._locator(message_id)
         if folder not in provider._live_folders:
             return True
-        if folder not in self._uids:
+        current, following, uids = self._uids.get(folder, (validity, 0, ()))
+        if current == validity and uid >= following:  # The message can have arrived after the last listing
             try:
-                validity_now, uids = self._list_messages(folder)
-                self._uids[folder] = validity_now, set(uids)
+                current, uids = self._list_messages(folder)
+                self._uids[folder] = current, self._next_uid([uid, *uids]), set(uids)
             except (LiveLookupError, imaplib.IMAP4.error):
-                self._uids[folder] = None, ()
+                self._uids[folder] = None, 0, ()
                 self.unread.add(folder)
-        current, uids = self._uids[folder]
+            current, _, uids = self._uids[folder]
         return current == validity and uid not in uids
 
-    def find_copies(self, contents):
+    def _next_uid(self, uids=()):
+        """The next UID of the open folder that the server announced or, if it is higher, that follows from these."""
+        return max(live_imap.announced(self._provider._conn, "UIDNEXT") or 0, *(uid + 1 for uid in uids), 0)
+
+    def _folder_state(self):
+        """List the folders. Return them, and all that decides which of them find_copies searches."""
+        folders = self._list_folders()
+        return folders, (folders, self._provider._status_folders)
+
+    def _is_newer(self, folder, validity, uid):
+        """Whether a message can have arrived after the headers were listed."""
+        listed = self._places_state[1].get(folder)
+        if listed and (int(validity or listed[0]), uid) < listed:
+            return False
+        # A list that was made for a message with a higher UID is also new enough for this one
+        return uid >= self._followed.get((folder, validity), 0)
+
+    def _list_places_for(self, message_ids):
+        """List all folders, or keep the last list if the folders are the same and no message is newer."""
+        origins = list(filter(None, map(live_imap.locate, message_ids)))
+        changed = self._places is None or self._folder_state()[1] != self._places_state[0]
+        if changed or any(self._is_newer(*origin) for origin in origins):
+            self._places = self._list_places()
+        for folder, validity, uid in origins:
+            self._followed[folder, validity] = max(uid + 1, self._followed.get((folder, validity), 0))
+        return self._places
+
+    def find_copies(self, contents, message_ids=()):
         """Look for messages with exactly these contents in every folder except Trash, Junk and views.
 
+        The IDs tell where the messages were. A list of headers from before they arrived there is not used.
         Return, for each of them, the messages and the names of the folders that could not be listed.
         An error takes the place of a message that has the same headers and could not be read.
         """
-        if self._places is None:
-            self._places = self._list_places()
-        places, unread = self._places
+        places, unread = self._list_places_for(message_ids)
         digests = [hashlib.sha256(raw).digest() for raw in contents]
         candidates = [places.get(_traits(raw), []) for raw in contents]
         current = self._read_same(dict.fromkeys(sum(candidates, [])), dict(zip(digests, contents)))
@@ -269,13 +298,15 @@ class ImapCleanup:
         """List all messages once by headers that are equal if the contents are."""
         provider = self._provider
         for _ in range(2):  # All again if a folder fails, because a message can have moved to one listed before
-            places, unread = {}, set()
-            for folder, state in self._list_folders().items():
+            places, unread, listed = {}, set(), {}
+            folders, state_then = self._folder_state()
+            for folder, state in folders.items():
                 # A folder with a name such as All Mail can also be an ordinary one
                 if state.roles & {roles.TRASH, roles.SPAM} or state.marked_all or folder in provider._status_folders:
                     continue
                 try:
                     validity, uids = self._list_messages(folder)
+                    listed[folder] = int(validity), self._next_uid(uids)
                     found = self._fetch_headers(uids, f"{_LINK_HEADERS} DATE", _traits)
                 except (LiveLookupError, imaplib.IMAP4.error):
                     unread.add(folder)
@@ -285,6 +316,7 @@ class ImapCleanup:
             if not unread:
                 break
         self.unread |= unread
+        self._places_state = state_then, listed
         return places, unread
 
     def select_for_move(self, message_id):
@@ -293,14 +325,15 @@ class ImapCleanup:
         folder, validity, uid = live_imap._locator(message_id)
         check_folders(provider._live_folders)
         try:
-            if live_imap._select(provider, folder, readonly=False) != validity:
+            if self._open_folder(folder, readonly=False) != validity:
                 raise LiveLookupError("IMAP UIDVALIDITY changed; prior identity is unverified")
         except imaplib.IMAP4.readonly as error:
             raise LiveLookupError("The IMAP server does not allow changes in this folder") from error
         state = provider._live_folders[folder]
-        current = live_imap._fetch_many(provider, folder, validity, [uid], state)[uid]
+        current = live_imap._fetch_many(provider, folder, validity, [uid], state, final=True)[uid]
         if isinstance(current, Exception):
             raise current
+        live_imap.require_same_uids(provider)
         if current.state != "eligible":
             raise LiveLookupError("Server message is Active, discarded, or unconfirmed")
         return current
@@ -329,8 +362,18 @@ class ImapCleanup:
                     "The IMAP server did not confirm the copy in Trash. Trash can have a copy, "
                     "and ownmail did not remove the original"
                 )
+            if self._is_rebuilt():
+                return "denied", (
+                    "The message was copied to Trash. Then the IMAP server rebuilt the folder, "
+                    "so ownmail did not remove the original"
+                )
             if conn.uid("store", str(uid), "+FLAGS.SILENT", r"(\Deleted)")[0] != "OK":
                 return "denied", "The message was copied to Trash, but the IMAP server did not remove the original"
+            if self._is_rebuilt():
+                return "denied", (
+                    "The message was copied to Trash. Then the IMAP server rebuilt the folder while ownmail "
+                    "marked the original as deleted, so check the folder for a message with this mark"
+                )
             # Without a UID, EXPUNGE erases every message that has the Deleted flag
             if conn.uid("expunge", str(uid))[0] != "OK":
                 return "denied", "The message was copied to Trash, but the original is only marked as deleted"
@@ -338,9 +381,17 @@ class ImapCleanup:
             return "denied", "The message was copied to Trash, but it can still be in its folder"
         return "trashed", None
 
+    def _is_rebuilt(self):
+        """Whether the UID can name another message now."""
+        try:
+            live_imap.require_same_uids(self._provider)
+        except LiveLookupError:
+            return True
+        return False
+
     def _is_gone(self, folder, validity, uid):
         try:
-            if live_imap._select(self._provider, folder) != validity:
+            if self._open_folder(folder) != validity:
                 return False
             return not live_imap._uids(self._provider, f"UID {uid}", complete=True)
         except LiveLookupError:

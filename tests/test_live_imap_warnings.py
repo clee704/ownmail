@@ -97,6 +97,57 @@ def test_account_that_warns_on_every_search_still_downloads(tmp_path, no_data):
     assert not third["active_complete"]
 
 
+def hide_folder(provider, name):
+    """Leave a folder out of the folder list, and warn about it."""
+    conn = provider._conn
+    original = conn.list
+
+    def list_folders():
+        status, rows = original()
+        conn.untagged_responses["NO"] = [b"Some folders could not be listed"]
+        return status, [row for row in rows if not row.endswith(f'"{name}"'.encode())]
+
+    conn.list = list_folders
+
+    def stop():
+        conn.list = original
+        conn.untagged_responses.pop("NO", None)
+
+    return stop
+
+
+def test_warned_folder_list_keeps_the_cached_mail_of_a_missing_folder_and_reads_the_others(tmp_path):
+    archive = EmailArchive(tmp_path / "archive")
+    provider = provider_for({"INBOX": [11], "Archive": [1]})
+    assert archive.backup(provider, active_downloads=True)["active_complete"]
+    saved = capture_state(archive, provider)
+    assert capture.load(saved).excluded
+
+    stop = hide_folder(provider, "INBOX")
+    provider._conn.folders["Archive"].append(2)
+    result = archive.backup(provider, active_downloads=True)
+    assert result["success_count"] == 1 and not result["active_complete"]
+    assert len(archive.active_cache().list_entries(provider.source_name, provider.account)) == 1
+    assert capture_state(archive, provider) == saved
+
+    stop()
+    provider._conn.folders["INBOX"] = []
+    assert archive.backup(provider, active_downloads=True)["active_complete"]
+    assert archive.active_cache().list_entries(provider.source_name, provider.account) == []
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_message_of_a_folder_that_a_warned_list_lacks_is_unconfirmed(saved):
+    provider = provider_for({"Projects": [1], "Archive": [2]})
+    hide_folder(provider, "Projects")
+    missing, listed = (
+        ["Projects:1", "Archive:2"] if saved else [_message_id("Projects", "10", 1), _message_id("Archive", "10", 2)]
+    )
+    messages = (provider.read_saved_messages if saved else provider.read_live_messages)([missing, listed])
+    assert isinstance(messages[missing], LiveLookupError)
+    assert messages[listed].raw.endswith(b"Body 2")
+
+
 def scheduled_account():
     provider = provider_for({"All Mail": [1, 2], "Scheduled": [1]}, gmail=True)
     provider._conn.attributes = {"All Mail": r"\All", "Scheduled": r"\Scheduled"}
@@ -113,6 +164,30 @@ def test_warned_search_cannot_make_a_scheduled_message_look_finished():
         return ("OK", [b""]) if hide else original(command, *args)
 
     provider._conn.uid = uid
+    assert all(isinstance(message, LiveLookupError) for message in provider.read_live_messages(ids).values())
+
+
+@pytest.mark.parametrize("when", ["opening", "search"])
+def test_scheduled_folder_with_a_message_that_the_server_did_not_list_proves_nothing(when):
+    provider, ids = scheduled_account()
+    conn = provider._conn
+    conn.folders["Scheduled"] = [] if when == "opening" else [2]
+    select, search = conn.select, conn.uid
+
+    def warned_select(folder, readonly):
+        answer = select(folder, readonly)
+        if when == "opening" and conn.selected == "Scheduled":
+            conn.untagged_responses["NO"] = [b"Not all loaded"]
+        return answer
+
+    def uid(command, *args):
+        conn.untagged_responses.pop("NO", None)  # As imaplib does before each command
+        if when == "search" and command == "search" and conn.selected == "Scheduled":
+            conn.untagged_responses["EXISTS"].append(b"2")  # The first message arrives
+            conn.untagged_responses["NO"] = [b"Not all searched"]
+        return search(command, *args)
+
+    conn.select, conn.uid = warned_select, uid
     assert all(isinstance(message, LiveLookupError) for message in provider.read_live_messages(ids).values())
 
 
