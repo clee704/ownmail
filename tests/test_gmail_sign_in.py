@@ -2,6 +2,7 @@
 
 import json
 import sys
+import traceback
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -11,6 +12,7 @@ import pytest
 import requests
 from google.auth.exceptions import RefreshError, TransportError
 from google.oauth2.credentials import Credentials
+from googleapiclient.discovery import build
 
 from ownmail.cli import main
 from ownmail.download_progress import FAILURE_REASONS
@@ -28,8 +30,8 @@ def credentials(name, year):
     return creds
 
 
-def answer(status, **body):
-    return MagicMock(status_code=status, headers={}, content=json.dumps(body).encode())
+def answer(status, text=None, **body):
+    return MagicMock(status_code=status, headers={}, content=(json.dumps(body) if text is None else text).encode())
 
 
 REVOKED = answer(400, error="invalid_grant", error_description="Token has been expired or revoked.")
@@ -82,7 +84,7 @@ def test_no_consent_without_a_terminal(sign_in, monkeypatch, saved):
     without_terminal(monkeypatch)
     if saved == "revoked early":
         sign_in.keychain.load_gmail_token.return_value = credentials("old", 2100)
-        sign_in.profile.side_effect = RefreshError("revoked")
+        sign_in.profile.side_effect = RefreshError("invalid_grant: revoked", {"error": "invalid_grant"})
     elif saved == "missing":
         sign_in.keychain.load_gmail_token.return_value = None
 
@@ -93,12 +95,22 @@ def test_no_consent_without_a_terminal(sign_in, monkeypatch, saved):
     sign_in.keychain.save_gmail_token.assert_not_called()
 
 
-@pytest.mark.parametrize("failure", [requests.ConnectionError("offline"), requests.Timeout("slow"), "server error"])
-def test_a_renewal_without_an_answer_keeps_the_token(sign_in, failure):
-    if failure == "server error":
-        sign_in.token_server.return_value = answer(503, error="backend_error")
-    else:
-        sign_in.token_server.side_effect = failure
+@pytest.mark.parametrize(
+    "result",
+    [
+        requests.ConnectionError("offline"),
+        requests.Timeout("slow"),
+        answer(503, error="backend_error"),
+        answer(503, "<html>Service unavailable</html>"),
+        answer(503, ""),
+        answer(504, "upstream request timeout"),
+        answer(502, "<html>Bad gateway</html>"),
+        answer(502, message="bad gateway"),
+    ],
+    ids=["offline", "slow", "503", "503 HTML", "503 empty", "504 text", "502 HTML", "502 JSON"],
+)
+def test_a_renewal_without_an_answer_keeps_the_token(sign_in, result):
+    sign_in.token_server.side_effect = [result] * 10
 
     with pytest.raises(ConnectionLost):
         sign_in.provider.authenticate()
@@ -122,10 +134,62 @@ def test_a_saved_token_that_cannot_be_checked_opens_no_consent(sign_in, failure)
 def test_consent_by_another_account_is_not_saved(sign_in, profile):
     sign_in.profile.return_value = profile
 
-    with pytest.raises(LiveLookupError, match=f"not for {ACCOUNT}"):
+    with pytest.raises(LiveLookupError, match="The sign-in was not saved") as refused:
         sign_in.provider.authenticate()
 
+    assert ACCOUNT in str(refused.value)
+    assert ((profile or {}).get("emailAddress") or "") in str(refused.value)
     sign_in.keychain.save_gmail_token.assert_not_called()
+
+
+@pytest.mark.parametrize("reason", ["no refresh token", "session control"])
+def test_a_token_that_cannot_be_renewed_needs_consent(sign_in, monkeypatch, reason):
+    """google-auth reports these two without an answer from Google, in the form that it uses for an error page."""
+    if reason == "no refresh token":
+        creds = credentials("old", 2100)
+        creds._refresh_token = None
+        sign_in.keychain.load_gmail_token.return_value = creds
+        sign_in.profile.side_effect = lambda: creds.refresh(None)
+        monkeypatch.setattr(sign_in.provider, "_run_oauth_flow", sign_in.consent)
+    else:
+        sign_in.token_server.return_value = answer(400, error="invalid_grant", error_subtype="invalid_rapt")
+
+    sign_in.provider.authenticate()
+
+    sign_in.consent.assert_called_once()
+
+
+@pytest.mark.parametrize("checked", ["saved token", "new sign-in"])
+@pytest.mark.parametrize("status,error", [(200, {}), (400, {"error": "invalid_grant"}), (502, {})])
+def test_the_answer_of_the_token_server_is_never_shown(sign_in, monkeypatch, capsys, checked, status, error):
+    """Gmail refuses the access token, and the renewal that follows gets an answer with a secret in it."""
+    if checked == "saved token":
+        sign_in.keychain.load_gmail_token.return_value = credentials("old", 2100)
+        without_terminal(monkeypatch)
+    monkeypatch.setattr(gmail, "build", build)
+    body = json.dumps({**error, "refresh_token": "raw-secret"}).encode()
+
+    def request(http, uri, *args, **kwargs):
+        renewal = uri.startswith("https://token.test")
+        return httplib2.Response({"status": str(status if renewal else 401)}), body if renewal else b"{}"
+
+    monkeypatch.setattr(httplib2.Http, "request", request)
+
+    with pytest.raises((LiveLookupError, ConnectionLost)) as failure:
+        sign_in.provider.authenticate()
+
+    shown = capsys.readouterr().out + "".join(traceback.format_exception(failure.value))
+    assert not any(secret in shown for secret in ("raw-secret", *SECRETS))
+    sign_in.keychain.save_gmail_token.assert_not_called()
+
+
+def test_only_the_time_limit_is_reported_as_one(sign_in):
+    sign_in.consent.side_effect = AttributeError("raw-secret")
+
+    with pytest.raises(LiveLookupError, match="without a usable answer") as failure:
+        sign_in.provider.authenticate()
+
+    assert "raw-secret" not in "".join(traceback.format_exception(failure.value))
 
 
 @pytest.mark.parametrize("failure", [ConnectionResetError(), httplib2.ServerNotFoundError()])
@@ -153,7 +217,7 @@ def test_consent_that_nobody_answers_ends_with_the_next_step(monkeypatch):
     monkeypatch.setattr(sys, "stdin", MagicMock(isatty=lambda: True))
     monkeypatch.setattr(cleanup_auth, "CONSENT_SECONDS", 0.01)
 
-    with patch("webbrowser.get") as browser, pytest.raises(LiveLookupError, match="Run the command again"):
+    with patch("webbrowser.get") as browser, pytest.raises(LiveLookupError, match="did not answer within"):
         gmail.GmailProvider(ACCOUNT, keychain).authenticate()
 
     browser.return_value.open.assert_called_once()

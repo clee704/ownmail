@@ -806,7 +806,9 @@ class TestGmailAuthenticate(_GmailFixture):
 
             service = MagicMock()
             mock_build.return_value = service
-            service.users.return_value.getProfile.return_value.execute.side_effect = RefreshError("revoked")
+            service.users.return_value.getProfile.return_value.execute.side_effect = RefreshError(
+                "invalid_grant: revoked", {"error": "invalid_grant"}
+            )
 
             keychain = MagicMock()
             creds = MagicMock()

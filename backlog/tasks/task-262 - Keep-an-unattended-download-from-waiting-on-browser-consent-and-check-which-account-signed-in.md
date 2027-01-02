@@ -6,7 +6,7 @@ title: >-
 status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
-updated_date: '2027-01-02 05:04'
+updated_date: '2027-01-02 05:28'
 labels:
   - security
   - gmail
@@ -46,4 +46,11 @@ The maintainer approved this change of the sign-in flow on 2027-01-01.
 - After consent, ownmail asks Gmail for the address and compares it without regard to case, with the function that cleanup uses. If the address differs or cannot be read, the token is not saved.
 - A token saved before this change is not compared with the configured account.
 - Tests use fakes. Nobody has run the flow against Google.
+
+Review fixes:
+
+- google-auth raises the same error for a gateway page as for a refused token, so ownmail asks for a new sign-in only when the answer names an OAuth error. Two cases carry no answer and are recognized by their text: a token without a refresh token, and an account whose organization requires a new sign-in.
+- Error text from the token server is never shown, also not with `--verbose`, because it can hold a token.
+- A refused sign-in names the address that Gmail shows.
+- The 5 minutes cover the wait for the browser to connect. A browser that connects and sends nothing can hold the sign-in longer; the person at the terminal can press Ctrl-C.
 <!-- SECTION:NOTES:END -->
