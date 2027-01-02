@@ -4,20 +4,24 @@ import base64
 import http.client
 import json
 import time
+import webbrowser
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime, timezone
 from urllib.parse import quote
 
-from google.auth.exceptions import RefreshError
+from google.auth.exceptions import RefreshError, TransportError
 from google.auth.transport.requests import Request
 from google_auth_oauthlib.flow import InstalledAppFlow
+from googleapiclient import http as google_http
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
 
 from ownmail import capture, roles
 from ownmail.live import LiveLookupError
 from ownmail.providers import cleanup_auth, live_gmail
-from ownmail.providers.base import EmailProvider, TrashResult
+from ownmail.providers.base import ConnectionLost, EmailProvider, TrashResult
+from ownmail.terminal import at_terminal
 from ownmail.thread_protection import ThreadProtection
 
 # Gmail API scopes - readonly access
@@ -50,6 +54,64 @@ def _thread_message_roles(message: dict, thread_id: str | None = None) -> frozen
     if not isinstance(labels, list) or any(not isinstance(label, str) or not label.strip() for label in labels):
         raise _InvalidThreadState("Malformed message labels")
     return frozenset(role for label in labels if (role := roles.role_for_gmail_label(label)))
+
+
+# The token errors of RFC 6749 section 5.2, and two that Google documents for a token that stopped working
+_REJECTIONS = frozenset(
+    {
+        "invalid_request",
+        "invalid_client",
+        "invalid_grant",
+        "unauthorized_client",
+        "unsupported_grant_type",
+        "invalid_scope",
+        "admin_policy_enforced",
+        "deleted_client",
+    }
+)
+_NO_ANSWER = "Google could not be reached to sign in to Gmail, or gave no usable answer. Try again later."
+
+
+def _is_rejection(error: RefreshError) -> bool:
+    """Whether a new sign-in is needed. google-auth raises the same error when an answer is unusable."""
+    if getattr(error, "retryable", False):  # Versions before 2.12 do not mark server errors
+        return False
+    answer = error.args[1] if len(error.args) > 1 else None
+    if isinstance(answer, dict):
+        code = answer.get("error")
+        return isinstance(code, str) and code in _REJECTIONS
+    # google-auth gives no answer with these two, and only the text tells them from the body of an error page.
+    return str(error).startswith(("Reauthentication is needed", "The credentials do not contain the necessary fields"))
+
+
+@contextmanager
+def _lost_connection(creds):
+    """Report a request that got no usable answer as a lost connection, which says nothing about the token.
+
+    The cause is left out, because its text can hold the whole answer of the token server.
+    """
+    try:
+        yield
+    except HttpError as error:
+        if error.resp.status < 500 and error.resp.status != 429:
+            if any(secret and secret in str(error) for secret in (creds.token, creds.refresh_token)):
+                raise LiveLookupError(f"Gmail refused the sign-in with HTTP status {error.resp.status}") from None
+            raise
+        raise ConnectionLost("Gmail cannot answer at the moment. Try again later.") from None
+    except (
+        RefreshError,
+        TransportError,
+        google_http.httplib2.HttpLib2Error,
+        http.client.HTTPException,
+        OSError,
+        # google-auth reads an answer without checking its form
+        TypeError,
+        AttributeError,
+        ValueError,
+    ) as error:
+        if isinstance(error, RefreshError) and _is_rejection(error):
+            raise
+        raise ConnectionLost(_NO_ANSWER) from None
 
 
 class GmailProvider(EmailProvider):
@@ -162,9 +224,7 @@ class GmailProvider(EmailProvider):
     def verify_cleanup_account(self) -> None:
         """Verify the current account without changing credentials or consent."""
         try:
-            profile = self._service.users().getProfile(userId="me", fields="emailAddress").execute()
-            address = profile.get("emailAddress") if isinstance(profile, dict) else None
-            if not isinstance(address, str) or not address or address.casefold() != self.account.casefold():
+            if cleanup_auth.account_problem(cleanup_auth.signed_in_address(self._service), self.account):
                 raise LiveLookupError("Gmail cleanup account could not be verified")
         except LiveLookupError:
             raise
@@ -319,31 +379,41 @@ class GmailProvider(EmailProvider):
         return replace(result, checked_at=datetime.now(timezone.utc))
 
     def authenticate(self) -> None:
-        """Authenticate with Gmail API using OAuth2."""
+        """Sign in with the saved token, or ask for consent when Google no longer accepts it."""
         creds = self._keychain.load_gmail_token(self._account)
 
         if creds and creds.expired and creds.refresh_token:
             print("Refreshing expired token...")
             try:
-                creds.refresh(Request())
-                self._keychain.save_gmail_token(self._account, creds)
-            except Exception as e:
-                print(f"Token refresh failed: {e}")
+                with _lost_connection(creds):
+                    creds.refresh(Request())
+            except RefreshError:
+                # The error can hold the whole answer of the token server, so leave it out.
+                print("Token refresh failed: Google did not accept the saved sign-in")
                 creds = None
+            else:
+                self._keychain.save_gmail_token(self._account, creds)
 
-        if not creds or not creds.valid:
-            creds = self._run_oauth_flow()
+        if creds and not creds.valid:
+            creds = None
 
-        self._service = build("gmail", "v1", credentials=creds)
-
-        # Verify token actually works (catches revoked/expired tokens that
-        # appear valid locally but have been invalidated on Google's side)
-        try:
-            self._service.users().getProfile(userId="me").execute()
-        except RefreshError:
-            print("⚠ Token has been expired or revoked. Re-authenticating...")
-            creds = self._run_oauth_flow()
+        if creds:
             self._service = build("gmail", "v1", credentials=creds)
+            # Verify token actually works (catches revoked/expired tokens that
+            # appear valid locally but have been invalidated on Google's side)
+            try:
+                with _lost_connection(creds):
+                    address = cleanup_auth.signed_in_address(self._service)
+            except RefreshError:
+                print("⚠ Token has been expired or revoked. Re-authenticating...")
+                creds = None
+            else:
+                if address is None:
+                    raise ConnectionLost(_NO_ANSWER)
+
+        # Outside the handlers above, so that an error here does not carry Google's answer along
+        if not creds:
+            self._service = build("gmail", "v1", credentials=self._run_oauth_flow())
 
         print("✓ Authenticated with Gmail API", flush=True)
 
@@ -362,7 +432,7 @@ class GmailProvider(EmailProvider):
         return live_gmail.check_inbox(self, position)
 
     def _run_oauth_flow(self):
-        """Run the interactive OAuth2 flow to get new credentials."""
+        """Get new credentials in the browser, and save them if they belong to the account."""
         client_credentials = self._keychain.load_client_credentials("gmail")
         if not client_credentials:
             raise RuntimeError(
@@ -372,12 +442,43 @@ class GmailProvider(EmailProvider):
                 "  Run 'ownmail setup' to store them."
             )
 
+        if not at_terminal():
+            raise LiveLookupError(
+                f"Gmail needs a new sign-in for {self._account}. Run 'ownmail download' in a terminal to sign in."
+            )
+
         print("\nStarting OAuth authentication flow...")
         print("A browser window will open for you to authorize access.\n")
 
         client_config = json.loads(client_credentials)
         flow = InstalledAppFlow.from_client_config(client_config, SCOPES)
-        creds = flow.run_local_server(port=0)
+        started = time.monotonic()
+        try:
+            creds = flow.run_local_server(port=0, timeout_seconds=cleanup_auth.CONSENT_SECONDS)
+        except webbrowser.Error:
+            raise
+        except OSError:
+            raise ConnectionLost(_NO_ANSWER) from None
+        except Exception as error:  # Its text can hold the answer of the token server
+            # At the time limit, the library reads an answer that did not come
+            if isinstance(error, AttributeError) and time.monotonic() - started >= cleanup_auth.CONSENT_SECONDS:
+                problem = f"The browser did not answer within {cleanup_auth.CONSENT_SECONDS // 60} minutes"
+            else:
+                problem = "The sign-in ended without a usable answer"
+            raise LiveLookupError(f"{problem}. Run the command again to retry.") from None
+        try:
+            with _lost_connection(creds):
+                address = cleanup_auth.signed_in_address(build("gmail", "v1", credentials=creds))
+        except RefreshError:
+            raise LiveLookupError(
+                "Google did not accept the new sign-in, so it was not saved. Run the command again to retry."
+            ) from None
+        if address is None:
+            raise ConnectionLost(_NO_ANSWER)
+        if problem := cleanup_auth.account_problem(address, self._account):
+            raise LiveLookupError(
+                f"The sign-in was not saved. {problem}. Run the command again and choose the configured account."
+            )
         self._keychain.save_gmail_token(self._account, creds)
         return creds
 

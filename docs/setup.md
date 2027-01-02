@@ -62,6 +62,17 @@ See [Google's desktop OAuth setup guide](https://developers.google.com/workspace
 for the current console steps. Ownmail stores the imported credentials and token
 in the system keychain or the encrypted file; protect the downloaded JSON file as well.
 
+Setup waits 5 minutes for the browser. Choose the Google account that you entered as
+the email address: ownmail refuses a sign-in by another account and does not save it.
+Enter the address that Gmail shows as the primary address of the account. An alias or
+a spelling with other dots counts as another account; upper and lower case do not matter.
+
+If Google stops accepting the saved token, run `ownmail download` in a terminal and
+complete the consent again. A download without a terminal, such as one that
+`ownmail serve` or a scheduled job starts, never opens a browser. It fails and reports
+that it could not sign in. If Google cannot be reached during the sign-in, the download
+reports a network error and the saved token stays.
+
 ## Configuration
 
 Setup writes a configuration like this synthetic example. Replace the provider

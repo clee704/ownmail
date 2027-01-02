@@ -11,9 +11,7 @@ import getpass
 import json
 import os
 import stat
-import sys
 import tempfile
-import threading
 import time
 import warnings
 from collections.abc import Callable
@@ -29,6 +27,7 @@ from keyring.errors import KeyringError, NoKeyringError, PasswordDeleteError
 
 from ownmail.download_lock import LockHeld, ProcessLock
 from ownmail.file_access import access_problem
+from ownmail.terminal import at_terminal
 
 PASSPHRASE = "OWNMAIL_PASSPHRASE"
 PASSPHRASE_FILE = "OWNMAIL_PASSPHRASE_FILE"
@@ -76,7 +75,7 @@ def _read_passphrase(path: Path, new: bool) -> str:
             ) from None
     elif PASSPHRASE in os.environ:
         passphrase = os.environ[PASSPHRASE]
-    elif sys.stdin and sys.stdin.isatty() and threading.current_thread() is threading.main_thread():
+    elif at_terminal():
         try:
             with warnings.catch_warnings():
                 warnings.simplefilter("error", getpass.GetPassWarning)  # It would show what the user types
