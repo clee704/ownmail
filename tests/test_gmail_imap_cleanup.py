@@ -330,17 +330,26 @@ def test_all_mail_that_falls_to_the_size_of_a_limit_without_a_move_holds_the_nex
     assert not finished(provider, filed)
 
 
-@pytest.mark.parametrize("change", ["new mail", "new mail without a next UID", "rebuilt"])
-def test_change_at_the_size_of_a_limit_after_a_move_holds_the_next_message(archive, mailbox, filed, change):
-    if "without" in change:
+@pytest.mark.parametrize(
+    "change,next_uid",
+    [
+        ("new mail", None),
+        ("new mail", b"unknown"),
+        ("new mail", b"4294967296"),  # Too high for a UID
+        ("new mail", b"0001"),
+        ("rebuilt", None),
+    ],
+)
+def test_change_at_the_size_of_a_limit_after_a_move_holds_the_next_message(archive, mailbox, filed, change, next_uid):
+    if next_uid:
         select = mailbox.select
 
-        def select_without_next_uid(folder, readonly):
+        def select_with_wrong_next_uid(folder, readonly):
             answer = select(folder, readonly)
-            mailbox.untagged_responses["UIDNEXT"] = [b"unknown"]
+            mailbox.untagged_responses["UIDNEXT"] = [next_uid]
             return answer
 
-        mailbox.select = select_without_next_uid
+        mailbox.select = select_with_wrong_next_uid
     moved = mailbox.put(mail("moved"), thread=2)
     mailbox.others = 999
     provider = connect(mailbox)

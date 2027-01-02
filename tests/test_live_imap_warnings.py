@@ -167,6 +167,30 @@ def test_warned_search_cannot_make_a_scheduled_message_look_finished():
     assert all(isinstance(message, LiveLookupError) for message in provider.read_live_messages(ids).values())
 
 
+@pytest.mark.parametrize("when", ["opening", "search"])
+def test_scheduled_folder_with_a_message_that_the_server_did_not_list_proves_nothing(when):
+    provider, ids = scheduled_account()
+    conn = provider._conn
+    conn.folders["Scheduled"] = [] if when == "opening" else [2]
+    select, search = conn.select, conn.uid
+
+    def warned_select(folder, readonly):
+        answer = select(folder, readonly)
+        if when == "opening" and conn.selected == "Scheduled":
+            conn.untagged_responses["NO"] = [b"Not all loaded"]
+        return answer
+
+    def uid(command, *args):
+        conn.untagged_responses.pop("NO", None)  # As imaplib does before each command
+        if when == "search" and command == "search" and conn.selected == "Scheduled":
+            conn.untagged_responses["EXISTS"].append(b"2")  # The first message arrives
+            conn.untagged_responses["NO"] = [b"Not all searched"]
+        return search(command, *args)
+
+    conn.select, conn.uid = warned_select, uid
+    assert all(isinstance(message, LiveLookupError) for message in provider.read_live_messages(ids).values())
+
+
 def test_gmail_account_that_warns_on_every_search_still_tells_scheduled_mail_apart():
     provider, ids = scheduled_account()
     add_warnings(provider)

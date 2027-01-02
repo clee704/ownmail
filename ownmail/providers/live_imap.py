@@ -135,8 +135,7 @@ def _quote(folder):
 def _select(provider, folder, *, readonly=True, complete=False):
     """Open a folder and return its UIDVALIDITY. With complete, a folder that the server warns about is refused."""
     status, count = provider._conn.select(_quote(folder), readonly=readonly)
-    known = status == "OK" and len(count) == 1 and isinstance(count[0], bytes) and count[0].isdigit()
-    provider._live_selected_count = int(count[0]) if known else None
+    provider._live_selected_count = number(count[0]) if status == "OK" and len(count) == 1 else None
     if status != "OK":
         raise LiveLookupError("IMAP folder selection failed")
     if complete and _has_warning(provider):
@@ -147,6 +146,8 @@ def _select(provider, folder, *, readonly=True, complete=False):
     if not isinstance(data[0], bytes) or not re.fullmatch(rb"[1-9][0-9]*", data[0]):
         raise LiveLookupError("IMAP UIDVALIDITY is malformed")
     provider._live_selected_validity = data[0]
+    if complete:
+        require_same_uids(provider)
     return data[0].decode("ascii")
 
 
@@ -224,33 +225,53 @@ def _uids(provider, criterion="ALL", *, complete=False):
     return values
 
 
+def number(value):
+    """An IMAP number from 0 to 4294967295 that the server sent, or None if it is not one."""
+    known = isinstance(value, bytes) and re.fullmatch(rb"0|[1-9][0-9]{0,9}", value)
+    return int(value) if known and int(value) < 1 << 32 else None
+
+
 def announced(conn, name):
-    """The last number that the server sent for the open folder under this name, or None."""
-    value = conn.untagged_responses.get(name, [None])[-1]
-    return int(value) if isinstance(value, bytes) and value.isdigit() else None
+    """The last EXISTS or UIDNEXT that the server sent for the open folder, or None. UIDNEXT cannot be 0."""
+    value = number(conn.untagged_responses.get(name, [None])[-1])
+    return value if value or name == "EXISTS" else None
 
 
 def range_is_long(conn, first):
     """Whether a search from this UID on can find too many messages for one answer."""
     following = announced(conn, "UIDNEXT")
-    short = following is not None and following - first <= SEARCH_MESSAGES
+    # Half of the limit is left for mail that arrives before the search
+    short = following is not None and following - first <= SEARCH_MESSAGES // 2
     return not short and (announced(conn, "EXISTS") or 0) > SEARCH_MESSAGES
+
+
+def _only_grew(conn):
+    """Whether no message left the open folder since it was opened, as far as the server told."""
+    counts = [number(value) for value in conn.untagged_responses.get("EXISTS", [])]
+    if not counts or None in counts or "EXPUNGE" in conn.untagged_responses:
+        return False
+    return counts == sorted(counts)
 
 
 def search_in_parts(conn, criterion, search):
     """Call search for the open folder. Ask for ALL in as many parts as needed for answers that imaplib can read.
 
+    The parts leave out mail that arrives meanwhile. It has higher UIDs, so the next run finds it.
     If a part came with a warning, or the parts can lack a message, the connection has a warning afterwards.
     """
-    if criterion != "ALL" or (announced(conn, "EXISTS") or 0) <= SEARCH_MESSAGES:
+    count = announced(conn, "EXISTS") or 0
+    if criterion != "ALL" or count <= SEARCH_MESSAGES:
         return search(criterion)
-    found, warnings, last = [], [], 0
-    while last < (count := announced(conn, "EXISTS")):  # Mail can arrive meanwhile
-        first, last = last + 1, min(last + SEARCH_MESSAGES, count)
-        found += search(f"{first}:{last}")
+    found, warnings = [], []
+    for first in range(1, count + 1, SEARCH_MESSAGES):
+        found += search(f"{first}:{min(first + SEARCH_MESSAGES - 1, count)}")
         warnings += conn.untagged_responses.get("NO", [])
-    if not lists_all(conn, found):  # A part had no answer, or a message was erased and the later ones moved up
+        if not _only_grew(conn):  # Later messages moved up, and the server can refuse a number that is gone
+            break
+    if not lists_all(conn, found, count):
         warnings.append(b"The search did not find all messages")
+    elif warnings:
+        conn.untagged_responses["EXISTS"] = [b"%d" % count]  # The caller compares with the messages asked for
     if warnings:
         conn.untagged_responses["NO"] = warnings
     return found
@@ -266,10 +287,9 @@ def _all_uids(provider, criterion="ALL", *, complete=False):
     return found
 
 
-def lists_all(conn, uids):
-    """Whether a search for all messages found as many as the open folder has, in spite of a warning."""
-    count = announced(conn, "EXISTS")
-    return count is not None and "EXPUNGE" not in conn.untagged_responses and len(set(uids)) >= count
+def lists_all(conn, uids, count=None):
+    """Whether a search for all messages found this many or as many as the open folder has, in spite of a warning."""
+    return _only_grew(conn) and len(set(uids)) >= (announced(conn, "EXISTS") if count is None else count)
 
 
 def without_flags(answer):
@@ -539,14 +559,15 @@ def _metadata_messages(provider, folder, validity, folder_state, uids, *, on_che
 
 def _find_members(provider, folder, folder_state, tokens, criterion):
     """Return which of these Gmail messages are in the folder. The criterion searches for them."""
-    validity = _select(provider, folder)
+    validity = _select(provider, folder, complete=True)
     uids = set(_uids(provider, criterion))
     warned = _has_warning(provider)
     if warned:
         # The number of messages shows whether a list of all of them is complete in spite of the warning
-        uids.update(_all_uids(provider))
-        if provider._live_selected_count is None or len(uids) < provider._live_selected_count:
+        every = _all_uids(provider)
+        if not lists_all(provider._conn, every):
             raise LiveLookupError(_WARNED)
+        uids.update(every)
     found = set()
     for message in _metadata_messages(provider, folder, validity, folder_state, sorted(uids)):
         if isinstance(message, Exception):

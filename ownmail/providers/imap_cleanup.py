@@ -106,9 +106,9 @@ class ImapCleanup:
         uids = live_imap._all_uids(provider, criterion, complete=True)
         # Mail can arrive during the search, so use the latest count. It proves nothing if
         # mail was also erased, because the list can then have a UID that is gone.
-        count = provider._conn.response("EXISTS")[1][-1]
+        count = live_imap.number(provider._conn.response("EXISTS")[1][-1])
         erased = provider._conn.response("EXPUNGE")[1] != [None]
-        if erased or not isinstance(count, bytes) or not count.isdigit() or len(uids) < int(count):
+        if erased or count is None or len(uids) < count:
             raise LiveLookupError("IMAP search is incomplete")
         return uids
 
@@ -199,17 +199,17 @@ class ImapCleanup:
         conn = self._provider._conn
         validity = live_imap._select(self._provider, folder)
         warned = "NO" in conn.untagged_responses or _has_alert(conn)
-        count = conn.untagged_responses.get("EXISTS", [None])[-1]
+        count = live_imap.announced(conn, "EXISTS")
         # Mail that arrives from now on gets this UID or a higher one
-        following = conn.untagged_responses.get("UIDNEXT", [None])[-1]
-        if warned or not all(isinstance(number, bytes) and number.isdigit() for number in (count, following)):
+        following = live_imap.announced(conn, "UIDNEXT")
+        if warned or count is None or following is None:
             return
         # If the next UID is 1, the folder never had a message
-        if int(following) > 1 and int(count) * (len(following) + 1) <= SEARCH_BYTES:
+        if following > 1 and count * (len(str(following)) + 1) <= SEARCH_BYTES:
             # Mail that arrives before the search could make the answer too long, so the range leaves it out
-            uids = self._all_uids(f"UID 1:{int(following) - 1}")
+            uids = self._all_uids(f"UID 1:{following - 1}")
             if not _has_alert(conn):
-                self._listed[folder] = time.monotonic(), validity, int(following), set(uids)
+                self._listed[folder] = time.monotonic(), validity, following, set(uids)
 
     def has_left(self, message_id):
         """Whether the folder no longer has the message. No if it was rebuilt or, as unread tells, not read."""

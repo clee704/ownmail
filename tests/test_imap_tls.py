@@ -419,6 +419,7 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
 @pytest.mark.parametrize(
     "command,code,move,status,sent",
     [
+        (b'SELECT "Archive"', b"UidValidity 11", True, "held", []),
         (b"UID FETCH 5 (UID FLAGS)", b"UIDVALIDITY 10", True, "trashed", [_MOVE]),  # The same number changes nothing
         (b"UID FETCH 5 (UID FLAGS)", b"UIDVALIDITY 11", True, "held", []),
         (b"UID FETCH 5 (UID FLAGS)", b"UidValidity 11", True, "held", []),  # imaplib keeps only the line

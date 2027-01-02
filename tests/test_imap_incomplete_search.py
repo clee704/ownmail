@@ -110,7 +110,7 @@ def test_uid_that_can_be_of_another_message_is_not_used(archive, rest):
     assert owned_rows(archive) == []
 
 
-@pytest.mark.parametrize("doubt", [None, "warning", "erased", "no answer"])
+@pytest.mark.parametrize("doubt", [None, "warning", "erased", "fewer", "unreadable", "no answer"])
 def test_search_in_parts_reports_a_doubt_about_any_part(monkeypatch, doubt):
     monkeypatch.setattr(live_imap, "SEARCH_MESSAGES", 2)
     conn = MagicMock(untagged_responses={"EXISTS": [b"5"]})
@@ -119,19 +119,32 @@ def test_search_in_parts_reports_a_doubt_about_any_part(monkeypatch, doubt):
     def search(criterion):
         conn.untagged_responses.pop("NO", None)  # As imaplib does before each command
         asked.append(criterion)
+        assert len(asked) <= 3  # Arriving mail must not keep the search going
         first, last = map(int, criterion.split(":"))
         if first == 1 and doubt == "warning":
             conn.untagged_responses["NO"] = [b"Not all searched"]
         if first == 1 and doubt == "erased":
             conn.untagged_responses["EXPUNGE"] = [b"1"]
-        if first == 5:  # Mail arrives
-            conn.untagged_responses["EXISTS"].append(b"6")
+        if first == 1 and doubt in {"fewer", "unreadable"}:
+            conn.untagged_responses["EXISTS"].append(b"2" if doubt == "fewer" else b"")
+        else:  # Mail arrives with every part
+            conn.untagged_responses["EXISTS"].append(b"%d" % (last + 5))
         return [] if first == 1 and doubt == "no answer" else list(range(first, last + 1))
 
     found = live_imap.search_in_parts(conn, "ALL", search)
-    assert found == list(range(3 if doubt == "no answer" else 1, 7))
-    assert asked == ["1:2", "3:4", "5:5", "6:6"]
+    shrunk = doubt in {"erased", "fewer", "unreadable"}
+    assert found == list(range(3 if doubt == "no answer" else 1, 3 if shrunk else 6))
+    assert asked == (["1:2"] if shrunk else ["1:2", "3:4", "5:5"])  # A server can refuse a number that is gone
     assert bool(conn.untagged_responses.get("NO")) is bool(doubt)
+    if doubt:  # The caller asks this after a warning
+        assert live_imap.lists_all(conn, found) is (doubt == "warning")
+
+
+@pytest.mark.parametrize("following,long", [(b"51", False), (b"52", True), (b"0", True), (b"0051", True)])
+def test_range_leaves_room_for_mail_that_arrives_before_the_search(monkeypatch, following, long):
+    monkeypatch.setattr(live_imap, "SEARCH_MESSAGES", 100)
+    conn = MagicMock(untagged_responses={"EXISTS": [b"101"], "UIDNEXT": [following]})
+    assert live_imap.range_is_long(conn, 1) is long
 
 
 def test_repeated_uid_does_not_make_a_warned_list_complete():

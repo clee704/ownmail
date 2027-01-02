@@ -55,9 +55,9 @@ A search for all messages is sent in parts of 90,000 messages by sequence number
 
 A warned search is complete if it has as many messages as the folder. Otherwise the saved position stays, also in the Active view, which TASK-245 had left open.
 
-Left open: an answer that is still unread when MOVE is sent cannot be noticed. Cleanup does not read the flags again between COPY and STORE. In Gmail over IMAP, a warned search for Inbox messages can lack one, and an ordinary download then saves it before it left the Inbox. Downloads with a date filter ignore warnings, because they store no position.
+Left open: an answer that is still unread when MOVE is sent cannot be noticed. Cleanup does not read the flags again between COPY and STORE. In Gmail over IMAP, a warned search for Inbox messages can lack one, and an ordinary download then saves it before it left the Inbox. If another client moves a message while prepare-cleanup lists the headers, prepare-cleanup can confirm an identical copy in another folder. Downloads with a date filter ignore warnings, because they store no position.
 
-After the review: only a search for all messages is sent in parts, by message number alone. Searches for drafts, keywords and Gmail search terms are sent whole, because it is not known whether Gmail accepts message numbers together with X-GM-RAW. A part that lacks messages counts as a warning. A search from a UID on is sent whole if the next UID shows that the answer is short enough; otherwise all messages are listed.
+After the review: only a search for all messages is sent in parts, by message number alone. Searches for drafts, keywords and Gmail search terms are sent whole, because it is not known whether Gmail accepts message numbers together with X-GM-RAW. A part that lacks messages counts as a warning. The parts cover the messages that the folder had on opening; later mail comes with the next run. The search stops when a message was erased. A search from a UID on is sent whole if the next UID shows that the answer is short enough; otherwise all messages are listed.
 
 An announced UIDVALIDITY is also read from the text of an untagged OK or NO line, because imaplib recognizes the name only in capitals. Left open: imaplib drops such a name in another spelling from the line that ends a command.
 <!-- SECTION:NOTES:END -->
