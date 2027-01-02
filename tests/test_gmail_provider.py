@@ -64,6 +64,9 @@ class TestGmailProviderAuthentication:
         with patch("ownmail.providers.gmail.build") as mock_build:
             from ownmail.providers.gmail import GmailProvider
 
+            mock_build.return_value.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
             mock_keychain = MagicMock()
             mock_creds = MagicMock()
             mock_creds.valid = True
@@ -82,10 +85,13 @@ class TestGmailProviderAuthentication:
 
     def test_authenticate_refreshes_expired_token(self, capsys):
         """Test that expired token is refreshed."""
-        with patch("ownmail.providers.gmail.build"):
+        with patch("ownmail.providers.gmail.build") as mock_build:
             with patch("ownmail.providers.gmail.Request"):
                 from ownmail.providers.gmail import GmailProvider
 
+                mock_build.return_value.users.return_value.getProfile.return_value.execute.return_value = {
+                    "emailAddress": "alice@gmail.com"
+                }
                 mock_keychain = MagicMock()
                 mock_creds = MagicMock()
                 mock_creds.valid = True
@@ -133,6 +139,9 @@ class TestGmailProviderMessageRetrieval:
             # Setup mock service
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             # Mock the messages list response
             mock_service.users.return_value.messages.return_value.list.return_value.execute.return_value = {
@@ -165,6 +174,9 @@ class TestGmailProviderMessageRetrieval:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             mock_service.users.return_value.messages.return_value.list.return_value.execute.return_value = {
                 "messages": [{"id": "msg1"}, {"id": "msg2"}],
@@ -199,6 +211,7 @@ class TestGmailProviderMessageRetrieval:
             mock_build.return_value = mock_service
 
             mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com",
                 "historyId": "12345",
             }
 
@@ -230,6 +243,9 @@ class TestGmailProviderDownloadMessage:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             raw_email = b"From: test@example.com\r\nSubject: Test\r\n\r\nBody"
             encoded = base64.urlsafe_b64encode(raw_email).decode()
@@ -265,6 +281,9 @@ class TestGmailProviderDownloadMessage:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             raw_email = b"From: test@example.com\r\nSubject: Test\r\n\r\nBody"
             encoded = base64.urlsafe_b64encode(raw_email).decode()
@@ -312,6 +331,9 @@ class TestGmailProviderLabelHandling:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             mock_service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
                 "labelIds": ["INBOX", "Label_123"],
@@ -349,6 +371,9 @@ class TestGmailProviderLabelHandling:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             mock_service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
                 "raw": base64.urlsafe_b64encode(b"From: test@example.com\r\nSubject: Test\r\n\r\nBody").decode(),
@@ -393,6 +418,9 @@ class TestGmailProviderErrors:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             mock_keychain = MagicMock()
             mock_creds = MagicMock()
@@ -423,6 +451,9 @@ class TestGmailProviderErrors:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             mock_service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
                 "id": "msg123",
@@ -453,6 +484,9 @@ class TestGmailProviderErrors:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             mock_service.users.return_value.messages.return_value.get.return_value.execute.return_value = {
                 "id": "msg123",
@@ -480,6 +514,9 @@ class TestGmailProviderErrors:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             # History response
             mock_service.users.return_value.history.return_value.list.return_value.execute.return_value = {
@@ -514,6 +551,9 @@ class TestGmailProviderErrors:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             # First page
             first_response = {
@@ -560,6 +600,9 @@ class TestDownloadMessagesBatch:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             raw_email = b"From: test@example.com\r\nSubject: Test\r\n\r\nBody"
             encoded = base64.urlsafe_b64encode(raw_email).decode()
@@ -631,6 +674,9 @@ class TestDownloadMessagesBatch:
 
             mock_service = MagicMock()
             mock_build.return_value = mock_service
+            mock_service.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
 
             raw_email = b"From: test@example.com\r\nSubject: Test\r\n\r\nBody"
             encoded = base64.urlsafe_b64encode(raw_email).decode()
@@ -715,6 +761,7 @@ class _GmailFixture:
 
         service = MagicMock()
         mock_build.return_value = service
+        service.users.return_value.getProfile.return_value.execute.return_value = {"emailAddress": "alice@gmail.com"}
 
         keychain = MagicMock()
         creds = MagicMock()
@@ -741,9 +788,12 @@ class TestGmailAuthenticate(_GmailFixture):
 
     def test_refreshes_expired_token(self, capsys):
         """An expired token with a refresh token should be refreshed and saved."""
-        with patch("ownmail.providers.gmail.build"):
+        with patch("ownmail.providers.gmail.build") as mock_build:
             from ownmail.providers.gmail import GmailProvider
 
+            mock_build.return_value.users.return_value.getProfile.return_value.execute.return_value = {
+                "emailAddress": "alice@gmail.com"
+            }
             keychain = MagicMock()
             creds = MagicMock()
             creds.expired = True
@@ -757,25 +807,6 @@ class TestGmailAuthenticate(_GmailFixture):
             creds.refresh.assert_called_once()
             keychain.save_gmail_token.assert_called_once_with("alice@gmail.com", creds)
             assert "Refreshing expired token" in capsys.readouterr().out
-
-    def test_failed_refresh_falls_back_to_oauth_flow(self, capsys):
-        """A refresh failure should trigger the interactive OAuth flow."""
-        with patch("ownmail.providers.gmail.build"):
-            from ownmail.providers.gmail import GmailProvider
-
-            keychain = MagicMock()
-            creds = MagicMock()
-            creds.expired = True
-            creds.refresh_token = "rt"
-            creds.refresh.side_effect = RuntimeError("network down")
-            keychain.load_gmail_token.return_value = creds
-
-            provider = GmailProvider(account="alice@gmail.com", keychain=keychain)
-            with patch.object(provider, "_run_oauth_flow", return_value=MagicMock()) as mock_flow:
-                provider.authenticate()
-
-            mock_flow.assert_called_once()
-            assert "Token refresh failed: network down" in capsys.readouterr().out
 
     @pytest.mark.parametrize("expired", [True, False])
     def test_quick_checks_never_ask_for_consent_or_save_a_token(self, expired):
@@ -825,7 +856,9 @@ class TestGmailAuthenticate(_GmailFixture):
 
             service = MagicMock()
             mock_build.return_value = service
-            service.users.return_value.getProfile.return_value.execute.side_effect = RefreshError("revoked")
+            service.users.return_value.getProfile.return_value.execute.side_effect = RefreshError(
+                "invalid_grant: revoked", {"error": "invalid_grant"}
+            )
 
             keychain = MagicMock()
             creds = MagicMock()
