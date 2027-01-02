@@ -20,6 +20,7 @@ from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from starlette.testclient import TestClient
 
 from ownmail import json_reads, mcp_oauth, mcp_passkeys, mcp_server
+from ownmail.config import mcp_redirect_hosts
 from ownmail.mcp_passkeys import PasskeyStore, StoreUnavailable
 from ownmail.mcp_state import SignedState
 from tests import test_mcp_passkeys
@@ -558,6 +559,45 @@ def test_registration_accepts_safe_redirects(public_client, owner, uri):
     assert register(public_client, redirect_uris=[uri]).status_code == 201
 
 
+@pytest.mark.parametrize(
+    ("listed", "uri", "accepted"),
+    [
+        ("client.example", CALLBACK, True),
+        ("Client.Example:443", CALLBACK, True),
+        ("client.example", "https://sub.client.example/callback", False),
+        ("client.example", "https://client.example.evil.example/callback", False),
+        ("client.example", "https://evil.example/client.example", False),
+        ("client.example", "https://client.example:8443/callback", False),
+        ("client.example:8443", "https://client.example:8443/callback", True),
+        ("client.example", "http://localhost:3030/callback", False),
+        ("localhost", "http://localhost:3030/callback", True),
+        ("localhost", "http://127.0.0.1:3030/callback", False),
+        ("[::1]", "http://[::1]:3030/callback", True),
+        ("localhost:3030", "http://localhost:4040/callback", False),
+    ],
+)
+def test_registration_accepts_only_listed_redirect_hosts(public_server, public_client, owner, listed, uri, accepted):
+    public_server.oauth.redirect_hosts = mcp_redirect_hosts({"mcp": {"redirect_hosts": [listed]}})
+    assert register(public_client, redirect_uris=[uri]).status_code == (201 if accepted else 400)
+    # One listed address does not carry another one in.
+    both = register(public_client, redirect_uris=[uri, "https://other.example/callback"])
+    assert both.status_code == 400 and both.json()["error"] == "invalid_redirect_uri"
+
+
+def test_a_host_that_left_the_list_cannot_be_approved(public_server, public_client, owner):
+    client_id, tokens = connect(public_client, owner)
+    request = approval_request(public_client, client_id)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    public_server.oauth.redirect_hosts = frozenset({"other.example"})
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    assert public_client.post("/passkey/approve", json=answer).status_code == 403
+    assert public_client.get("/passkey/approve", params={"request": request}).status_code == 400
+    refused = public_client.get(authorize_url(client_id))
+    assert refused.status_code == 400 and "unauthorized_client" in refused.text
+    # The list does not end a connection that the owner approved before.
+    assert refresh(public_client, client_id, tokens).status_code == 200
+
+
 def test_registration_bounds_stored_metadata(public_client, owner):
     response = register(public_client, contacts=["x" * 5000])
     assert response.status_code == 400 and response.json()["error"] == "invalid_client_metadata"
@@ -779,6 +819,14 @@ def serve_public(monkeypatch, capsys, tmp_path, *options):
 def test_public_url_must_be_an_https_origin(monkeypatch, capsys, tmp_path, url):
     status, output, calls = serve_public(monkeypatch, capsys, tmp_path, "--public-url", url)
     assert status == 1 and not calls and "https://mail.example" in output
+
+
+def test_serving_reads_and_shows_the_redirect_hosts(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(mcp_server.MCPServer, "run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {"mcp": {"redirect_hosts": ["client.example"]}})
+    assert mcp_server.build_server(None, tmp_path, HOST).oauth.redirect_hosts == {"client.example"}
+    assert mcp_server.serve("127.0.0.1", 8081, None, tmp_path, ORIGIN) == 0
+    assert "these hosts can connect: client.example" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("url", ["https://mail.example", "HTTPS://Mail.Example:443/"])

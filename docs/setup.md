@@ -390,6 +390,35 @@ list, or reset it.
 
 To turn sign-in off, remove `web.sign_in_host` and restart `ownmail serve`.
 
+### Approving MCP clients
+
+These settings and steps apply to
+[`ownmail mcp serve --public-url`](../README.md#connect-claude-or-another-remote-mcp-client).
+An approved client can read every message in the archive, and anyone on the
+internet can ask for approval. Approve only a connection that you just started in
+your own app. Never approve from a link that someone else sent you: the page is
+genuine, but the client that gets access is theirs.
+
+To accept only the clients you use, list the hosts they send you back to:
+
+```yaml
+mcp:
+  redirect_hosts:
+    - claude.ai
+```
+
+The approval page names this host as the site that will read your mail. Restart
+`ownmail mcp serve` after a change. Clients with another redirect host can then
+neither register nor be approved; without the setting, every host is accepted.
+Clients that you approved earlier stay connected.
+
+- An entry matches the exact host name, so list each subdomain. It means port 443
+  unless it names another port, as in `app.example:8443`.
+- Programs on your own computer, such as command-line clients, receive the answer
+  on `localhost`, `127.0.0.1` or `[::1]` at a port that changes each time. With a
+  list, they are refused until you add the name that they use. Such an entry covers
+  every port unless it names one.
+
 ## HTML and remote content
 
 Ownmail sanitizes email HTML through

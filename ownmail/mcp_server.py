@@ -13,6 +13,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 from ownmail import __version__
+from ownmail.config import mcp_redirect_hosts
 from ownmail.json_reads import read_config, read_document, search_document, thread_document
 from ownmail.mcp_oauth import OAuthProvider
 from ownmail.mcp_passkeys import PasskeyStore, StoreUnavailable, passkey_host
@@ -50,7 +51,7 @@ class MailServer(MCPServer):
     def __init__(self, root: Path, config: dict, public_host: str | None):
         self.archive_root = root
         self.store = PasskeyStore(root, config)
-        self.oauth = OAuthProvider(self.store, public_host) if public_host else None
+        self.oauth = OAuthProvider(self.store, public_host, mcp_redirect_hosts(config)) if public_host else None
         auth = {}
         if self.oauth:
             auth["auth_server_provider"] = self.oauth
@@ -210,6 +211,9 @@ def serve(
         address = f"http://{url_host(host)}:{port}"
         if public_host:
             print(f"Serving read-only MCP for https://{public_host}/mcp at {address}", file=sys.stderr)
+            if server.oauth.redirect_hosts:
+                hosts = ", ".join(sorted(server.oauth.redirect_hosts))
+                print(f"Only clients that redirect to these hosts can connect: {hosts}", file=sys.stderr)
             _print_enrollment_hint(server.store, public_host)
         else:
             print(f"Serving read-only MCP at {address}/mcp", file=sys.stderr)

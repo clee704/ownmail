@@ -49,6 +49,7 @@ from starlette.routing import BaseRoute, Route, request_response
 
 from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
 from ownmail.mcp_state import SignedState
+from ownmail.web_hosts import LOOPBACK_HOSTS, normalize_host
 
 APPROVAL_LIFETIME = 600
 CODE_LIFETIME = 60
@@ -115,9 +116,10 @@ class ApprovalRedirectHandler(AuthorizationHandler):
 
 
 class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
-    def __init__(self, store: PasskeyStore, host: str):
+    def __init__(self, store: PasskeyStore, host: str, redirect_hosts: frozenset[str] | None = None):
         self.store = store
         self.host = host
+        self.redirect_hosts = redirect_hosts
         self.issuer = f"https://{host}"
         self.resource = f"{self.issuer}/mcp"
         self.approval_url = f"{self.issuer}/passkey/approve?request="
@@ -170,6 +172,16 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         replaced = {route.path for route in own}
         return own + [route for route in sdk_routes if not (isinstance(route, Route) and route.path in replaced)]
 
+    def _redirect_allowed(self, uri: str) -> bool:
+        """Whether the owner's list, if there is one, has the host of this redirect URI."""
+        if self.redirect_hosts is None:
+            return True
+        parts = urlsplit(uri)
+        host = normalize_host(parts.netloc) or ""
+        # A native client listens on whatever loopback port is free, so a listed loopback name covers every port.
+        name = host.removesuffix(f":{parts.port}")
+        return host in self.redirect_hosts or (name in LOOPBACK_HOSTS and name in self.redirect_hosts)
+
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         return await run_in_threadpool(self._client, client_id)
 
@@ -191,6 +203,8 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                     "invalid_redirect_uri",
                     "Use https, or http on a loopback host, without credentials, a fragment or an iss parameter",
                 )
+            if not self._redirect_allowed(str(uri)):
+                raise RegistrationError("invalid_redirect_uri", "This server does not accept that redirect host")
         info = client_info.model_dump_json(exclude_none=True)
         if len(info) > MAX_CLIENT_INFO:
             raise RegistrationError("invalid_client_metadata", "Client metadata is too large")
@@ -211,6 +225,9 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         # Accept only a client that names this server as the token's destination.
         if (params.resource or "").removesuffix("/") != self.resource:
             raise AuthorizeError("invalid_target")
+        # The client can be registered since before the owner set the list.
+        if not self._redirect_allowed(str(params.redirect_uri)):
+            raise AuthorizeError("unauthorized_client")
         request = self.state.issue(
             "approval",
             APPROVAL_LIFETIME,
@@ -228,9 +245,9 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         return self.approval_url + request
 
     def pending(self, request) -> dict:
-        """Return the authorization request that authorize() signed."""
+        """Return the authorization request that authorize() signed, if its redirect host is still allowed."""
         approval = self.state.read("approval", request)
-        if not approval:
+        if not approval or not self._redirect_allowed(approval["redirect_uri"]):
             raise Refused
         return approval
 
