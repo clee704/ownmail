@@ -989,7 +989,7 @@ class TestImapProviderSyncState:
             keychain=mock_keychain,
             exclude_folders=[],
         )
-        provider._conn = MagicMock()
+        provider._conn = MagicMock(untagged_responses={})
 
         provider._conn.list.return_value = (
             "OK",
@@ -1884,7 +1884,7 @@ class TestImapIncrementalScan:
 
     def _conn(self, folders, uids_by_folder, uidvalidity="100"):
         """A connection whose LIST/SELECT/SEARCH replay the given folders."""
-        conn = MagicMock()
+        conn = MagicMock(untagged_responses={})
         conn.list.return_value = ("OK", [f'(\\HasNoChildren) "/" "{f}"'.encode() for f in folders])
         conn.select.return_value = ("OK", [b"1"])
         conn.response.return_value = ("OK", [uidvalidity.encode()])
@@ -2334,7 +2334,7 @@ class TestImapAllMailMembership:
 
     def _conn(self, all_mail_uids, in_role):
         """A Gmail connection where ``in_role`` maps a SEARCH term to UIDs."""
-        conn = MagicMock()
+        conn = MagicMock(untagged_responses={})
         conn.list.return_value = (
             "OK",
             [
@@ -2453,6 +2453,19 @@ class TestImapAllMailMembership:
         assert ids == []
         assert capture.load(state).excluded == frozenset()
 
+    def test_a_filed_message_that_a_warned_listing_leaves_out_is_listed_by_the_next_run(self):
+        conn = self._conn([1], {'X-GM-RAW "in:inbox"': []})
+        conn.untagged_responses.update(EXISTS=[b"2"], NO=[b"Not all searched"])
+        provider = _imap_provider(conn)
+        with patch("time.sleep"):
+            ids, state = provider.get_new_message_ids(self._held_state(provider))
+        assert ids == []
+        assert capture.load(state).excluded == frozenset({"[Gmail]/All Mail:2"})
+
+        provider = _imap_provider(self._conn([1, 2], {'X-GM-RAW "in:inbox"': []}))
+        with patch("time.sleep"):
+            assert provider.get_new_message_ids(state)[0] == ["[Gmail]/All Mail:2"]
+
     @pytest.mark.parametrize("answer", [("NO", [b""]), ("OK", [None])])
     def test_a_failed_listing_does_not_forget_held_messages(self, answer):
         """Forgetting a message that was only filed would lose it for good."""
@@ -2563,7 +2576,8 @@ class _MailboxServer:
                 raise imaplib.IMAP4.error("SELECT command error: BAD [b'Select failed']")
             return "NO", [b"Select failed"]
         self.opens[self.selected] = max(opens - 1, 0)
-        return "OK", [b"1"]
+        self.untagged_responses = {"EXISTS": [str(len(self.folders[self.selected])).encode()]}
+        return "OK", self.untagged_responses["EXISTS"]
 
     def response(self, code):
         value = self.uidvalidity.get(self.selected, "7")

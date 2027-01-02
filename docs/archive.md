@@ -401,14 +401,15 @@ renamed. `prepare-cleanup` looks for these messages in all folders except Trash,
 and those that only show mail from other folders. It does this for every archived
 message that left its place, also if it was confirmed before or has a newer capture.
 
-It reads a few headers of all messages once, such as `Message-ID` and `Date`, and then
-compares the full contents of each message where they are the same. If exactly one
-message has the same contents, the `confirmed` entry records its new place, and `cleanup`
-checks that place as it checks any other, and also that `exclude_folders` still does not
-have the folder. This setting does not hold a message that never left the folder it was
-downloaded from. The archived labels stay as they are, because changes on the server after
-the download do not change the archive. An older message needs the folder that it was
-saved from as a label; the new folder is not added.
+It reads a few headers of all messages once, such as `Message-ID` and `Date`. It reads
+them again if a folder returns or changes during the run, or for a message that was
+downloaded after that. It then compares the full contents of each message where they are
+the same. If exactly one message has the same contents, the `confirmed` entry records
+its new place, and `cleanup` checks that place as it checks any other, and also that
+`exclude_folders` still does not have the folder. This setting does not hold a message
+that never left the folder it was downloaded from. The archived labels stay as they are,
+because changes on the server after the download do not change the archive. An older
+message needs the folder that it was saved from as a label; the new folder is not added.
 
 The message stays held, and the reason names the folders, if:
 
@@ -511,6 +512,14 @@ each message that it puts in Trash:
   `UID EXPUNGE`. A plain `EXPUNGE`, which would also erase other messages marked as
   deleted, is never used.
 
+Cleanup holds the message if the server reports during this last check that a message
+became a draft or was marked as deleted, or that the folder has a new UIDVALIDITY. It
+also holds the message if the server gives a warning on opening or searching a folder
+that cleanup needs, because a linked draft or reply can be missing. If the new
+UIDVALIDITY comes after the copy to Trash, the run stops and the original stays. If it
+comes after the original was marked `\Deleted`, the run stops without erasing it, and the
+error asks you to check the folder for a message with this mark.
+
 Afterward it checks that the UID is gone from the folder. Some servers, such as iCloud,
 send no result when a search finds nothing. Cleanup then asks for a count and accepts
 only an explicit zero. This needs the
@@ -554,7 +563,7 @@ checks conversations in All Mail and moves only the copy there. It moves nothing
   that an account can set, so messages of a conversation could be hidden. Turn off
   the limit under **Settings > Forwarding and POP/IMAP**. If it is already off, wait
   until All Mail has another size. A run continues when its own moves bring All Mail
-  down to one of these sizes.
+  down to one of these sizes and no mail arrived since the last move.
 
 Apply checks UIDVALIDITY and the message's conversation and labels once more, sends one
 `UID MOVE` to Trash, and then looks for the message ID in both folders. It reports a
@@ -731,7 +740,12 @@ retains prior copies and remains incomplete.
 ### Searches with a server warning
 
 An IMAP server can add a warning to a search, because it could not search every message
-or for another reason, such as a nearly full account. Downloads continue. If such a
+or for another reason, such as a nearly full account. Downloads continue. ownmail then
+compares the search with the message count of the folder. If messages can be missing, it
+downloads the ones that were found, and the next run checks the whole range again. A
+refresh of Active mail is then marked incomplete.
+
+If such a
 search does not find an Active message or a message that waits for its capture, ownmail
 keeps it, marks the refresh incomplete and looks for it again on the next run. So while
 the warnings last, mail that left Inbox can stay in the Active view.

@@ -129,13 +129,15 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
         if not absent:
             return []
         settled = []
-        for owned, (copies, unread) in zip(absent, provider.find_copies([owned.raw for owned in absent])):
+        found = provider.find_copies([owned.raw for owned in absent], [owned.provider_id for owned in absent])
+        for owned, (copies, unread) in zip(absent, found):
             if any(isinstance(copy, Exception) for copy in copies):
                 fail(owned.email_id, "The server could not return a message with the same headers")
                 settled.append(False)
                 continue
-            if proven and not copies:
-                ready(owned.email_id)  # Most likely, an earlier cleanup moved it
+            # Without a copy, an earlier cleanup most likely moved it. A folder that returned can have it again
+            if proven and all(copy.message_id == owned.provider_id for copy in copies):
+                ready(owned.email_id)
                 settled.append(True)
                 continue
             try:

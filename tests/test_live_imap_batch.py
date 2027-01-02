@@ -34,7 +34,8 @@ class BatchMailbox:
         assert readonly
         self.selected = folder[1:-1]
         self.commands.append(("select", self.selected))
-        return "OK", [str(len(self.folders[self.selected])).encode()]
+        self.untagged_responses = {"EXISTS": [str(len(self.folders[self.selected])).encode()]}  # As in imaplib
+        return "OK", self.untagged_responses["EXISTS"]
 
     def response(self, name):
         if name == "FLAGS":

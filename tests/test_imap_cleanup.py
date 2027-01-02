@@ -8,7 +8,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from ownmail import cleanup, cli, sidecar
+from ownmail import cleanup, cleanup_prepare, cli, sidecar
 from ownmail.archive import EmailArchive
 from ownmail.cleanup import run_cleanup
 from ownmail.cleanup_prepare import prepare_cleanup
@@ -631,6 +631,74 @@ def test_mail_erased_during_the_inbox_search_does_not_hide_a_reply(archive):
     mailbox.after = replace_known
     reason = "Unfinished mail could not be checked: IMAP search is incomplete"
     assert clean(archive, mailbox)[1] == [("trashed", None), ("held", reason)]
+
+
+@pytest.mark.parametrize("prepared", [False, True])
+def test_folder_that_opens_with_a_warning_is_not_taken_as_complete(archive, mailbox, prepared):
+    """The message count of such a folder can leave out the same messages as its search."""
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    hiding = "INBOX"
+    if prepared:
+        refile(mailbox)
+        hiding = "Work"
+        mailbox.add("Work", mail("filed"))
+    else:
+        mailbox.add("INBOX", mail("reply", in_reply_to="<filed@example.test>"))
+    select, search = mailbox.select, mailbox._search
+
+    def open_folder(folder, readonly):
+        status, data = select(folder, readonly)
+        if mailbox.selected == hiding:
+            mailbox.untagged_responses["EXISTS"] = data = [b"0"]
+            warned(mailbox, None)
+        return status, data
+
+    mailbox.select = open_folder
+    mailbox._search = lambda *args: ("OK", [b""]) if mailbox.selected == hiding else search(*args)
+    if prepared:
+        assert prepare(archive, mailbox)[1] == [("held", f"{ABSENT}, and {UNREAD}Work"), ("error", MISSED + "Work")]
+    else:
+        ((status, reason),) = clean(archive, mailbox)[1]
+        assert status == "held" and "gave a warning on opening a folder" in reason
+    assert mailbox.changes() == []
+
+
+def test_linked_draft_that_an_incomplete_search_leaves_out_holds_the_message(archive, mailbox):
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    draft = mailbox.add("Work", mail("draft", in_reply_to="<filed@example.test>"), r"\Draft")
+    mailbox.add("Work", mail("other"))
+    response, search = mailbox.response, mailbox._search
+    # Without usable flags from the folder, the drafts are found among all messages
+    mailbox.response = lambda code: (code, [None]) if code == "FLAGS" else response(code)
+
+    def leave_out(options, criterion):
+        status, data = search(options, criterion)
+        return status, [b" ".join(uid for uid in data[0].split() if int(uid) != draft)]
+
+    mailbox._search = leave_out
+    reason = "Unfinished mail could not be checked: IMAP search is incomplete"
+    assert clean(archive, mailbox)[1] == [("held", reason)]
+
+
+@pytest.mark.parametrize(
+    "update,status",
+    [
+        (rb"1 (FLAGS (\Draft))", "held"),
+        (rb"1 (FLAGS (\Later))", "held"),
+        (rb"1 (FLAGS (\Seen))", "trashed"),
+        (rb"1 (UID 999 FLAGS (\Deleted))", "trashed"),
+    ],
+)
+def test_flag_update_during_the_last_check_holds_the_message(archive, mailbox, update, status):
+    mailbox.add("Archive", mail("filed"))
+    capture(archive, mailbox)
+    mailbox.transform = lambda command, answer: (
+        ("OK", [*answer[1], update]) if command == "fetch" and mailbox.writable else answer
+    )
+    assert [found for found, _ in clean(archive, mailbox)[1]] == [status]
+    assert bool(mailbox.changes()) is (status == "trashed")
 
 
 @pytest.mark.parametrize("attribute", [r"\Sent", r"\Junk", r"\Trash"])
@@ -1794,6 +1862,57 @@ def test_folders_are_listed_once_for_all_messages_that_moved(archive, mailbox, m
     fetched = [command for command in mailbox.commands if command[0] == "fetch" and command[1] == "Projects"]
     assert len([uids for _, _, uids, fields in fetched if "HEADER" in fields]) == 1
     assert all("," not in uids for _, _, uids, fields in fetched if "BODY.PEEK[]" in fields)
+
+
+def test_folder_that_returns_during_the_run_is_searched(archive, mailbox, monkeypatch):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    for name in ("one", "two"):
+        mailbox.add("Archive", mail(name))
+    capture(archive, mailbox)
+    for uid, (raw, _) in list(mailbox.folders["Archive"].items()):
+        mailbox.add("Projects", raw)
+        del mailbox.folders["Archive"][uid]
+    attribute = mailbox.attributes.pop("Projects")
+    events = []
+
+    def report(email_id, status, reason, summary):
+        events.append((status, reason))
+        mailbox.attributes["Projects"] = attribute
+
+    provider = connect(mailbox)
+    prepare_cleanup(archive.archive_dir, source(provider), provider, report=report)
+    assert events == [("ready", None), ("confirmed", "Moved to Projects")]
+
+
+def test_message_that_is_downloaded_and_moved_during_the_run_is_followed(archive, mailbox, monkeypatch):
+    monkeypatch.setattr(ImapProvider, "live_batch_size", 1)
+    mailbox.add("Archive", mail("one"))
+    capture(archive, mailbox)
+    refile(mailbox)
+
+    def candidates(*args, **kwargs):
+        first = list(iter_candidate_ids(*args, **kwargs))
+        yield from first
+        mailbox.add("Archive", mail("two"))
+        capture(archive, mailbox)
+        refile(mailbox)
+        yield from (email_id for email_id in iter_candidate_ids(*args, **kwargs) if email_id not in first)
+
+    monkeypatch.setattr(cleanup_prepare, "iter_candidate_ids", candidates)
+    assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")] * 2
+
+
+def test_message_newer_than_the_list_of_its_folder_has_not_left(mailbox):
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    first = mailbox.add("Archive", mail("first"))
+    assert not provider.has_left(_message_id("Archive", "10", first))
+    second = mailbox.add("Archive", mail("second"))
+    assert not provider.has_left(_message_id("Archive", "10", second))
+    del mailbox.folders["Archive"][second]
+    third = mailbox.add("Archive", mail("third"))
+    assert not provider.has_left(_message_id("Archive", "10", third))
+    assert provider.has_left(_message_id("Archive", "10", second))
 
 
 def test_lost_connection_stops_the_search_for_moved_messages(archive, mailbox, monkeypatch, owned):

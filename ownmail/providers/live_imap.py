@@ -39,6 +39,9 @@ _SIZE_APART = re.compile(
     rb"[1-9][0-9]* \( *(?:UID ([0-9]+))? *RFC822\.SIZE ([0-9]+) *(?:UID ([0-9]+))? *\)", re.IGNORECASE
 )
 _FLAGS = re.compile(rb"\bFLAGS \([^()]*\)")
+# A search returns all UIDs in one line, and imaplib loses the connection on a line of more than 1,000,000 bytes.
+# A UID has at most 10 digits.
+SEARCH_MESSAGES = 90_000
 _BYTE_AT = re.compile(rb'\bBODY\[\]<([0-9]+)> "(?:[^"\\]|\\.)"(?=[ )])', re.IGNORECASE)
 _GMAIL_NONSTATE = roles.GMAIL_IMAP_STATUS_LABELS
 _STANDARD_FLAGS = {"\\seen", "\\answered", "\\flagged", "\\deleted", "\\draft", "\\recent"}
@@ -128,18 +131,30 @@ def _quote(folder):
     return '"' + folder.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
-def _select(provider, folder, *, readonly=True):
+def _select(provider, folder, *, readonly=True, complete=False):
+    """Open a folder and return its UIDVALIDITY. With complete, a folder that the server warns about is refused."""
     status, count = provider._conn.select(_quote(folder), readonly=readonly)
     known = status == "OK" and len(count) == 1 and isinstance(count[0], bytes) and count[0].isdigit()
     provider._live_selected_count = int(count[0]) if known else None
     if status != "OK":
         raise LiveLookupError("IMAP folder selection failed")
+    if complete and _has_warning(provider):
+        raise LiveLookupError("The IMAP server gave a warning on opening a folder, so a message can be missing")
     status, data = provider._conn.response("UIDVALIDITY")
     if status != "UIDVALIDITY" or not isinstance(data, list) or len(data) != 1:
         raise LiveLookupError("IMAP UIDVALIDITY is unavailable")
     if not isinstance(data[0], bytes) or not re.fullmatch(rb"[1-9][0-9]*", data[0]):
         raise LiveLookupError("IMAP UIDVALIDITY is malformed")
+    provider._live_selected_validity = data[0]
     return data[0].decode("ascii")
+
+
+def require_same_uids(provider):
+    """Refuse the open folder if the server announced another UIDVALIDITY since _select opened it."""
+    # imaplib keeps what arrives with any command until the next select
+    announced = provider._conn.untagged_responses.get("UIDVALIDITY", [])
+    if any(validity != provider._live_selected_validity for validity in announced):
+        raise LiveLookupError("IMAP UIDVALIDITY changed while the folder was open")
 
 
 def server_features(provider):
@@ -185,8 +200,10 @@ def _uids(provider, criterion="ALL", *, complete=False):
     Other callers must not take a message for absent if _has_warning is true after the search.
     """
     status, data = provider._conn.uid("search", None, criterion)
-    if complete and _has_warning(provider):
-        raise LiveLookupError(_WARNED)
+    if complete:
+        if _has_warning(provider):
+            raise LiveLookupError(_WARNED)
+        require_same_uids(provider)
     # Some servers, such as iCloud, omit SEARCH data when nothing matches. A lost answer looks the same.
     if status == "OK" and data == [None]:
         if getattr(provider, "_live_selected_count", None) == 0 or _counts_none(provider, criterion):
@@ -199,6 +216,44 @@ def _uids(provider, criterion="ALL", *, complete=False):
     if len(values) != len(set(values)):
         raise LiveLookupError("IMAP search contains duplicate identities")
     return values
+
+
+def search_in_parts(conn, criterion, search):
+    """Call search for the open folder, in as many parts as needed to keep each answer short enough for imaplib.
+
+    If a part came with a warning, or a message was erased meanwhile, the connection has a warning afterwards.
+    """
+    count = conn.untagged_responses.get("EXISTS", [None])[-1]
+    count = int(count) if isinstance(count, bytes) and count.isdigit() else 0
+    if count <= SEARCH_MESSAGES:
+        return search(criterion)
+    found, warnings = [], []
+    for first in range(1, count + 1, SEARCH_MESSAGES):
+        last = first + SEARCH_MESSAGES - 1
+        found += search(f"{first}:{last if last < count else '*'} {criterion}")
+        warnings += conn.untagged_responses.get("NO", [])
+    if "EXPUNGE" in conn.untagged_responses:  # The later messages then have other numbers
+        warnings.append(b"A message was erased during the search")
+    if warnings:
+        conn.untagged_responses["NO"] = warnings
+    return found
+
+
+def _all_uids(provider, criterion="ALL", *, complete=False):
+    """Like _uids, for a search that can find most messages of a large folder."""
+    found = search_in_parts(provider._conn, criterion, lambda part: _uids(provider, part, complete=complete))
+    if complete and _has_warning(provider):
+        raise LiveLookupError(_WARNED)
+    if len(found) != len(set(found)):
+        raise LiveLookupError("IMAP search contains duplicate identities")
+    return found
+
+
+def lists_all(conn, uids):
+    """Whether a search for all messages found as many as the open folder has, in spite of a warning."""
+    count = conn.untagged_responses.get("EXISTS", [None])[-1]
+    known = isinstance(count, bytes) and count.isdigit() and "EXPUNGE" not in conn.untagged_responses
+    return known and len(uids) >= int(count)
 
 
 def without_flags(answer):
@@ -375,7 +430,17 @@ def entry_in_scope(provider, entry):
     return folder not in provider._active_exclude_folders
 
 
-def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
+def _can_be_unfinished(update, uids):
+    """Whether a flag update makes one of these messages a draft or deleted. It can lack the UID."""
+    flags = set(_FLAGS.search(update[0])[0][7:-1].decode("ascii", "replace").lower().split())
+    named = int(update[1] or update[2] or 0)
+    return (not named or named in uids) and (
+        bool(flags & {"\\draft", "\\deleted", "$submitpending"}) or _has_unknown_flag(flags)
+    )
+
+
+def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False, final=False):
+    """Read messages of the open folder. With final, a flag update that can make one unfinished is an error."""
     fields = "UID FLAGS"
     if provider._is_gmail():
         fields += " X-GM-MSGID X-GM-THRID X-GM-LABELS"
@@ -392,6 +457,8 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     while index < len(data):
         entry = data[index]
         update = _FLAG_UPDATE.fullmatch(entry) if isinstance(entry, bytes) else None
+        if final and update and _can_be_unfinished(update, uids):
+            raise LiveLookupError("The IMAP server reported new flags during the last check")
         # Without more fields, a requested row looks the same
         if update and (fields != "UID FLAGS" or int(update[1] or update[2] or 0) not in uids):
             index += 1
@@ -429,11 +496,10 @@ def _drop_flag_updates(provider):
     provider._conn.untagged_responses.pop("FETCH", None)
 
 
-def _folder_messages(provider, folder, folder_state, *, on_checked=None, complete=False):
+def _folder_messages(provider, folder, folder_state, *, on_checked=None):
     validity = _select(provider, folder)
-    uids = _uids(provider, complete=complete)
-    if not complete:  # Cleanup holds a message that changes while it looks
-        _drop_flag_updates(provider)
+    uids = _all_uids(provider)
+    _drop_flag_updates(provider)
     yield from _metadata_messages(provider, folder, validity, folder_state, uids, on_checked=on_checked)
 
 
@@ -462,7 +528,7 @@ def _find_members(provider, folder, folder_state, tokens, criterion):
     warned = _has_warning(provider)
     if warned:
         # The number of messages shows whether a list of all of them is complete in spite of the warning
-        uids.update(_uids(provider))
+        uids.update(_all_uids(provider))
         if provider._live_selected_count is None or len(uids) < provider._live_selected_count:
             raise LiveLookupError(_WARNED)
     found = set()
@@ -534,10 +600,10 @@ def _active_uids(provider, folder, folder_state, *, complete=False):
     except (AttributeError, TypeError, ValueError, UnicodeError):
         return None
     try:
-        selected = set(_uids(provider, "DRAFT", complete=complete))
-        selected.update(_uids(provider, "KEYWORD $submitpending", complete=complete))
+        selected = set(_all_uids(provider, "DRAFT", complete=complete))
+        selected.update(_all_uids(provider, "KEYWORD $submitpending", complete=complete))
         if provider._is_gmail():
-            selected.update(_uids(provider, 'X-GM-RAW "in:inbox"'))
+            selected.update(_all_uids(provider, 'X-GM-RAW "in:inbox"'))
         return sorted(selected)
     except ConnectionLost:
         raise
@@ -590,7 +656,13 @@ def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, a
     watermark = saved.get("max_uid", 0) if saved.get("uidvalidity") == validity else 0
     active = _active_uids(provider, folder, folder_state)
     criterion = "ALL" if not watermark or active is None else f"UID {watermark + 1}:*"
-    found = _uids(provider, criterion)
+    found = _all_uids(provider, criterion)
+    incomplete = None
+    if _has_warning(provider):
+        every = found if criterion == "ALL" else _all_uids(provider)
+        if not lists_all(provider._conn, every):
+            incomplete = LiveLookupError(_WARNED)
+        found = sorted({*found, *every})
     arrivals = found if criterion == "ALL" else [uid for uid in found if uid > watermark]
     next_cursor[folder] = {"max_uid": max([watermark, *arrivals]), "uidvalidity": validity}
     candidates = set(arrivals) | set(active or ())
@@ -610,8 +682,8 @@ def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, a
                 # A fallback scan checks state without redownloading completed history.
                 continue
         yield message
-    if missed:
-        yield missed  # Keeps the saved state, and with it the pending messages, for the next run
+    if missed or incomplete:
+        yield missed or incomplete  # Keeps the saved position and the pending messages for the next run
 
 
 def _membership_state(message, memberships, *, failed=False):
@@ -849,6 +921,7 @@ def read_messages(provider, message_ids):
                 continue
             if _select(provider, folder) != validity:
                 raise IdentityLost("IMAP UIDVALIDITY changed; prior identity is unverified")
+            warned = _has_warning(provider)
             too_large = {uid: error for uid, message_id in ids.items() if (error := provider.too_large(message_id))}
             result.update({ids[uid]: error for uid, error in too_large.items()})
             uids = [uid for uid in ids if uid not in too_large]
@@ -858,7 +931,7 @@ def read_messages(provider, message_ids):
                     present = _uids(provider, "UID " + ",".join(map(str, batch)))
                     if not set(present).issubset(batch):
                         raise LiveLookupError("IMAP lookup returned another identity")
-                    absent = LiveLookupError(_WARNED) if _has_warning(provider) else None
+                    absent = LiveLookupError(_WARNED) if warned or _has_warning(provider) else None
                     fetched = (
                         _fetch_many(provider, folder, validity, present, folders[folder], raw=True) if present else {}
                     )
