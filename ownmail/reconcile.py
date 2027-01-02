@@ -18,10 +18,14 @@ and not a delete: every answer is reversible.
 
 Two things follow from working off stored labels. It only finds mail whose
 excluded role was *recorded* as a label — the historical trash-folder bug and
-any narrowing filter edit both satisfy that. And it has to be told apart from
-mail that merely passes through an excluded place: a message carrying a real
-label alongside the excluded one was filed somewhere, so it is reported and
-left where it is.
+a folder added to ``exclude_folders`` both satisfy that. And it has to be told
+apart from mail that merely passes through an excluded place: a message
+carrying a real label alongside the excluded one was filed somewhere, so it is
+reported and left where it is.
+
+Mail rejected only for an Inbox or Drafts label also stays, whatever the
+filter says. Older versions downloaded mail on arrival, so that label records
+where the message was then. It is counted in the report. See TASK-273.
 """
 
 from __future__ import annotations
@@ -60,6 +64,11 @@ NON_FILING_LABELS = (
 )
 
 
+# The roles of roles.STALE_STATE_LABELS, so that IMAP folder names count too:
+# other servers spell Drafts as 'Entwürfe' or 'INBOX.Drafts'.
+_STALE_STATE_ROLES = frozenset(roles.role_for_gmail_label(label) for label in roles.STALE_STATE_LABELS)
+
+
 @dataclass(frozen=True)
 class SourceFilter:
     """One source's effective download filter, as reconcile reads it."""
@@ -82,6 +91,10 @@ class SourceFilter:
             return True
         return roles.role_for_label(label, gmail=self.gmail) in self.exclude_roles
 
+    def is_stale_state(self, label: str) -> bool:
+        """Whether this label only says the message was in Inbox or Drafts at capture."""
+        return roles.role_for_label(label, gmail=self.gmail) in _STALE_STATE_ROLES
+
     def describe(self) -> str:
         """The filter in one line, for the report."""
         parts = [f"roles: {', '.join(sorted(self.exclude_roles))}"]
@@ -98,6 +111,7 @@ class Candidate:
     account: str
     rejected: tuple[str, ...]
     kept: tuple[str, ...]
+    stale: bool = False
 
 
 @dataclass
@@ -106,6 +120,7 @@ class Plan:
 
     filters: list[SourceFilter] = field(default_factory=list)
     sweep: list[Candidate] = field(default_factory=list)
+    stale: list[Candidate] = field(default_factory=list)
     reported: list[Candidate] = field(default_factory=list)
     unconfigured: list[tuple[str, int]] = field(default_factory=list)
 
@@ -141,7 +156,8 @@ def classify(email_id: str, account: str, labels: list[str], source_filter: Sour
     Returns None when the filter has no objection to it. Otherwise the
     candidate's ``kept`` labels are the evidence that it was filed somewhere
     real — empty means the message exists in the archive only because of a
-    place the filter now rejects, and it can be swept.
+    place the filter now rejects, and it can be swept unless it is ``stale``:
+    every rejected label is an old Inbox or Drafts one.
     """
     rejected = [label for label in labels if source_filter.rejects(label)]
     if not rejected:
@@ -153,7 +169,13 @@ def classify(email_id: str, account: str, labels: list[str], source_filter: Sour
         and label not in NON_FILING_LABELS
         and roles.role_for_label(label, gmail=source_filter.gmail) != roles.ALL
     ]
-    return Candidate(email_id=email_id, account=account, rejected=tuple(sorted(rejected)), kept=tuple(sorted(kept)))
+    return Candidate(
+        email_id=email_id,
+        account=account,
+        rejected=tuple(sorted(rejected)),
+        kept=tuple(sorted(kept)),
+        stale=all(source_filter.is_stale_state(label) for label in rejected),
+    )
 
 
 def build_plan(db_path: Path, config: dict) -> Plan:
@@ -196,8 +218,14 @@ def build_plan(db_path: Path, config: dict) -> Plan:
         if not source_filter:
             continue
         candidate = classify(email_id, account, labels, source_filter)
-        if candidate:
-            (plan.reported if candidate.kept else plan.sweep).append(candidate)
+        if not candidate:
+            continue
+        if candidate.kept:
+            plan.reported.append(candidate)
+        elif candidate.stale:
+            plan.stale.append(candidate)
+        else:
+            plan.sweep.append(candidate)
 
     return plan
 

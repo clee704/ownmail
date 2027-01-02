@@ -4190,10 +4190,8 @@ class TestCmdReconcile:
 
     ACCOUNT = "alice@example.com"
 
-    def _archive(self, temp_dir, exclude_roles=None, exclude_folders=None):
+    def _archive(self, temp_dir, exclude_folders=None):
         source = {"name": "personal", "type": "imap", "host": "imap.example.com", "account": self.ACCOUNT}
-        if exclude_roles is not None:
-            source["exclude_roles"] = exclude_roles
         if exclude_folders is not None:
             source["exclude_folders"] = exclude_folders
         return EmailArchive(temp_dir, {"sources": [source]})
@@ -4227,14 +4225,33 @@ class TestCmdReconcile:
         """AC #1."""
         archive = self._archive(temp_dir)
         self._add_email(archive, "m1", ["Deleted Items"])
-        self._add_email(archive, "m2", ["INBOX"])
+        self._add_email(archive, "m2", ["Junk"])
 
         commands.cmd_reconcile(archive)
 
         out = capsys.readouterr().out
         assert "Would move to ownmail's bin: 2 emails" in out
         assert f"Deleted Items ({self.ACCOUNT}): 1" in out
+        assert f"Junk ({self.ACCOUNT}): 1" in out
+
+    @pytest.mark.parametrize("apply", [False, True])
+    def test_old_inbox_and_drafts_mail_is_counted_and_stays(self, temp_dir, capsys, apply):
+        """TASK-273."""
+        archive = self._archive(temp_dir)
+        old = [self._add_email(archive, "m1", ["INBOX"]), self._add_email(archive, "m2", ["Drafts"])]
+        trashed, _ = self._add_email(archive, "m3", ["Deleted Items"])
+
+        commands.cmd_reconcile(archive, apply=apply, verbose=True)
+
+        out = capsys.readouterr().out
+        assert f"{'Moving' if apply else 'Would move'} to ownmail's bin: 1 emails" in out
+        assert "Staying (only an old Inbox or Drafts label): 2 emails" in out
         assert f"INBOX ({self.ACCOUNT}): 1" in out
+        for email_id, path in old:
+            assert email_id in out
+            assert path.exists()
+            assert self._trashed_at(archive, email_id) is None
+        assert (self._trashed_at(archive, trashed) is not None) is apply
 
     def test_dry_run_moves_nothing(self, temp_dir, capsys):
         archive = self._archive(temp_dir)
@@ -4259,13 +4276,13 @@ class TestCmdReconcile:
 
     def test_the_configured_filter_decides_what_is_reported(self, temp_dir, capsys):
         """AC #2: an archive that only stops matching because config changed."""
-        eager = self._archive(temp_dir / "eager", exclude_roles=[])
-        self._add_email(eager, "m1", ["INBOX"])
+        eager = self._archive(temp_dir / "eager")
+        self._add_email(eager, "m1", ["Newsletters"])
         commands.cmd_reconcile(eager)
         assert "Would move to ownmail's bin: 0 emails" in capsys.readouterr().out
 
-        narrowed = self._archive(temp_dir / "narrowed", exclude_roles=["inbox"])
-        self._add_email(narrowed, "m1", ["INBOX"])
+        narrowed = self._archive(temp_dir / "narrowed", exclude_folders=["Newsletters"])
+        self._add_email(narrowed, "m1", ["Newsletters"])
         commands.cmd_reconcile(narrowed)
         assert "Would move to ownmail's bin: 1 emails" in capsys.readouterr().out
 

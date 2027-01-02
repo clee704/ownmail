@@ -1329,7 +1329,8 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         print("    Nothing is changed automatically — the match is by folder name,")
         print("    so check them before deleting anything.")
         print("    'ownmail reconcile' reports the same mail against the current")
-        print("    download filter and can move it to the bin, reversibly.")
+        print("    download filter. It can move mail without a real label to the")
+        print("    bin, where you can restore it for 30 days.")
     else:
         print("  ✓ No emails labelled trash/spam")
 
@@ -2060,10 +2061,11 @@ def cmd_reconcile(
 
     The filter only ever governed what came *in*. Anything already archived
     under an older filter — before role-based exclusion could recognize a
-    trash folder, or before the operator narrowed ``exclude_roles`` — stays
+    trash folder, or before the operator extended ``exclude_folders`` — stays
     put until something goes looking for it. This is that something, and it is
     a standing capability rather than a migration because the filter is
-    user-editable and will move again. See ``ownmail/reconcile.py``.
+    user-editable and will move again. Mail with only an old Inbox or Drafts
+    label is counted and never moved. See ``ownmail/reconcile.py``.
 
     Opt-in and separate from ``verify`` by design: verify reports the same
     mail (phase 3) and stops there, so no health check can move a message as a
@@ -2102,6 +2104,14 @@ def cmd_reconcile(
         for candidate in plan.sweep:
             print(f"        {candidate.email_id}  {printable(', '.join(candidate.rejected))}")
 
+    if plan.stale:
+        print(f"\nStaying (only an old Inbox or Drafts label): {len(plan.stale)} emails")
+        for label, account, count in reconcile.counts_by_label(plan.stale):
+            print(f"      {printable(label)} ({printable(account)}): {count}")
+        if verbose:
+            for candidate in plan.stale:
+                print(f"        {candidate.email_id}  {printable(', '.join(candidate.rejected))}")
+
     if plan.reported:
         print(f"\nReported only — filed elsewhere too: {len(plan.reported)} emails")
         for label, account, count in reconcile.counts_by_label(plan.reported):
@@ -2116,7 +2126,7 @@ def cmd_reconcile(
 
     print("\n" + "-" * 50)
     if not plan.sweep:
-        print("Nothing to move — the archive matches the current filter.")
+        print("Nothing to move.")
         print("-" * 50 + "\n")
         return
 

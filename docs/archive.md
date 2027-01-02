@@ -656,7 +656,20 @@ ownmail reconcile --apply
 
 Messages carrying a real label alongside the rejected one are reported separately
 and left alone. The command does not move messages without `--apply`, and it does
-not permanently delete them or convert them to Active cache entries.
+not convert them to Active cache entries. You can restore moved messages for 30
+days, unless you empty the bin sooner. After that, `ownmail serve` and
+`ownmail download` delete them permanently when they start.
+
+Messages rejected only for an Inbox or Drafts label stay in the archive, and the
+report counts them on their own line. Older versions downloaded mail on arrival,
+so this label only says where the message was at that time. This also applies to
+IMAP folder names such as `Entwürfe` or `INBOX.Drafts`. No setting changes it:
+if you once archived your whole Inbox and later added `inbox` to `exclude_roles`,
+or named the folder in `exclude_folders`, that mail still stays.
+
+A message with an Inbox or Drafts label and a server Trash or Spam label, but no
+real label, is moved. It stays if neither `exclude_roles` nor `exclude_folders`
+excludes its Inbox or Drafts label, because that label then counts as a real one.
 
 ## Imports and resumable downloads
 
