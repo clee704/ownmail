@@ -38,9 +38,12 @@ from ownmail.database import (
     get_db_labels,
     insert_search_text,
     interruptible_batch,
+    is_database_failure,
     reset_search_index,
     set_db_labels,
 )
+from ownmail.download_lock import LockHeld
+from ownmail.index_connection import connect_index
 from ownmail.parser import EmailParser
 from ownmail.terminal import printable
 from ownmail.threads import set_thread_inputs
@@ -112,7 +115,7 @@ def _rebuild_index(
         result = None
         file_path, root = file_path.resolve(), archive.archive_dir.resolve()
         if file_path.is_relative_to(root):
-            with closing(sqlite3.connect(db_path)) as conn:
+            with closing(connect_index(db_path)) as conn:
                 result = conn.execute(
                     "SELECT email_id FROM emails WHERE filename = ?", (str(file_path.relative_to(root)),)
                 ).fetchone()
@@ -136,7 +139,7 @@ def _rebuild_index(
     # after this point is indexed there, so the search below leaves it out.
     if force and not pattern:
         print("Rebuilding FTS index...", end="", flush=True)
-        with closing(sqlite3.connect(db_path)) as conn, conn:
+        with closing(connect_index(db_path)) as conn, conn:
             reset_search_index(conn)
             conn.execute("UPDATE emails SET subject = NULL")
         print(" done")
@@ -149,7 +152,7 @@ def _rebuild_index(
     # Get emails to index
     t0 = time.time()
     print("Finding emails to index...", end="", flush=True)
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         if like_pattern:
             if force:
                 # If this run stops early, the next plain rebuild finds the rest
@@ -299,7 +302,7 @@ def _populate_dates_only(
 
     t0 = time.time()
     print("Finding emails...", end="", flush=True)
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         if like_pattern:
             if force:
                 emails = conn.execute(
@@ -451,7 +454,7 @@ def _backfill_thread_inputs(
         conditions.append("filename LIKE ?")
         params.append("%" + pattern.replace("*", "%").replace("?", "_") + "%")
     selected = " AND ".join(conditions) or "1"
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         if file_path and not conn.execute(f"SELECT 1 FROM emails WHERE {selected}", params).fetchone():
             print(f"\nFile is not in the index: {file_path}")
             return
@@ -560,7 +563,7 @@ def _reconcile_label_sidecars(
 
     t0 = time.time()
     print("Finding emails...", end="", flush=True)
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         if like_pattern:
             emails = conn.execute(
                 "SELECT email_id, filename FROM emails WHERE filename LIKE ?", (like_pattern,)
@@ -581,7 +584,7 @@ def _reconcile_label_sidecars(
     skipped = 0
     start_time = time.time()
 
-    conn = sqlite3.connect(db_path)
+    conn = connect_index(db_path)
     try:
         for i, (email_id, filename) in enumerate(emails, 1):
             if i % 200 == 0:
@@ -1009,7 +1012,7 @@ def _find_trash_labelled(db_path: Path, gmail_accounts: frozenset[str]) -> list[
     Returns:
         List of (label, account, count), largest first
     """
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         rows = conn.execute(
             """
             SELECT el.label, e.account, COUNT(*)
@@ -1078,7 +1081,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
         leftovers = still_aside
     set_aside = {str(path.relative_to(archive.archive_dir)).removesuffix(_ASIDE) for path in leftovers}
 
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         emails = conn.execute(
             "SELECT email_id, filename, content_hash, trashed_at IS NOT NULL FROM emails ORDER BY trashed_at, rowid"
         ).fetchall()
@@ -1237,7 +1240,7 @@ def cmd_verify(archive: EmailArchive, fix: bool = False, verbose: bool = False) 
 
     outdated_index = archive.db.has_outdated_index()
 
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         # Missing metadata
         missing_metadata = conn.execute(
             "SELECT COUNT(*) FROM emails WHERE subject IS NULL OR indexed_hash IS NULL"
@@ -1481,7 +1484,7 @@ def _sync_check_source(archive: EmailArchive, source: dict, verbose: bool) -> No
         return
 
     # Every local message ID for this account, with the hash of its contents and its file
-    with closing(sqlite3.connect(archive.db.db_path)) as conn:
+    with closing(connect_index(archive.db.db_path)) as conn:
         local = {
             provider_id: (content_hash, filename)
             for provider_id, content_hash, filename in conn.execute(
@@ -1641,7 +1644,7 @@ def _update_labels_source(archive: EmailArchive, source: dict, *, include_legacy
     print(f"Source: {source['name']} ({account})")
 
     # Get all downloaded emails for this account that don't have labels yet
-    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+    with closing(connect_index(archive.db.db_path)) as conn, conn:
         emails = conn.execute(
             """SELECT e.email_id, e.provider_id, e.filename FROM emails e
                WHERE (e.account = ? OR (? AND e.account IS NULL))
@@ -1687,7 +1690,7 @@ def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> No
     skip_count = 0
     error_count = 0
 
-    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+    with closing(connect_index(archive.db.db_path)) as conn, conn:
         for i, (email_id, provider_id, filename) in enumerate(emails, 1):
             if i % 200 == 0:
                 conn.commit()  # Other writers, such as a label edit, wait for it
@@ -1764,7 +1767,7 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
     original_handler = signal.signal(signal.SIGINT, signal_handler)
 
     try:
-        with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        with closing(connect_index(archive.db.db_path)) as conn, conn:
             for i, (email_id, provider_id, filename) in enumerate(emails, 1):
                 if interrupted:
                     break
@@ -1944,7 +1947,7 @@ def _relabel_source(
         )
         return
 
-    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+    with closing(connect_index(archive.db.db_path)) as conn, conn:
         emails = conn.execute(
             "SELECT email_id, provider_id, filename FROM emails WHERE account = ?",
             (account,),
@@ -2155,11 +2158,17 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
     the message in flight and re-running picks up where it stopped — messages
     already in the bin aren't candidates any more.
 
+    One that cannot be moved, for example because its file is not inside the
+    archive, is printed, and the run goes on. An error of the whole database
+    ends it, because the next message would fail too.
+
     Returns:
         (moved, missing) counts
     """
     moved = 0
     missing = 0
+    untried = len(candidates)
+    failed = []
     interrupted = False
 
     def signal_handler(signum, frame):
@@ -2175,14 +2184,23 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
         for candidate in candidates:
             if interrupted:
                 break
-            if archive.trash_email(candidate.email_id):
-                moved += 1
-            else:
-                missing += 1
+            untried -= 1
+            try:
+                if archive.trash_email(candidate.email_id):
+                    moved += 1
+                else:
+                    missing += 1
+            except (OSError, LockHeld, sqlite3.Error) as error:
+                failed.append(f"{candidate.email_id}: {error}")
+                if is_database_failure(error):
+                    break
             if moved % 500 == 0:
                 print(f"  Moved {moved}...\033[K", end="\r", flush=True)
     finally:
         signal.signal(signal.SIGINT, original_handler)
+        _print_file_list(failed, "Could not move", verbose=False)
+        if untried:
+            print(f"Stopped early. Moved: {moved}. Not tried: {untried} emails")
 
     return moved, missing
 
@@ -2215,7 +2233,7 @@ def cmd_list_unknown(
 
     db_path = archive.db.db_path
 
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         results = conn.execute(
             """
             SELECT email_id, filename, account

@@ -155,6 +155,9 @@ def test_labels_edited_after_a_command_read_them_are_kept(tmp_path, monkeypatch,
 def test_moving_a_message_during_a_label_edit_leaves_no_stray_sidecar(tmp_path, monkeypatch, move):
     archive, [(email_id, path)] = make_archive(tmp_path, count=1)
     sidecar.write_labels(path, ["Old"])
+    if move == "delete":
+        archive.trash_email(email_id)
+        path = archive.trash_dir / f"{email_id}.eml"
     action = archive.trash_email if move == "trash" else lambda key: archive.permanently_delete_emails([key])
     finish = overlap(monkeypatch, path, lambda: action(email_id))
 

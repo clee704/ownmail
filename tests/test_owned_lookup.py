@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 
+from ownmail import active_search, database
 from ownmail.active_search import OwnedLookup, owned_match
 from ownmail.archive import EmailArchive
 from tests.test_live_sync import MailServer, message, owned_rows, sync
@@ -31,14 +32,15 @@ def owned(tmp_path):
 
 def trace_queries(monkeypatch):
     queries = []
-    connect = sqlite3.connect
+    connect = active_search.connect_index
 
     def traced_connect(*args, **kwargs):
         conn = connect(*args, **kwargs)
         conn.set_trace_callback(queries.append)
         return conn
 
-    monkeypatch.setattr("ownmail.active_search.sqlite3.connect", traced_connect)
+    for module in (active_search, database):
+        monkeypatch.setattr(module, "connect_index", traced_connect)
     return queries
 
 

@@ -13,6 +13,8 @@ from email.message import Message
 from email.parser import BytesHeaderParser
 from pathlib import Path
 
+from ownmail.index_connection import connect_index
+
 # RFC 5322 msg-id is id-left "@" id-right in printable ASCII. Requiring text on
 # both sides keeps a placeholder such as <unknown>, which unrelated mail shares,
 # from joining conversations. Raw 8-bit header bytes arrive as surrogates, which
@@ -179,13 +181,13 @@ def refresh_threads(db_path, active_db_path=None) -> None:
     replacement: overlapping refreshes publish in the order they read, and an
     interrupted refresh keeps the previous membership.
     """
-    with closing(sqlite3.connect(db_path)) as conn, conn:
+    with closing(connect_index(db_path)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         records = _read_inputs(conn)
         if active_db_path is not None:
             try:
                 active_uri = Path(active_db_path).resolve().as_uri() + "?mode=ro"
-                with closing(sqlite3.connect(active_uri, uri=True)) as active:
+                with closing(connect_index(active_uri, uri=True)) as active:
                     records += _read_inputs(active)
             except (sqlite3.Error, ValueError):
                 pass  # No usable Active index: absent, older than thread inputs, or damaged

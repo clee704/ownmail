@@ -13,6 +13,7 @@ from pathlib import Path
 
 from ownmail import roles
 from ownmail.attachment_text import CommitFailed
+from ownmail.index_connection import connect_index
 from ownmail.query import parse_query
 from ownmail.search_limit import watch_connection
 from ownmail.search_text import EXACT_FORMATS, INDEX_FORMAT, index_text
@@ -27,6 +28,21 @@ def is_locked(error: BaseException) -> bool:
     """Whether another connection held the database for longer than this one waits."""
     return isinstance(error, sqlite3.OperationalError) and str(error) == "database is locked"
 
+
+def is_database_failure(error: BaseException) -> bool:
+    """Whether an error concerns the whole database, so that the next message would fail too.
+
+    A constraint, a trigger or text that is not UTF-8 concerns one row.
+    """
+    return (
+        isinstance(error, sqlite3.Error)
+        and not isinstance(error, sqlite3.IntegrityError)
+        and not str(error).startswith("Could not decode to UTF-8")
+    )
+
+
+# Takes the number of days as text, with a minus sign
+EXPIRED = "trashed_at < datetime('now', ? || ' days')"
 
 # The search index keeps the words of a row after its message is deleted or indexed again,
 # so no other message gets that row number.
@@ -140,7 +156,7 @@ def interruptible_batch(db_path: Path, on_interrupt):
     """
     original_handler = signal.signal(signal.SIGINT, on_interrupt)
     try:
-        with closing(sqlite3.connect(db_path)) as conn:
+        with closing(connect_index(db_path)) as conn:
             conn.execute("PRAGMA journal_mode = WAL")
             conn.execute("PRAGMA synchronous = NORMAL")
             try:
@@ -211,7 +227,7 @@ class ArchiveDatabase:
     @contextmanager
     def _connect(self):
         """Open a query connection; existing-data views supply a pinned read handle."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             watch_connection(conn)
             yield conn
 
@@ -224,7 +240,7 @@ class ArchiveDatabase:
         if conn is not None:
             yield conn
             return
-        with closing(sqlite3.connect(self.db_path)) as own, own:
+        with closing(connect_index(self.db_path)) as own, own:
             own.execute("BEGIN IMMEDIATE")
             yield own
 
@@ -246,7 +262,7 @@ class ArchiveDatabase:
 
     def _init_db(self) -> None:
         """Initialize the database schema."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             # Migrate from old message_id schema if needed
             self._migrate_message_id_to_email_id(conn)
 
@@ -551,7 +567,7 @@ class ArchiveDatabase:
             State value, or None if not set
         """
         state_key = f"{account}/{key}"
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             result = conn.execute("SELECT value FROM sync_state WHERE key = ?", (state_key,)).fetchone()
             return result[0] if result else None
 
@@ -564,7 +580,7 @@ class ArchiveDatabase:
             value: State value
         """
         state_key = f"{account}/{key}"
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)", (state_key, value))
             conn.commit()
 
@@ -576,7 +592,7 @@ class ArchiveDatabase:
             key: State key
         """
         state_key = f"{account}/{key}"
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             conn.execute("DELETE FROM sync_state WHERE key = ?", (state_key,))
             conn.commit()
 
@@ -586,7 +602,7 @@ class ArchiveDatabase:
         if account:
             return self.get_sync_state(account, "history_id")
         # Legacy: check for non-account-scoped key
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             result = conn.execute("SELECT value FROM sync_state WHERE key = 'history_id'").fetchone()
             return result[0] if result else None
 
@@ -596,7 +612,7 @@ class ArchiveDatabase:
             self.set_sync_state(account, "history_id", history_id)
         else:
             # Legacy: non-account-scoped
-            with closing(sqlite3.connect(self.db_path)) as conn, conn:
+            with closing(connect_index(self.db_path)) as conn, conn:
                 conn.execute("INSERT OR REPLACE INTO sync_state (key, value) VALUES ('history_id', ?)", (history_id,))
                 conn.commit()
 
@@ -611,7 +627,7 @@ class ArchiveDatabase:
             provider_id: Provider-specific message ID (e.g., Gmail API hex ID)
             account: Email address for scoped lookup
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             if account:
                 result = conn.execute(
                     "SELECT 1 FROM emails WHERE provider_id = ? AND account = ?", (provider_id, account)
@@ -626,7 +642,7 @@ class ArchiveDatabase:
         Returns:
             Set of provider_id values (for comparison with provider's ID list)
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             if account:
                 results = conn.execute("SELECT provider_id FROM emails WHERE account = ?", (account,)).fetchall()
             else:
@@ -645,7 +661,7 @@ class ArchiveDatabase:
         Returns:
             Set of filename values (relative paths, as stored in the emails table)
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             if account:
                 results = conn.execute("SELECT filename FROM emails WHERE account = ?", (account,)).fetchall()
             else:
@@ -661,7 +677,7 @@ class ArchiveDatabase:
         Returns:
             Set of content_hash values
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             results = conn.execute(
                 "SELECT content_hash FROM emails WHERE account = ? AND content_hash IS NOT NULL", (account,)
             ).fetchall()
@@ -674,7 +690,7 @@ class ArchiveDatabase:
             Dict mapping provider_id -> content_hash
         """
         prefix = f"{account}/copy/"
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             results = conn.execute(
                 "SELECT substr(key, length(?1) + 1), value FROM sync_state WHERE substr(key, 1, length(?1)) = ?1",
                 (prefix,),
@@ -692,7 +708,7 @@ class ArchiveDatabase:
         """Forget server copies that no longer exist under these IDs."""
         if not provider_ids:
             return
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             conn.executemany(
                 "DELETE FROM sync_state WHERE key = ?", [(f"{account}/copy/{mid}",) for mid in provider_ids]
             )
@@ -723,12 +739,12 @@ class ArchiveDatabase:
         Returns:
             List of label strings, or empty list if none found
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             return get_db_labels(conn, email_id)
 
     def set_labels_for_email(self, email_id: str, labels: list[str]) -> None:
         """Update the label index after the authoritative sidecar is saved."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             if not set_db_labels(conn, email_id, labels):
                 raise sqlite3.IntegrityError("Archived message is no longer indexed.")
 
@@ -748,7 +764,7 @@ class ArchiveDatabase:
         Returns:
             Mapping of label to count, excluding labels with no searchable email
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             counts = dict(
                 conn.execute(
                     """SELECT label, COUNT(*) FROM email_labels
@@ -860,7 +876,7 @@ class ArchiveDatabase:
         Returns:
             Raw label strings that belong only in the system section
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             role_map = self._label_role_map(conn)
             shared = sorted(label for label, (_, non_gmail_only) in role_map.items() if non_gmail_only)
             held_by_gmail = set()
@@ -900,7 +916,7 @@ class ArchiveDatabase:
         Returns:
             Mapping of role slug to count, omitting roles with no searchable email
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             role_map = {
                 label: resolved
                 for label, resolved in self._label_role_map(conn).items()
@@ -946,13 +962,13 @@ class ArchiveDatabase:
             conn: Connection that holds the write lock, to move the file under the same lock
 
         Returns:
-            Original filename (for file move), or None if not found
+            Original filename (for file move), or None if not found or without a file
         """
         with self.writing(conn) as conn:
             row = conn.execute(
                 "SELECT filename FROM emails WHERE email_id = ? AND trashed_at IS NULL", (email_id,)
             ).fetchone()
-            if not row:
+            if not row or row[0] is None:
                 return None
 
             original_filename = row[0]
@@ -995,24 +1011,27 @@ class ArchiveDatabase:
             )
             return row  # (current_filename, original_filename)
 
-    def permanently_delete_emails(self, email_ids: list[str]) -> int:
-        """Permanently delete emails from the database.
+    def permanently_delete_emails(self, email_ids: list[str], conn: sqlite3.Connection | None = None) -> int:
+        """Permanently delete trashed emails from the database. Any other email stays.
 
         Deletes from emails table (triggers handle labels/recipients).
         FTS is contentless so it can't be cleaned here — run rebuild after.
+
+        Args:
+            email_ids: Email IDs to delete
+            conn: Connection that holds the write lock, to remove the files under the same lock
 
         Returns:
             Number of emails deleted
         """
         if not email_ids:
             return 0
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with self.writing(conn) as conn:
             placeholders = ",".join("?" for _ in email_ids)
             cursor = conn.execute(
-                f"DELETE FROM emails WHERE email_id IN ({placeholders})",
+                f"DELETE FROM emails WHERE email_id IN ({placeholders}) AND trashed_at IS NOT NULL",
                 email_ids,
             )
-            conn.commit()
             return cursor.rowcount
 
     def get_trashed_emails(self, limit: int = 50, offset: int = 0) -> list[tuple]:
@@ -1022,7 +1041,7 @@ class ArchiveDatabase:
             List of (email_id, filename, subject, sender, date_str, snippet,
             trashed_at, original_filename, has_attachments)
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             return conn.execute(
                 """SELECT email_id, filename, subject, sender, date_str, snippet,
                           trashed_at, original_filename, has_attachments
@@ -1035,22 +1054,19 @@ class ArchiveDatabase:
 
     def get_trash_count(self) -> int:
         """Get number of trashed emails."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             return conn.execute("SELECT COUNT(*) FROM emails WHERE trashed_at IS NOT NULL").fetchone()[0]
 
-    def get_expired_trash(self, days: int = 30) -> list[tuple]:
-        """Get trashed emails older than N days.
+    def get_trashed_ids(self, expired_days: int | None = None) -> list[str]:
+        """List the IDs of trashed emails, or only of those trashed more than N days ago.
 
-        Returns:
-            List of (email_id, filename)
+        It reads no other column, so a damaged file name cannot hide the other emails.
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
-            return conn.execute(
-                """SELECT email_id, filename FROM emails
-                   WHERE trashed_at IS NOT NULL
-                     AND trashed_at < datetime('now', ? || ' days')""",
-                (f"-{days}",),
-            ).fetchall()
+        query, cutoff = "SELECT email_id FROM emails WHERE trashed_at IS NOT NULL", ()
+        if expired_days is not None:
+            query, cutoff = f"{query} AND {EXPIRED}", (f"-{expired_days}",)
+        with closing(connect_index(self.db_path)) as conn, conn:
+            return [email_id for (email_id,) in conn.execute(query, cutoff)]
 
     def mark_downloaded(
         self,
@@ -1075,7 +1091,7 @@ class ArchiveDatabase:
         """
         should_close = conn is None
         if conn is None:
-            conn = sqlite3.connect(self.db_path)
+            conn = connect_index(self.db_path)
 
         try:
             conn.execute(
@@ -1188,7 +1204,7 @@ class ArchiveDatabase:
 
     def is_indexed(self, email_id: str) -> bool:
         """Check if a message is in the search index (has metadata populated)."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             result = conn.execute(
                 "SELECT 1 FROM emails WHERE email_id = ? AND subject IS NOT NULL", (email_id,)
             ).fetchone()
@@ -1514,7 +1530,7 @@ class ArchiveDatabase:
         Returns:
             Number of emails
         """
-        with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
+        with closing(connect_index(self.db_path, timeout=5.0)) as conn, conn:
             if account:
                 return conn.execute("SELECT COUNT(*) FROM emails WHERE account = ?", (account,)).fetchone()[0]
             else:
@@ -1530,7 +1546,7 @@ class ArchiveDatabase:
             Dictionary with total_emails, indexed_emails, oldest_backup,
             newest_backup, trash_count
         """
-        with closing(sqlite3.connect(self.db_path, timeout=5.0)) as conn, conn:
+        with closing(connect_index(self.db_path, timeout=5.0)) as conn, conn:
             if account:
                 row = conn.execute(
                     """SELECT COUNT(*), MIN(downloaded_at), MAX(downloaded_at)
@@ -1577,7 +1593,7 @@ class ArchiveDatabase:
         For contentless FTS5, we drop and recreate the table.
         We also clear the indexed metadata in the emails table.
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             # Clear indexed metadata in emails table
             conn.execute(
                 "UPDATE emails SET subject = NULL, sender = NULL, recipients = NULL, date_str = NULL, snippet = NULL"
@@ -1591,7 +1607,7 @@ class ArchiveDatabase:
 
     def get_accounts(self) -> list[str]:
         """Get list of unique accounts in the database."""
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             results = conn.execute("SELECT DISTINCT account FROM emails WHERE account IS NOT NULL").fetchall()
             return [row[0] for row in results]
 
@@ -1601,7 +1617,7 @@ class ArchiveDatabase:
         Returns:
             Dictionary mapping account to email count
         """
-        with closing(sqlite3.connect(self.db_path)) as conn, conn:
+        with closing(connect_index(self.db_path)) as conn, conn:
             results = conn.execute(
                 """
                 SELECT COALESCE(account, '(legacy)') as acct, COUNT(*)

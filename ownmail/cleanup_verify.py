@@ -13,6 +13,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from ownmail.database import ArchiveDatabase
+from ownmail.index_connection import connect_index
 from ownmail.live_sync import capture_provenance
 from ownmail.providers import live_imap
 from ownmail.sidecar import sidecar_path
@@ -117,7 +118,7 @@ def iter_candidate_ids(archive_root: Path, source: dict, *, db_path: Path | None
     while True:
         try:
             path = index_path(root, db_path)
-            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as conn:
+            with closing(connect_index(path.as_uri() + "?mode=ro", uri=True)) as conn:
                 rows = conn.execute(
                     "SELECT email_id FROM emails WHERE account = ? AND email_id > ? ORDER BY email_id LIMIT ?",
                     (account, last, _BATCH_SIZE),
@@ -236,7 +237,7 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
     try:
         root = Path(archive_root).resolve(strict=True)
         index = index_path(root, db_path)
-        with closing(sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)) as conn:
+        with closing(connect_index(index.as_uri() + "?mode=ro", uri=True)) as conn:
             row = conn.execute(
                 "SELECT filename, provider_id, content_hash, account, trashed_at, original_filename "
                 "FROM emails WHERE email_id = ?",

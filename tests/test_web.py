@@ -1540,6 +1540,7 @@ class TestTrashRoutes:
         mock_archive.db = mock_archive_db()
         mock_archive.db.get_email_count.return_value = 10
         mock_archive.db.get_trash_count.return_value = 0
+        mock_archive.permanently_delete_emails.return_value = 2
         mock_archive.auto_expire_trash.return_value = 0
 
         app = create_test_app(mock_archive)

@@ -118,6 +118,7 @@ def test_late_local_changes_are_held_on_reverification(owned, change):
     if change == "trash":
         archive.trash_email(email_id)
     elif change == "delete":
+        archive.trash_email(email_id)
         archive.permanently_delete_emails([email_id])
     elif change == "missing_file":
         path.unlink()

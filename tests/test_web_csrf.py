@@ -46,6 +46,7 @@ def make_archive(archive_dir):
     archive = MagicMock()
     archive.archive_dir = archive_dir
     archive.auto_expire_trash.return_value = 0
+    archive.permanently_delete_emails.side_effect = len
     archive.search.return_value = []
     archive.db = mock_archive_db(get_trashed_emails=[])
     return archive
@@ -61,6 +62,7 @@ def archive(tmp_path):
         ("msg1", "m.eml", "Synthetic", "sender@mail.example", None, "", "2026-01-01", "m.eml", 0)
     ]
     archive.db.get_trash_count.return_value = 1
+    archive.empty_trash.side_effect = lambda expired_only: archive.db.get_trash_count.configure_mock(return_value=0)
     return archive
 
 

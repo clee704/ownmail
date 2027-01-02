@@ -10,6 +10,7 @@ __version__ = "0.4.0-dev"
 from ownmail import sidecar
 from ownmail.archive import EmailArchive
 from ownmail.database import ArchiveDatabase
+from ownmail.index_connection import connect_index
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
 from ownmail.providers.gmail import GmailProvider
@@ -92,9 +93,7 @@ def _create_gmail_archive_compat():
                             (new_hash, new_hash, email_id),
                         )
                     else:
-                        import sqlite3 as sql
-
-                        with closing(sql.connect(self.db.db_path)) as c, c:
+                        with closing(connect_index(self.db.db_path)) as c, c:
                             c.execute(
                                 "UPDATE emails SET content_hash = ?, indexed_hash = ? WHERE email_id = ?",
                                 (new_hash, new_hash, email_id),

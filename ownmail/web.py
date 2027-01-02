@@ -21,6 +21,8 @@ from ownmail import roles
 from ownmail.archive import EmailArchive
 from ownmail.config import resolve_timezone
 from ownmail.conversations import Conversation, read_conversation, search_conversations
+from ownmail.database import is_database_failure
+from ownmail.download_lock import LockHeld
 from ownmail.index_memo import IndexMemo
 from ownmail.message_content import (
     _attachment_bytes,
@@ -45,6 +47,7 @@ from ownmail.parser import (
 from ownmail.query import parse_query
 from ownmail.search_limit import SEARCH_SECONDS, SearchStopped, search_time_limit
 from ownmail.spelling import suggest_query
+from ownmail.terminal import printable
 from ownmail.web_csrf import referer_allowed, register_csrf_protection, resolve_allowed_origins
 from ownmail.web_downloads import (
     DOWNLOAD_INTERVALS,
@@ -851,8 +854,8 @@ def create_app(
         expired = archive.auto_expire_trash(days=30)
         if expired > 0:
             print(f"🗑️ Auto-expired {expired} email(s) from trash", flush=True)
-    except Exception:
-        pass  # Don't prevent startup
+    except Exception as error:  # Don't prevent startup
+        print(f"⚠️ Could not finish deleting expired mail from trash: {printable(error)}", flush=True)
 
     index_memo = IndexMemo(archive.db.db_path)
 
@@ -1663,51 +1666,76 @@ def create_app(
             expiry_days=expiry_days,
         )
 
+    def posted_ids():
+        """Return the message IDs of a bulk action, each once."""
+        ids = request.form.get("ids", "")
+        return list(dict.fromkeys(eid.strip() for eid in ids.split(",") if eid.strip()))
+
+    def move_email(move, email_id):
+        """Move an email into or out of trash, and return the HTTP status."""
+        try:
+            return 204 if move(email_id) else 404
+        except (OSError, LockHeld, sqlite3.Error) as error:
+            print(f"⚠️ Could not move {printable(email_id)}: {printable(error)}", flush=True)
+            return 503 if is_database_failure(error) else 409
+
+    def move_emails(move):
+        """Move the posted emails into or out of trash, and go on after one that fails.
+
+        An error of the whole database would fail for the others too, so it ends the run.
+        """
+        email_ids = posted_ids()
+        moved = 0
+        for email_id in email_ids:
+            status = move_email(move, email_id)
+            if status == 503:
+                break
+            moved += status == 204
+        if kept := len(email_ids) - moved:
+            return f"{kept} of {len(email_ids)} messages were not moved.", 409
+        return "", 204
+
     @app.route("/trash/<email_id>", methods=["POST"])
     def trash_email(email_id: str):
         """Move an email to trash."""
-        if archive.trash_email(email_id):
-            return "", 204
-        abort(404)
+        status = move_email(archive.trash_email, email_id)
+        if status != 204:
+            abort(status)
+        return "", 204
 
     @app.route("/restore/<email_id>", methods=["POST"])
     def restore_email(email_id: str):
         """Restore an email from trash."""
-        if archive.restore_email(email_id):
-            return "", 204
-        abort(404)
+        status = move_email(archive.restore_email, email_id)
+        if status != 204:
+            abort(status)
+        return "", 204
 
     @app.route("/trash-bulk", methods=["POST"])
     def trash_bulk():
         """Trash multiple emails."""
-        ids = request.form.get("ids", "")
-        email_ids = [eid.strip() for eid in ids.split(",") if eid.strip()]
-        for eid in email_ids:
-            archive.trash_email(eid)
-        return "", 204
+        return move_emails(archive.trash_email)
 
     @app.route("/restore-bulk", methods=["POST"])
     def restore_bulk():
         """Restore multiple emails from trash."""
-        ids = request.form.get("ids", "")
-        email_ids = [eid.strip() for eid in ids.split(",") if eid.strip()]
-        for eid in email_ids:
-            archive.restore_email(eid)
-        return "", 204
+        return move_emails(archive.restore_email)
 
     @app.route("/delete-forever", methods=["POST"])
     def delete_forever():
-        """Permanently delete emails."""
-        ids = request.form.get("ids", "")
-        email_ids = [eid.strip() for eid in ids.split(",") if eid.strip()]
-        if email_ids:
-            archive.permanently_delete_emails(email_ids)
+        """Permanently delete emails that are in trash."""
+        email_ids = posted_ids()
+        kept = len(email_ids) - archive.permanently_delete_emails(email_ids) if email_ids else 0
+        if kept:
+            return f"{kept} of {len(email_ids)} messages were not fully deleted.", 409
         return "", 204
 
     @app.route("/empty-trash", methods=["POST"])
     def empty_trash():
         """Permanently delete all trashed emails."""
         archive.empty_trash(expired_only=False)
+        if kept := archive.db.get_trash_count():
+            return f"{kept} messages were not fully deleted.", 409
         return redirect("/trash")
 
     @app.route("/trust-sender", methods=["POST"])

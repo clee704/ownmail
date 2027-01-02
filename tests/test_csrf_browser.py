@@ -97,6 +97,8 @@ def archive(tmp_path):
     archive = MagicMock()
     archive.archive_dir = tmp_path
     archive.auto_expire_trash.return_value = 0
+    archive.permanently_delete_emails.side_effect = len
+    archive.empty_trash.side_effect = lambda expired_only: archive.db.get_trash_count.configure_mock(return_value=0)
     archive.search.return_value = []
     archive.db = mock_archive_db(get_labels_for_email=[], get_trash_count=1)
     archive.db.get_email_by_id.side_effect = lambda email_id: (

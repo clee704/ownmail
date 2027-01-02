@@ -445,6 +445,7 @@ class TestPerAccountOperations:
         for name, email_id in ids.items():
             db.mark_downloaded(email_id, name, f"{name}.eml")
             db.index_email(email_id, f"word{name}", "", "", "", "", "")
+        db.trash_email(ids["last"], "trash/last.eml")
         db.permanently_delete_emails([ids["last"]])
         db.mark_downloaded("c" * 24, "new", "new.eml")
         db.index_email("c" * 24, "other", "", "", "", "", "")
@@ -873,6 +874,8 @@ class TestTrashOperations:
         eid2 = _eid("msg2")
         db.mark_downloaded(eid1, "msg1", "f1.eml")
         db.mark_downloaded(eid2, "msg2", "f2.eml")
+        db.trash_email(eid1, "trash/f1.eml")
+        db.trash_email(eid2, "trash/f2.eml")
 
         count = db.permanently_delete_emails([eid1, eid2])
         assert count == 2

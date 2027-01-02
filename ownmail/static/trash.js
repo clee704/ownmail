@@ -8,7 +8,7 @@
             request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids)},
             pending: 'Restoring messages…',
             success: 'Messages restored from trash.',
-            failure: 'Could not restore messages.',
+            failure: 'Could not restore every selected message.',
             navigate: function() { location.href = location.href; }
         });
     }
@@ -20,7 +20,7 @@
             request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids.join(','))},
             pending: 'Deleting messages forever…',
             success: 'Messages deleted forever.',
-            failure: 'Could not delete messages forever.',
+            failure: 'Could not delete every selected message forever.',
             navigate: function() { location.href = location.href; }
         });
     }
@@ -32,7 +32,7 @@
             request: {method: 'POST'},
             pending: 'Emptying trash…',
             success: 'Trash emptied.',
-            failure: 'Could not empty trash.',
+            failure: 'Could not delete every message in trash.',
             navigate: function() { location.href = '/trash'; }
         });
     }

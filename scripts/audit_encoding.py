@@ -12,7 +12,6 @@ Usage:
 
 import argparse
 import re
-import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -22,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from ownmail.archive import EmailArchive
 from ownmail.config import load_config
+from ownmail.index_connection import connect_index
 from ownmail.message_content import decode_header
 from ownmail.parser import EmailParser, extract_attachment_filename
 
@@ -156,7 +156,7 @@ def main():
     archive = EmailArchive(archive_root, config)
 
     # Get all emails from database
-    with closing(sqlite3.connect(archive.db.db_path)) as conn:
+    with closing(connect_index(archive.db.db_path)) as conn:
         emails = conn.execute("SELECT email_id, filename FROM emails ORDER BY email_date DESC").fetchall()
 
     if args.limit:
