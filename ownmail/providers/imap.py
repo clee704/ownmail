@@ -65,8 +65,10 @@ def _close_socket(conn: imaplib.IMAP4) -> None:
         pass
 
 
-# What imaplib makes of BAD, BAd, Bad and No, and of OK [CORRUPTION]
-_WARNINGS = ("BAD", "BA", "B", "N", "CORRUPTION")
+# Where imaplib keeps warnings that are not under NO
+_WARNINGS = ("BAD", "CORRUPTION")
+# The name of an answer and of the code in it, also in the line that ends a command
+_NAMES = re.compile(rb"(?:\*(?: [0-9]+)?|[A-Z]+[0-9]+) [A-Za-z-]+(?: \[[A-Za-z-]+)?")
 
 
 def _request(name: str):
@@ -74,8 +76,7 @@ def _request(name: str):
 
     @functools.wraps(method)
     def request(self, *args, **kwargs):
-        # Callers look for warnings under NO. imaplib reads only the capital letters of a name such as No,
-        # and keeps what it does not know until the next select.
+        # Callers look for warnings under NO. imaplib keeps the other kinds until the next select.
         for kind in _WARNINGS:
             self.untagged_responses.pop(kind, None)
         try:
@@ -109,6 +110,12 @@ class Connection(imaplib.IMAP4_SSL):
     select = _request("select")
     status = _request("status")
     uid = _request("uid")
+
+    def readline(self):
+        # A server may write these names in small letters too, but imaplib then drops or misreads the line
+        line = super().readline()
+        names = _NAMES.match(line)
+        return names[0].upper() + line[names.end() :] if names else line
 
 
 def connect(host: str, port: int = DEFAULT_PORT) -> Connection:

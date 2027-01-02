@@ -420,15 +420,12 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
 @pytest.mark.parametrize(
     "command,line,move,status,sent",
     [
-        (b'SELECT "Archive"', b"* OK [UidValidity 11] now", True, "held", []),
-        (b'SELECT "Archive"', b"* Ok [UIDVALIDITY 11] now", True, "held", []),  # imaplib keeps only the O
+        (b'SELECT "Archive"', b"* OK [UIDVALIDITY 11] now", True, "held", []),
         (_LAST_CHECK, b"* OK [UIDVALIDITY 10] now", True, "trashed", [_MOVE]),  # The same number changes nothing
         (_LAST_CHECK, b"* OK [UIDVALIDITY 11] now", True, "held", []),
-        (_LAST_CHECK, b"* OK [UidValidity 11] now", True, "held", []),  # imaplib keeps only the line
-        (_LAST_CHECK, b"* Ok [UIDVALIDITY 11] now", True, "held", []),
+        (_LAST_CHECK, b"* No [UidValidity 11] now", True, "held", []),
         (_COPY, b"* OK [UIDVALIDITY 11] now", False, "denied", [_COPY]),
         (_STORE, b"* OK [UIDVALIDITY 11] now", False, "denied", [_COPY, _STORE]),
-        (_STORE, b"* OK [UidValidity 11] now", False, "denied", [_COPY, _STORE]),
     ],
 )
 def test_cleanup_stops_when_the_server_announces_a_rebuilt_folder(
@@ -439,6 +436,31 @@ def test_cleanup_stops_when_the_server_announces_a_rebuilt_folder(
     added = command, line + b"\r\n"
     result, changes = _clean_up(server, move=move, added=added)
     assert (result.status, changes) == (status, sent)
+
+
+@pytest.mark.parametrize(
+    "line,name,value",
+    [
+        (b"* 3 Exists", "EXISTS", b"3"),
+        (b"* 1 EXpunge", "EXPUNGE", b"1"),
+        (b"* ok [uidnext 7] next", "UIDNEXT", b"7"),
+        (b"* No [Alert] Look at this", "ALERT", b""),
+        (b"TAG ok [UidValidity 11] done", "UIDVALIDITY", b"11"),
+    ],
+)
+def test_names_in_small_letters_are_read(server_for, authority, provider_for, line, name, value):
+    server = server_for(_certificate("localhost", authority))
+    body = b"* 1 expunge\r\n"  # The contents of a message stay as they are
+    answer = b"* 1 fetch (UID 5 BODY[] {%d}\r\n%s)\r\n" % (len(body), body) + line + b"\r\n"
+    server.answer = {
+        b"UID FETCH 5 (BODY.PEEK[])": answer + (b"" if line.startswith(b"TAG") else b"TAG Ok done\r\n")
+    }.get
+    provider = provider_for(server)
+    provider.authenticate()
+    provider._conn.select("First", readonly=True)
+    status, data = provider._conn.uid("fetch", "5", "(BODY.PEEK[])")
+    assert (status, data[0][1]) == ("OK", body)
+    assert provider._conn.untagged_responses[name][-1] == value
 
 
 def test_cleanup_holds_a_message_that_becomes_a_draft_during_the_last_check(server_for, authority):

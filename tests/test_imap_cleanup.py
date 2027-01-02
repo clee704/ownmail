@@ -806,7 +806,6 @@ def test_folder_is_listed_again_after_some_minutes(mailbox, monkeypatch):
         "warning on opening",
         "alert",
         "alert on opening",
-        "alert in lower case",
         "count",
         "new count",
         "malformed count",
@@ -841,8 +840,6 @@ def test_message_missing_from_a_doubtful_listing_is_looked_up(archive, mailbox, 
             raise imaplib.IMAP4.error("NO")
         if damage == "alert":
             mailbox.untagged_responses["ALERT"] = [b""]
-        if damage == "alert in lower case":
-            mailbox.untagged_responses["OK"] = [b"[alert] Some messages are hidden"]
         if damage in ("new count", "malformed count"):
             mailbox.untagged_responses["EXISTS"].append(b"1" if damage == "new count" else b"")
         return warned(mailbox, ("OK", [b""])) if damage == "warning" else ("OK", [b""])

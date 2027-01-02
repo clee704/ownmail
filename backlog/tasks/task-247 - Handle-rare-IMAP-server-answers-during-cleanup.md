@@ -59,7 +59,7 @@ Left open: an answer that is still unread when MOVE is sent cannot be noticed. C
 
 After the review: only a search for all messages is sent in parts, by message number alone. Searches for drafts, keywords and Gmail search terms are sent whole, because it is not known whether Gmail accepts message numbers together with X-GM-RAW. A part that lacks messages counts as a warning. The parts cover the messages that the folder had on opening; later mail comes with the next run. The search stops when a message was erased. If mail arrives during a search with a warning, the saved position stays. A search from a UID on is sent whole if the next UID shows that the answer is short enough; otherwise all messages are listed.
 
-An announced UIDVALIDITY is also read from the text of an untagged OK or NO line, because imaplib recognizes the name only in capitals. Left open: imaplib drops such a name in another spelling from the line that ends a command. If another line names its type in small letters, such as Ok or Expunge, imaplib keeps only the first letter. ownmail then takes the folder as changed.
+The names of answers and codes count in any spelling, such as Expunge or UidValidity. imaplib knows them only in capitals, so the connection changes them to capitals before imaplib reads the line.
 
 Left open: if many messages arrive right before a search from a UID on, its answer can be too long for imaplib. The folder then fails in that run, and the next run searches in parts.
 <!-- SECTION:NOTES:END -->
