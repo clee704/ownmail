@@ -295,6 +295,7 @@ span.ownmail-email-sender { pointer-events: none; }
 .ownmail-reader-sender { font-weight: 500; overflow-wrap: anywhere; min-width: 0; }
 .ownmail-reader-byline .ownmail-folder-tags { margin-right: auto; }
 .ownmail-reader-sender a { color: var(--ownmail-text); }
+.ownmail-reader-address { color: var(--ownmail-muted); font-size: var(--ownmail-text-xs); font-weight: 400; }
 .ownmail-reader-byline .ownmail-reader-date { display: inline-flex; align-items: center; gap: var(--ownmail-space-1); color: var(--ownmail-muted); font-size: var(--ownmail-text-xs); border: 0; border-radius: var(--ownmail-radius); padding: 4px 0 4px 4px; background: transparent; text-align: right; }
 .ownmail-reader-date:hover { color: var(--ownmail-text); }
 .ownmail-metadata-chevron { display: inline-flex; }

@@ -514,7 +514,7 @@ class EmailArchive:
             print("[verbose] Getting sync state...", flush=True)
         sync_state = self.db.get_sync_state(account, sync_key)
         if verbose:
-            print(f"[verbose] Sync state: {sync_state}", flush=True)
+            print(f"[verbose] Sync state: {printable(sync_state)}", flush=True)
 
         uid_validity = self.keep_uid_validity(account) if provider.name == "imap" else {}
         provider.uid_validity = dict(uid_validity)

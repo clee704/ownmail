@@ -11,6 +11,7 @@ from ownmail.message_content import (
     _inline_cid_images,
     _message_body,
     decode_header,
+    without_direction_controls,
 )
 from ownmail.parser import MESSAGE_POLICY, EmailParser
 from ownmail.sanitizer import HtmlSanitizer
@@ -118,6 +119,8 @@ def render_message_document(
         start_sanitizer=not print_page,
         detect_remote_content=standalone and bool(image_toggle_url),
     )
+    for field in ("subject", "sender", "recipients"):
+        content[field] = without_direction_controls(content[field])
     image_sources = "data:" if images_blocked else "data: https: http:"
     return template.render(
         **content,

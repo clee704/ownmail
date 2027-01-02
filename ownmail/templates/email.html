@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% from '_message_row.html' import folder_tags %}
 
-{% block title %}{{ subject }} - {{ brand_name }}{% endblock %}
+{% block title %}{{ subject | without_direction_controls }} - {{ brand_name }}{% endblock %}
 {% block body_class %}ownmail-reader-page{% endblock %}
 {% block head %}{% if body_html %}<script src="{{ url_for('static', filename='email-hold.js') }}"></script>{% endif %}{% endblock %}
 
@@ -47,9 +47,12 @@
     </div>
     <article class="ownmail-email-detail">
         <header class="ownmail-email-header">
-            <h2 class="ownmail-reader-subject">{{ subject or '(No subject)' }}</h2>
+            {% set shown_name = sender_name | without_direction_controls %}
+            {% set shown_address = sender_email | without_direction_controls %}
+            {% set shown_sender = sender | without_direction_controls %}
+            <h2 class="ownmail-reader-subject"><bdi>{{ (subject or '(No subject)') | without_direction_controls }}</bdi></h2>
             <div class="ownmail-reader-byline">
-                <span class="ownmail-reader-sender">{% if sender_search_url %}<a href="{{ sender_search_url }}" title="{{ sender_email or sender_name or sender }}" data-show-loading>{{ sender_name or sender_email or sender }}</a>{% else %}{{ sender or '(Unknown sender)' }}{% endif %}</span>
+                <span class="ownmail-reader-sender">{% if sender_search_url %}<a href="{{ sender_search_url }}" title="{{ shown_address or shown_name or shown_sender }}" data-show-loading><bdi>{{ shown_name or shown_address or shown_sender }}</bdi></a>{% else %}<bdi>{{ shown_sender or '(Unknown sender)' }}</bdi>{% endif %}{% if shown_name and shown_address and shown_name | lower != shown_address | lower %} <bdi class="ownmail-reader-address">{{ shown_address }}</bdi>{% endif %}</span>
                 {% if active %}{{ folder_tags(active.folders, email_id) }}{% endif %}
                 <button type="button" class="ownmail-reader-date" id="ownmail-message-details-toggle" aria-expanded="false" aria-controls="ownmail-message-metadata" aria-label="Message details: {{ date or 'No date' }}" title="Show message details">
                     <span>{{ date or 'No date' }}</span><span class="ownmail-metadata-chevron">{{ icon('chevron-right', 12) }}</span>
@@ -57,11 +60,11 @@
             </div>
             <dl class="ownmail-message-metadata" id="ownmail-message-metadata" hidden>
                 <dt>From</dt>
-                <dd>{% if sender_name and sender_email %}{{ sender_name }} &lt;<a href="{{ sender_search_url }}" data-show-loading>{{ sender_email }}</a>&gt;{% elif sender_search_url %}<a href="{{ sender_search_url }}" data-show-loading>{{ sender_email or sender_name or sender }}</a>{% else %}{{ sender }}{% endif %}</dd>
+                <dd>{% if shown_name and shown_address %}<bdi>{{ shown_name }}</bdi> &lt;<a href="{{ sender_search_url }}" data-show-loading><bdi>{{ shown_address }}</bdi></a>&gt;{% elif sender_search_url %}<a href="{{ sender_search_url }}" data-show-loading><bdi>{{ shown_address or shown_name or shown_sender }}</bdi></a>{% else %}<bdi>{{ shown_sender }}</bdi>{% endif %}</dd>
                 <dt>To</dt>
                 <dd>{% for rcpt in recipients_parsed %}
                     {% if not loop.first %}, {% endif %}
-                    {% if rcpt.name and rcpt.email %}{{ rcpt.name }} &lt;<a href="/search?q=to:{{ rcpt.email | urlencode }}&sort=date_desc" data-show-loading>{{ rcpt.email }}</a>&gt;{% elif rcpt.email %}<a href="/search?q=to:{{ rcpt.email | urlencode }}&sort=date_desc" data-show-loading>{{ rcpt.email }}</a>{% else %}{{ rcpt.raw }}{% endif %}
+                    {% if rcpt.name and rcpt.email %}<bdi>{{ rcpt.name | without_direction_controls }}</bdi> &lt;<a href="/search?q=to:{{ rcpt.email | urlencode }}&sort=date_desc" data-show-loading><bdi>{{ rcpt.email | without_direction_controls }}</bdi></a>&gt;{% elif rcpt.email %}<a href="/search?q=to:{{ rcpt.email | urlencode }}&sort=date_desc" data-show-loading><bdi>{{ rcpt.email | without_direction_controls }}</bdi></a>{% else %}<bdi>{{ rcpt.raw | without_direction_controls }}</bdi>{% endif %}
                 {% endfor %}</dd>
                 <dt>Date</dt>
                 <dd>{{ date }}</dd>

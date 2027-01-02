@@ -16,6 +16,7 @@ from ownmail.parser import (
     read_lone_file,
     replace_surrogates,
 )
+from ownmail.terminal import DIRECTION_CONTROLS
 
 # Shown in place of a blocked <img> so it keeps its authored size instead of
 # collapsing to its alt text
@@ -189,6 +190,14 @@ def _extract_body_content(html: str) -> tuple[str, dict[str, str]]:
     if parser.styles:
         content = "\n".join(parser.styles) + "\n" + content
     return content, parser.body_attributes
+
+
+def without_direction_controls(text: str | None) -> str:
+    """The text without characters that reorder what follows them on the page.
+
+    Marks such as U+200F stay, because right-to-left names can need them.
+    """
+    return re.sub(f"[{DIRECTION_CONTROLS}]", "", text or "")
 
 
 def decode_header(value) -> str:

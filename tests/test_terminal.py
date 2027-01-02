@@ -11,6 +11,7 @@ import pytest
 from ownmail.archive import EmailArchive
 from ownmail.cli import _report_skipped_folders, cmd_download, cmd_search, cmd_trash
 from ownmail.commands import _print_file_list, cmd_list_unknown, cmd_reconcile
+from ownmail.database import ArchiveDatabase
 from ownmail.providers.base import ConnectionLost
 from ownmail.providers.imap import ImapProvider
 from ownmail.sanitizer import HtmlSanitizer
@@ -42,6 +43,33 @@ def test_printable_keeps_lines_only_when_asked():
     assert printable("a\tb\nc\x1b\r", multiline=True) == "a\tb\nc\ufffd\ufffd"
     assert printable("제목 é") == "제목 é"
     assert printable(ValueError("x\x85")) == "x\ufffd"
+
+
+@pytest.mark.parametrize("multiline", [False, True])
+def test_printable_replaces_direction_controls_and_line_separators(multiline):
+    for code in (*range(0x202A, 0x202F), *range(0x2066, 0x206A)):
+        assert printable(f"a{chr(code)}b", multiline) == "a\ufffdb"
+    for code in (0x2028, 0x2029):
+        assert printable(f"a{chr(code)}b", multiline) == ("a\ufffdb" if multiline else "a b")
+    assert printable("שלום\u200f \u200eab", multiline) == "שלום\u200f \u200eab"
+
+
+def test_search_errors_cannot_control_the_terminal(capsys):
+    conn = MagicMock()
+    conn.execute.side_effect = sqlite3.OperationalError(f"fts5: {HOSTILE}")
+    assert ArchiveDatabase._search_rows(conn, "", [], raise_fts_errors=False) == []
+    assert printed(capsys) == f"[db.search] FTS5 error: fts5: {PLAIN}\n"
+
+
+def test_sync_state_cannot_control_the_terminal(temp_dir, capsys):
+    provider = MagicMock(source_name="mail", account="a@example.com")
+    provider.name = "imap"
+    provider.get_new_message_ids.return_value = ([], None)
+    provider.get_current_sync_state.return_value = None
+    archive = EmailArchive(temp_dir, {})
+    archive.db.set_sync_state("a@example.com", "sync_state", HOSTILE)
+    archive.backup(provider, verbose=True)
+    assert f"Sync state: {PLAIN}\n" in capsys.readouterr().out
 
 
 def test_search_results_cannot_control_the_terminal(hostile_archive, capsys):

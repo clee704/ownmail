@@ -32,6 +32,7 @@ from ownmail.message_content import (
     _inline_content_type,
     _message_body,
     decode_header,
+    without_direction_controls,
 )
 from ownmail.parser import (
     MESSAGE_POLICY,
@@ -805,6 +806,7 @@ def create_app(
     mimetypes.add_type("text/javascript", ".js")
     mimetypes.add_type("text/css", ".css")
     app = Flask(__name__, template_folder=template_dir, static_folder=static_dir)
+    app.add_template_filter(without_direction_controls)
     app.config["archive"] = archive
     app.config["verbose"] = verbose
     app.config["block_images"] = block_images
@@ -1893,7 +1895,7 @@ def run_server(
         sign_in=sign_in,
     )
     if reload:
-        app.config["TEMPLATES_AUTO_RELOAD"] = True
+        app.jinja_env.auto_reload = True
 
     print(f"\n🌐 {brand_name} web interface")
     print(f"   Running at: http://{host}:{port}")

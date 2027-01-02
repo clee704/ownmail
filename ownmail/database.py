@@ -15,6 +15,7 @@ from ownmail import roles
 from ownmail.attachment_text import CommitFailed
 from ownmail.query import parse_query
 from ownmail.search_text import EXACT_FORMATS, INDEX_FORMAT, index_text
+from ownmail.terminal import printable
 from ownmail.threads import set_thread_inputs, thread_member_ids
 
 # How long a download waits for another command's write. Ctrl-C has no effect meanwhile.
@@ -1201,7 +1202,7 @@ class ArchiveDatabase:
             if "fts5" in error_str or "match" in error_str or "syntax" in error_str:
                 if raise_fts_errors:
                     raise ValueError(f"Invalid search: {e}") from e
-                print(f"[db.search] FTS5 error: {e}", flush=True)
+                print(f"[db.search] FTS5 error: {printable(e)}", flush=True)
                 # Return empty results - caller should check for FTS errors
                 return []
             raise
