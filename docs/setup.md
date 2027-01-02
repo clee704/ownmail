@@ -261,7 +261,8 @@ settings. Every other request method needs both of these, or it gets
   `csrf_token` form field. It is tied to an `ownmail_csrf` cookie that holds a
   random value, is `HttpOnly` and `SameSite=Strict`, and lasts until the
   browser closes. The cookie has no `Domain`, so other host names never get
-  it, but browsers send it to every port on the same host.
+  it, but browsers send it to every port on the same host. With sign-in on, it
+  is named `__Host-ownmail_csrf`, which browsers let no other host name set.
 
 The allowed origin is the one the request was sent to: its scheme and its
 `Host`, such as `http://localhost:8080` when you open that address. Another
@@ -287,8 +288,8 @@ similar headers are ignored.
 
 The cookie is `Secure` when the request uses HTTPS, or when its `Host` names a
 configured `https://` origin, as it does behind a proxy that forwards the
-browser's `Host`. Pages and responses that contain a token are sent with
-`Cache-Control: no-store`.
+browser's `Host`. Everything except ownmail's own scripts, styles and icons is
+sent with `Cache-Control: no-store`, so the browser's cache keeps no mail.
 
 Tokens are signed with a key created when the server starts and never saved,
 so a restart, including a `--reload` restart, expires the tokens in open pages.
@@ -411,6 +412,7 @@ enabled by default. It stops every request a message makes for remote images,
 fonts, audio, and video, including CSS and responsive images and fonts from
 services such as Google Fonts. Use **Load remote content** to reload one message
 with its remote content, or **Always trust this sender** to remember a sender. A
+link to the message from a mail or another website never loads it. A
 trusted sender's remote content loads by itself only when your mail server
 recorded a DMARC pass for the sender's domain. Without one the address could be
 forged, so the message waits for **Load remote content**. Ownmail reads the

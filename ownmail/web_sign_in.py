@@ -26,9 +26,8 @@ from ownmail.web_hosts import is_local_path, is_navigation
 SESSION_COOKIE = "__Host-ownmail_session"
 # Far above any form the reader sends. Waitress would accept a gigabyte.
 MAX_REQUEST = 1024 * 1024
-# The program's own files, which are the same in every installation, and the app's name.
-ASSETS = frozenset({"static", "favicon", "web_manifest"})
-PUBLIC_ENDPOINTS = ASSETS | {"passkey_page", "passkey_options", "passkey_answer"}
+# The sign-in page, the program's own files, which are the same in every installation, and the app's name.
+PUBLIC_ENDPOINTS = frozenset({"passkey_page", "passkey_options", "passkey_answer", "static", "favicon", "web_manifest"})
 
 
 def _set_cookie(response, name, value, lifetime):
@@ -84,12 +83,6 @@ class SignIn:
             target = quote(request.path) + (f"?{query}" if query else "")
             # A page that was not opened with GET cannot be opened again after sign-in.
             return redirect("/passkey" + ("?" + urlencode({"next": target}) if request.method == "GET" else ""), 303)
-
-        @app.after_request
-        def keep_out_of_caches(response):
-            if request.endpoint not in ASSETS:
-                response.headers["Cache-Control"] = "no-store"
-            return response
 
         enroll = (
             "run this on the server, with the --config and --archive-root options that ownmail serve uses: "

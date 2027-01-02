@@ -151,7 +151,8 @@ def message_app(tmp_path):
 
 
 def open_message(app, query=""):
-    response = app.test_client().get("/email/message" + query)
+    # The reader's own buttons send the Referer that images=load needs.
+    response = app.test_client().get("/email/message" + query, headers={"Referer": "http://localhost/"})
     assert response.status_code == 200
     return response, html.fromstring(response.get_data(as_text=True))
 
@@ -351,7 +352,7 @@ const input = JSON.parse(fs.readFileSync(0, 'utf8'));
         };
         const imageWidths = () => message().locator('#ownmail-email-content img').evaluateAll(
             images => images.map(image => image.naturalWidth));
-        const response = await page.goto(input.base + input.path);
+        const response = await page.goto(input.base + input.path, {referer: input.base + '/'});
         await settle();
         __ASSERTIONS__
         assert.deepEqual(errors, []);
@@ -408,7 +409,7 @@ def test_attribute_markup_handler_stays_inert_when_blocked_and_loaded(browser_me
         // Blocked (default): no live link should exist.
         await assertInert();
 
-        await page.goto(input.base + '/email/synthetic?images=load');
+        await page.goto(input.base + '/email/synthetic?images=load', {referer: input.base + '/'});
         await settle();
         // Loaded: a lifted link would make a remote request.
         await assertInert();

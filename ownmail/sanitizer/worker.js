@@ -59,6 +59,8 @@ const PURIFY_CONFIG = {
     // A click could otherwise open a popover or modal dialog in the top layer,
     // above the trusted header on the Print page
     "popovertarget", "popovertargetaction", "commandfor", "command",
+    // Sound or video plays only after a click
+    "autoplay",
   ],
 
   // Allow data: URIs for inline images (CID replacements)
