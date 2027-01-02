@@ -133,6 +133,18 @@ sources:
 # Legacy metadata without evidence of a complete capture remains held.
 # See docs/archive.md for retry behavior, provider limits, and Trash retention.
 
+# ─── Public MCP Server ────────────────────────────────────────
+
+# For ownmail mcp serve --public-url. See docs/setup.md#approving-mcp-clients.
+mcp:
+  # Hosts to which an MCP client may send you back after you approve it. Other
+  # clients can neither register nor be approved. An entry matches that exact
+  # name on port 443, or on the port it gives. Programs on your own computer use
+  # localhost, 127.0.0.1 or [::1]; such an entry without a port covers all ports.
+  # Default: any host
+  # redirect_hosts:
+  #   - claude.ai
+
 # ─── Web Interface ────────────────────────────────────────────
 
 web:

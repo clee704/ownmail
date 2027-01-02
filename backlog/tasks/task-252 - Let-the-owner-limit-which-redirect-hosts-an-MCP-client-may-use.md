@@ -1,9 +1,10 @@
 ---
 id: TASK-252
 title: Let the owner limit which redirect hosts an MCP client may use
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
+updated_date: '2027-01-02 05:54'
 labels:
   - security
   - mcp
@@ -26,8 +27,20 @@ This changes the authorization flow, so it goes through a pull request. TASK-251
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 With an allow-list set, registration of a client whose redirect host is not on the list is refused
-- [ ] #2 With an allow-list set, approval is refused for a redirect host that is not on the list, also for a request that was signed before the list changed
-- [ ] #3 Without the setting, registration and approval work as before
-- [ ] #4 The setup guide describes the setting and tells the owner never to approve from a link that someone else sent
+- [x] #1 With an allow-list set, registration of a client whose redirect host is not on the list is refused
+- [x] #2 With an allow-list set, approval is refused for a redirect host that is not on the list, also for a request that was signed before the list changed
+- [x] #3 Without the setting, registration and approval work as before
+- [x] #4 The setup guide describes the setting and tells the owner never to approve from a link that someone else sent
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Setting: `mcp.redirect_hosts`, a list of host names. `validate_config` rejects an empty list, a URL or a wildcard, so that a mistake never allows every host. The list is read at server start and printed there.
+
+Checks: registration, `/authorize`, and `pending()`, which the approval page, its passkey options and `approve` all call. The token exchange has no check: a code exists only after `approve` passed and lasts a minute.
+
+Matching: the exact host on port 443, or the port that the entry names. Loopback redirect addresses are refused while a list is set, unless the owner lists `localhost`, `127.0.0.1` or `[::1]`. Such an entry covers every port, because native clients listen on a free port. Connections approved before the list stay.
+
+After review: ports of loopback entries compare by the scheme's default, so `localhost:80` covers `http://localhost`, and `localhost:443` no longer covers every port. Registration without a redirect address is refused, with or without a list; it used to skip the host check and still fill the store.
+<!-- SECTION:NOTES:END -->

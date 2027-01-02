@@ -249,6 +249,28 @@ def validate_credential_store(config: dict[str, Any]) -> list[str]:
     return [f"credential_store must be one of: {', '.join(CREDENTIAL_STORES)}"]
 
 
+def mcp_redirect_hosts(config: dict[str, Any]) -> frozenset[str] | None:
+    """Return the hosts to which an MCP client may send the owner back, or None for any host.
+
+    Raises ValueError for a setting that is not a list of host names, so that a mistake never allows every host.
+    """
+    from ownmail.web_hosts import LOOPBACK_HOSTS, normalize_host
+
+    settings = config.get("mcp")
+    if settings is None:
+        return None
+    if not isinstance(settings, dict):
+        raise ValueError("mcp must be a group of settings")
+    if "redirect_hosts" not in settings:
+        return None
+    entries = settings["redirect_hosts"]
+    hosts = [isinstance(entry, str) and normalize_host(entry) for entry in entries] if isinstance(entries, list) else []
+    if not hosts or not all(hosts):
+        raise ValueError("mcp.redirect_hosts must be a nonempty list of host names, such as claude.ai")
+    # Without a port, an entry means port 443, but on a loopback name it means every port.
+    return frozenset(host if host.rpartition(":")[0] in LOOPBACK_HOSTS else host.removesuffix(":443") for host in hosts)
+
+
 def validate_config(config: dict[str, Any]) -> list[str]:
     """Validate configuration and return list of errors.
 
@@ -266,6 +288,11 @@ def validate_config(config: dict[str, Any]) -> list[str]:
         errors.append("active_cache_dir must be a nonempty directory path")
 
     errors += validate_credential_store(config)
+
+    try:
+        mcp_redirect_hosts(config)
+    except ValueError as e:
+        errors.append(str(e))
 
     # Validate sources
     sources = get_sources(config)
