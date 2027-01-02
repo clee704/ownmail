@@ -19,6 +19,7 @@ from ownmail.live import IdentityLost, LiveLookupError, LiveMessage, LiveSnapsho
 from ownmail.providers.base import ConnectionLost
 
 CUT_SHORT = "The IMAP server sent only the first part of the message"
+_WARNED = "The IMAP server gave a warning with a search, so the result can be incomplete"
 _WRONG_SIZE = "Server contents do not have the size that the server reports"
 _STRING = r'"(?:[^"\\]|\\.)*"|[^\s()"]+'
 _LIST = re.compile(r'^\(([^)]*)\) ("(?:[^"\\]|\\.)*"|NIL) (' + _STRING + r")$")
@@ -128,7 +129,8 @@ def _quote(folder):
 
 def _select(provider, folder, *, readonly=True):
     status, count = provider._conn.select(_quote(folder), readonly=readonly)
-    provider._live_selected_empty = status == "OK" and count == [b"0"]
+    known = status == "OK" and len(count) == 1 and isinstance(count[0], bytes) and count[0].isdigit()
+    provider._live_selected_count = int(count[0]) if known else None
     if status != "OK":
         raise LiveLookupError("IMAP folder selection failed")
     status, data = provider._conn.response("UIDVALIDITY")
@@ -167,15 +169,26 @@ def _counts_none(provider, criterion):
     )
 
 
-def _uids(provider, criterion="ALL", *, complete=False):
-    """Search the open folder. With complete, a result that the server warns about is refused."""
-    status, data = provider._conn.uid("search", None, criterion)
+def _has_warning(provider):
+    """Whether the server added a warning to the last answer.
+
+    A search can then have missed a message. The cause can also be harmless, such as a nearly full account.
+    """
     # imaplib clears earlier warnings before each command, and its response() never returns one
-    if complete and provider._conn.untagged_responses.get("NO"):
-        raise LiveLookupError("The IMAP server gave a warning with a search, so the result can be incomplete")
+    return bool(provider._conn.untagged_responses.get("NO"))
+
+
+def _uids(provider, criterion="ALL", *, complete=False):
+    """Search the open folder. With complete, a result that the server warns about is refused.
+
+    Other callers must not take a message for absent if _has_warning is true after the search.
+    """
+    status, data = provider._conn.uid("search", None, criterion)
+    if complete and _has_warning(provider):
+        raise LiveLookupError(_WARNED)
     # Some servers, such as iCloud, omit SEARCH data when nothing matches. A lost answer looks the same.
     if status == "OK" and data == [None]:
-        if getattr(provider, "_live_selected_empty", False) or _counts_none(provider, criterion):
+        if getattr(provider, "_live_selected_count", None) == 0 or _counts_none(provider, criterion):
             return []
     if status != "OK" or not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], bytes):
         raise LiveLookupError("IMAP search is incomplete")
@@ -405,9 +418,16 @@ def _fetch_many(provider, folder, validity, uids, folder_state, *, raw=False):
     return {uid: found.get(uid, LiveLookupError("IMAP fetch is incomplete")) for uid in uids}
 
 
-def _folder_messages(provider, folder, folder_state, *, on_checked=None, criterion="ALL", complete=False):
+def _drop_flag_updates(provider):
+    """Forget flag updates that came with a search. imaplib would add them to the answer of the next FETCH."""
+    provider._conn.untagged_responses.pop("FETCH", None)
+
+
+def _folder_messages(provider, folder, folder_state, *, on_checked=None, complete=False):
     validity = _select(provider, folder)
-    uids = _uids(provider, criterion, complete=complete)
+    uids = _uids(provider, complete=complete)
+    if not complete:  # Cleanup holds a message that changes while it looks
+        _drop_flag_updates(provider)
     yield from _metadata_messages(provider, folder, validity, folder_state, uids, on_checked=on_checked)
 
 
@@ -427,6 +447,27 @@ def _metadata_messages(provider, folder, validity, folder_state, uids, *, on_che
             if on_checked:
                 on_checked()
             yield fetched[uid]
+
+
+def _find_members(provider, folder, folder_state, tokens, criterion):
+    """Return which of these Gmail messages are in the folder. The criterion searches for them."""
+    validity = _select(provider, folder)
+    uids = set(_uids(provider, criterion))
+    warned = _has_warning(provider)
+    if warned:
+        # The number of messages shows whether a list of all of them is complete in spite of the warning
+        uids.update(_uids(provider))
+        if provider._live_selected_count is None or len(uids) < provider._live_selected_count:
+            raise LiveLookupError(_WARNED)
+    found = set()
+    for message in _metadata_messages(provider, folder, validity, folder_state, sorted(uids)):
+        if isinstance(message, Exception):
+            raise message
+        if message.identity_token in tokens:
+            found.add(message.identity_token)
+        elif not warned:
+            raise LiveLookupError("IMAP membership lookup returned another identity")
+    return found
 
 
 def _live_fingerprint(provider):
@@ -499,12 +540,13 @@ def _active_uids(provider, folder, folder_state, *, complete=False):
 
 
 def _pending_uids(provider, folder, validity, pending, *, all_mail, selected):
+    """Return the UIDs found, the identities expected for them, and an error if the search can have missed one."""
     from ownmail.providers.imap import FETCH_BATCH_SIZE
 
     criteria = []
     if provider._is_gmail():
         if all_mail is not None and folder != all_mail:
-            return {}, {}
+            return set(), {}, None
         tokens = sorted(token for token in pending if re.fullmatch(r"gmail:[0-9a-f]+", token))
         for start in range(0, len(tokens), FETCH_BATCH_SIZE):
             batch = tokens[start : start + FETCH_BATCH_SIZE]
@@ -519,15 +561,21 @@ def _pending_uids(provider, folder, validity, pending, *, all_mail, selected):
         for start in range(0, len(uids), FETCH_BATCH_SIZE):
             batch = uids[start : start + FETCH_BATCH_SIZE]
             criteria.append(("UID " + ",".join(map(str, batch)), set(batch)))
-    found, expected = set(), {}
+    found, expected, missed = set(), {}, None
     for criterion, identities in criteria:
-        values = set(_uids(provider, criterion))
+        try:
+            values = set(_uids(provider, criterion))
+        except LiveLookupError as error:
+            missed = error
+            continue
+        if _has_warning(provider) and len(values) < len(identities):
+            missed = LiveLookupError(_WARNED)
         if values & found or (not provider._is_gmail() and not values.issubset(identities)):
             raise LiveLookupError("IMAP pending lookup returned another identity")
         if provider._is_gmail():
             expected.update(dict.fromkeys(values, identities))
         found.update(values)
-    return found, expected
+    return found, expected, missed
 
 
 def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, all_mail, pending, on_checked=None):
@@ -540,8 +588,11 @@ def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, a
     arrivals = found if criterion == "ALL" else [uid for uid in found if uid > watermark]
     next_cursor[folder] = {"max_uid": max([watermark, *arrivals]), "uidvalidity": validity}
     candidates = set(arrivals) | set(active or ())
-    recovered, expected = _pending_uids(provider, folder, validity, pending, all_mail=all_mail, selected=candidates)
+    recovered, expected, missed = _pending_uids(
+        provider, folder, validity, pending, all_mail=all_mail, selected=candidates
+    )
     candidates.update(recovered)
+    _drop_flag_updates(provider)
     for message in _metadata_messages(
         provider, folder, validity, folder_state, sorted(candidates), on_checked=on_checked
     ):
@@ -553,6 +604,8 @@ def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, a
                 # A fallback scan checks state without redownloading completed history.
                 continue
         yield message
+    if missed:
+        yield missed  # Keeps the saved state, and with it the pending messages, for the next run
 
 
 def _membership_state(message, memberships, *, failed=False):
@@ -786,10 +839,11 @@ def read_messages(provider, message_ids):
                     present = _uids(provider, "UID " + ",".join(map(str, batch)))
                     if not set(present).issubset(batch):
                         raise LiveLookupError("IMAP lookup returned another identity")
+                    absent = LiveLookupError(_WARNED) if _has_warning(provider) else None
                     fetched = (
                         _fetch_many(provider, folder, validity, present, folders[folder], raw=True) if present else {}
                     )
-                    result.update({ids[uid]: fetched.get(uid) for uid in batch})
+                    result.update({ids[uid]: fetched.get(uid, absent) for uid in batch})
                 except ConnectionLost:
                     raise
                 except Exception as error:
@@ -817,12 +871,8 @@ def read_messages(provider, message_ids):
                     key = "X-GM-MSGID " + str(int(token.removeprefix("gmail:"), 16))
                     criterion = "OR " + key + " " + criterion if criterion else key
                 for folder, state in exceptional.items():
-                    for message in _folder_messages(provider, folder, state, criterion=criterion):
-                        if isinstance(message, Exception):
-                            raise message
-                        if message.identity_token not in batch_tokens:
-                            raise LiveLookupError("IMAP membership lookup returned another identity")
-                        memberships.setdefault(message.identity_token, []).append(state)
+                    for token in _find_members(provider, folder, state, batch_tokens, criterion):
+                        memberships.setdefault(token, []).append(state)
             for message_id, message in result.items():
                 if isinstance(message, LiveMessage):
                     result[message_id] = _membership_state(message, memberships)

@@ -668,6 +668,14 @@ Downloads preserve completed saves. Press Ctrl-C to stop, then run
 `ownmail download` again to retry unfinished work. An interrupted Active refresh
 retains prior copies and remains incomplete.
 
+### Searches with a server warning
+
+An IMAP server can add a warning to a search, because it could not search every message
+or for another reason, such as a nearly full account. Downloads continue. If such a
+search does not find an Active message or a message that waits for its capture, ownmail
+keeps it, marks the refresh incomplete and looks for it again on the next run. So while
+the warnings last, mail that left Inbox can stay in the Active view.
+
 ### Messages that a server cuts short
 
 An IMAP server can send only the first part of a message. If the contents do not have

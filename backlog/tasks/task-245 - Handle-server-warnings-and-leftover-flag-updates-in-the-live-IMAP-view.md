@@ -1,9 +1,10 @@
 ---
 id: TASK-245
 title: Handle server warnings and leftover flag updates in the live IMAP view
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-31 23:04'
+updated_date: '2027-01-02 04:45'
 labels:
   - imap
   - downloads
@@ -24,7 +25,23 @@ Two cases in ownmail/providers/live_imap.py, found in the review of the iCloud f
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 A live lookup that gets a warning and no result does not remove a cached message or drop a pending capture
-- [ ] #2 A nearly full account that warns on every search can still download
-- [ ] #3 A flag update that arrives during a search does not make the next metadata read of that message fail
+- [x] #1 A live lookup that gets a warning and no result does not remove a cached message or drop a pending capture
+- [x] #2 A nearly full account that warns on every search can still download
+- [x] #3 A flag update that arrives during a search does not make the next metadata read of that message fail
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+**Rule:** a message that a warned search does not find is unconfirmed, also when the search found others. read_messages reports an error for it instead of absence. A warned lookup of pending captures reads what it found and then marks the listing incomplete, which keeps the saved state for the next run. Other messages are still downloaded.
+
+**Cost:** while an account warns on every search, mail that left Inbox stays in the Active view and the refresh stays incomplete. docs/archive.md says so.
+
+**Gmail Scheduled folder:** a warned search for a cached scheduled message could make it look finished, so that it was archived and left the cache. ownmail now lists the whole folder and accepts the list if it has as many messages as the folder. Otherwise the message is an error.
+
+**Flag updates:** the live listing drops them between its searches and the FETCH. Cleanup's read of a whole folder keeps them on purpose, so it still holds the message. Body reads already ignored them (TASK-240).
+
+**Cleanup:** every change turns absence or a state into an error, or finds more members of Scheduled. No message becomes movable that was held before.
+
+**Not covered:** if a warned search for new mail finds a later message and misses an earlier one, the saved position moves past the missed one. Tested with fake connections only.
+<!-- SECTION:NOTES:END -->
