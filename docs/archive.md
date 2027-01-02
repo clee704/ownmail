@@ -855,14 +855,21 @@ run. A copy of the same message in another folder can still be downloaded. `sync
 lists the folder under "Could not check". With `active_downloads`, a refresh of Active
 mail reads nothing from a folder without a UIDVALIDITY and is reported as incomplete.
 
-If the server refuses to open or search a folder, or to send the headers of messages in
-it, the download also reports an error for the folder and lists its mail on the next
-run. It downloads nothing from that folder until a run can check all of it. For a folder
-that only provides labels, such as an excluded one, it prints the message but does not
-count an error. If a folder can never be checked, add it to `exclude_folders` to stop
-the error. Folders that the server itself marks as not selectable are skipped without a
-message. `relabel` also lists folders that it could not check, and `--strategy server`
-keeps their labels.
+If the server refuses to open or search a folder, the download also reports an error for
+the folder and lists its mail on the next run. For a folder that only provides labels,
+such as an excluded one, it prints the message but does not count an error. If a folder
+can never be opened, add it to `exclude_folders` to stop the error. Folders that the
+server itself marks as not selectable are skipped without a message. `relabel` also
+lists folders that it could not check, and `--strategy server` keeps their labels.
+
+If the server refuses to send the headers of some messages in a folder, the download
+reports the same error and lists the folder again on the next run, but it still
+downloads the mail. It cannot compare the messages without headers with their copies in
+other folders, so the archive can get a second copy that differs only in its delivery
+headers, and the labels of these messages can be incomplete. Mail that is already
+archived is not downloaded again. In Gmail over IMAP, mail comes from All Mail without
+this request, so only labels can be missing and no error is counted. `relabel` counts the
+folder as one that it could not check.
 
 A download from an IMAP server asks for at most 25 messages at a time, and for fewer if
 they have more than 32 MB together. It uses the sizes that the server reports. A message

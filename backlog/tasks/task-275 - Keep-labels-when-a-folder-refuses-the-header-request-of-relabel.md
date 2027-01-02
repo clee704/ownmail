@@ -4,7 +4,7 @@ title: Keep labels when a folder refuses the header request of relabel
 status: Done
 assignee: []
 created_date: '2027-01-02 04:57'
-updated_date: '2027-01-02 05:14'
+updated_date: '2027-01-02 05:42'
 labels:
   - imap
   - labels
@@ -31,9 +31,11 @@ If a folder opens and lists its messages but refuses the request for their heade
 ## Implementation Notes
 
 <!-- SECTION:NOTES:BEGIN -->
-A refused header request (NO or BAD), also for one batch only, adds the folder to uncertain_folders. relabel --strategy server then keeps its labels and names it. Reproduced with a synthetic server before the change: the label was removed.
+A refused header request (NO or BAD), also for one batch only, makes the folder uncertain. relabel --strategy server then keeps its labels and names it. Reproduced with a synthetic server before the change: the label was removed.
 
-Downloads change as well. Such a folder now counts as an error, its saved position stays, and nothing is downloaded from it in that run. Before, its messages were downloaded without a Message-ID, so copies in other folders were archived twice and their labels were incomplete. Copies in other folders are still downloaded. A label folder keeps its position without an error.
+A download still gets the mail of that folder. It prints the message, counts an error and keeps the saved position, so each run lists the folder again. Messages of a refused batch have no check for copies in other folders: an equal copy is found by its hash, and one with other delivery headers is archived as a second message. A later run knows all of them by their provider ID and downloads none again. If the UIDs are uncertain too, nothing is downloaded from the folder, because an ID could name another message.
 
-Caveat: if a server always refuses the headers of one message, its folder is never downloaded, and each run reports it.
+Gmail over IMAP downloads from All Mail, which needs no header request. A refused label folder keeps its position and counts no error.
+
+Caveat: messages that are downloaded while headers are refused can miss labels, and a later download does not add them.
 <!-- SECTION:NOTES:END -->

@@ -284,7 +284,8 @@ class ImapProvider(EmailProvider):
         self._current_validity: dict[str, str | None] = {}
         self._label_folders: list[str] = []
         self._download_folders: list[str] = []
-        self.uncertain_folders: list[str] = []  # Whose UIDs the last scan could not list or match with archived ids
+        self._unconfirmed: list[str] = []  # Folders whose UIDs the last scan could not list or match with archived ids
+        self._headerless: list[str] = []  # Folders where it knows the UIDs, but the server refused message headers
         self._cursor: dict[str, dict] = {}  # Folder -> its position after the last finished sync
         self._relisted_folders: set[str] = set()  # Rebuilt folders that the last scan listed in full
         self._seen: dict[tuple, list[dict]] = {}
@@ -599,8 +600,8 @@ class ImapProvider(EmailProvider):
             status = "BAD"
         if status == "OK":
             return select_data
-        if folder not in self.uncertain_folders:
-            self.uncertain_folders.append(folder)
+        if folder not in self._unconfirmed:
+            self._unconfirmed.append(folder)
             print(
                 f"  Could not check {printable(folder)}: the server refused to open it. The next run checks it again."
             )
@@ -618,8 +619,8 @@ class ImapProvider(EmailProvider):
             status = "BAD"
         if status == "OK":
             return [int(uid) for uid in data[0].split()] if data[0] else []
-        if folder not in self.uncertain_folders:
-            self.uncertain_folders.append(folder)
+        if folder not in self._unconfirmed:
+            self._unconfirmed.append(folder)
         print(f"  Could not check {printable(folder)}: the server refused to search it. The next run checks it again.")
         return None
 
@@ -685,7 +686,8 @@ class ImapProvider(EmailProvider):
         """Fetch what identifies each message of a batch of UIDs.
 
         A batch that the server refuses makes the folder uncertain. As in
-        _search_uids, the caller must not store a new position for it.
+        _search_uids, the caller must not store a new position for it. Its
+        messages are still downloaded: a second copy is better than none.
 
         Args:
             folder: Current selected folder
@@ -707,8 +709,8 @@ class ImapProvider(EmailProvider):
                 status = "BAD"
             if status != "OK":
                 self._watermarks.pop(folder, None)
-                if folder not in self.uncertain_folders:
-                    self.uncertain_folders.append(folder)
+                if folder not in self._headerless:
+                    self._headerless.append(folder)
                     print(
                         f"  Could not check {printable(folder)}: the server refused to send message headers. "
                         "The next run checks it again."
@@ -748,7 +750,7 @@ class ImapProvider(EmailProvider):
             if select_data is None:
                 return None
             self._read_uidvalidity(copy.folder, select_data)
-            if copy.folder in self.uncertain_folders:
+            if copy.folder in self._unconfirmed:
                 return None
             status, data = self._conn.uid("fetch", str(copy.uid), "(BODY.PEEK[HEADER])")
             if status != "OK":
@@ -806,15 +808,15 @@ class ImapProvider(EmailProvider):
             ids.append(composite_id)
 
     def _certain(self, ids) -> list[str]:
-        """The ids outside the folders that the scan could not check."""
-        return [composite_id for composite_id in ids if self.id_folder(composite_id) not in self.uncertain_folders]
+        """The ids outside the folders whose UIDs the scan could not confirm."""
+        return [composite_id for composite_id in ids if self.id_folder(composite_id) not in self._unconfirmed]
 
     def _drop_uncertain(self, ids: list[str]) -> list[str]:
         """Drop the ids that a scan could not confirm, and elect other copies of their messages.
 
         This waits for the end of the scan, because any SELECT can show that a folder is uncertain.
         """
-        if not self.uncertain_folders:
+        if not self._unconfirmed:
             return ids
         ids = self._certain(ids)
         self.message_copies = {i: self.message_copies[i] for i in self._certain(self.message_copies)}
@@ -1191,7 +1193,7 @@ class ImapProvider(EmailProvider):
                     copies = self._get_copies(folder, all_uids)
                     for uid in all_uids:
                         self._add_candidate(seen, new_ids, folder, uid, copies.get(uid), folder in downloadable)
-                if folder in self.uncertain_folders:
+                if folder in self._headerless:
                     if folder_state:
                         new_state[folder] = folder_state
                     continue
@@ -1269,7 +1271,8 @@ class ImapProvider(EmailProvider):
         """Forget what the last scan learned about IDs."""
         self._download_folders = download_folders
         self._current_validity = {}
-        self.uncertain_folders = []
+        self._unconfirmed = []
+        self._headerless = []
         self._relisted_folders = set()
         self._seen = {}
         self._sizes = {}
@@ -1284,8 +1287,8 @@ class ImapProvider(EmailProvider):
         """
         current = self._get_uidvalidity(select_data)
         changed = self._current_validity.setdefault(folder, current) != current
-        if (changed or (not current and folder in self.uid_validity)) and folder not in self.uncertain_folders:
-            self.uncertain_folders.append(folder)
+        if (changed or (not current and folder in self.uid_validity)) and folder not in self._unconfirmed:
+            self._unconfirmed.append(folder)
             if folder in self._download_folders:
                 print(
                     f"  Could not check {printable(folder)}: the server did not confirm its UIDVALIDITY, "
@@ -1296,8 +1299,13 @@ class ImapProvider(EmailProvider):
         return current
 
     @property
+    def uncertain_folders(self) -> list[str]:
+        """The folders that the last scan could not check in full, so their labels are not certain."""
+        return list(dict.fromkeys(self._unconfirmed + self._headerless))
+
+    @property
     def unchecked_folders(self) -> list[str]:
-        """The folders whose new mail the last scan could not list."""
+        """The uncertain folders that mail is downloaded from."""
         return [folder for folder in self.uncertain_folders if folder in self._download_folders]
 
     def _known_validity(self, folder: str) -> str | None:

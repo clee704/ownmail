@@ -3061,17 +3061,49 @@ class TestImapRebuiltFolder:
         server.folders["Zoo"] = {1: self._delivered(self.NEW)}
         server.headerless, server.header_status = {"Work": {4}}, status
 
-        # The copy of message 3 in the other folder is still downloaded
+        # Message 4 is downloaded without the check for copies, and message 3 only once
         capsys.readouterr()
         result = archive.backup(_imap_provider(server, host="imap.example.com"))
-        assert (result["success_count"], result["error_count"]) == (1, 1)
+        assert (result["success_count"], result["error_count"]) == (2, 1)
         assert capsys.readouterr().out.count("Could not check Work: the server refused to send message headers") == 1
         assert archive.db.get_sync_state(self.ACCOUNT, "sync_state") == state
-        assert "Zoo:1" in self._archived(archive)
+        assert self._archived(archive).keys() == {"Work:1", "Work:2", "Work:3", "Work:4"}
 
         server.headerless = {}
-        assert 4 in self._backup(archive, server)
         assert self._backup(archive, server) == []
+        assert _watermarks(archive.db.get_sync_state(self.ACCOUNT, "sync_state"))["Work"]["max_uid"] == 4
+
+    @pytest.mark.parametrize("gmail", [False, True], ids=["standard", "gmail"])
+    def test_headers_that_are_always_refused_do_not_keep_mail_from_the_archive(self, archive, monkeypatch, gmail):
+        monkeypatch.setattr("ownmail.providers.imap.FETCH_BATCH_SIZE", 1)
+        mail = {1: self.OLD_1, 2: self.OLD_2, 3: self.NEW}
+        # Message 2 has an equal copy in Home, and message 3 one that another server delivered
+        server = _MailboxServer({"Home": {2: self.OLD_2, 3: self._delivered(self.NEW)}, "Work": mail})
+        server.headerless = {"Work": {2}}
+        host = "imap.example.com"
+        if gmail:  # Only All Mail is downloaded, without a request for headers
+            host, server.headerless = "imap.gmail.com", {"Home": {2}}
+            server.list = lambda: ("OK", [rb'(\HasNoChildren \All) "/" "Work"', rb'(\HasNoChildren) "/" "Home"'])
+
+        for fetched in ([1, 2, 3] if gmail else [1, 2, 2, 3], []):
+            server.downloaded = []
+            result = archive.backup(_imap_provider(server, host=host))
+            assert sorted(server.downloaded) == fetched
+            assert result["error_count"] == (0 if gmail else 1)
+            archived = self._archived(archive)
+            assert len(archived) == 3
+            assert self._contents(archive) == {same_message.fingerprint(raw) for raw in mail.values()}
+
+    @pytest.mark.parametrize("uidvalidity", ["", ["7", "8"]], ids=["missing", "changed"])
+    def test_refused_headers_do_not_make_unconfirmed_uids_certain(self, archive, server, uidvalidity):
+        self._backup(archive, server)
+        archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        server.folders["Work"] = {1: self.NEW, 3: self.NEW}
+        server.uidvalidity["Work"] = uidvalidity
+        server.headerless = {"Work": {1, 3}}
+        since = "2024-01-01" if uidvalidity else None  # The filter opens the folder a second time
+        assert self._backup(archive, server, since=since) == []
+        assert self._archived(archive) == {"Work:1": self.OLD_1, "Work:2": self.OLD_2}
 
     @pytest.mark.parametrize("gmail", [False, True], ids=["standard", "gmail"])
     def test_refused_headers_of_a_label_folder_keep_its_position(self, server, gmail):
