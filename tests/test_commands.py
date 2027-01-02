@@ -4237,6 +4237,17 @@ class TestCmdReconcile:
         assert self._trashed_at(archive, email_id) is None
         assert path.exists()
 
+    @pytest.mark.parametrize("apply", [False, True])
+    def test_says_when_mail_in_the_bin_is_deleted(self, temp_dir, capsys, apply):
+        archive = self._archive(temp_dir)
+        self._add_email(archive, "m1", ["Deleted Items"])
+
+        commands.cmd_reconcile(archive, apply=apply)
+
+        out = " ".join(capsys.readouterr().out.split())
+        assert "30 days" in out
+        assert "After that, 'serve' and 'download' delete them when they start." in out
+
     def test_the_configured_filter_decides_what_is_reported(self, temp_dir, capsys):
         """AC #2: an archive that only stops matching because config changed."""
         eager = self._archive(temp_dir / "eager", exclude_roles=[])

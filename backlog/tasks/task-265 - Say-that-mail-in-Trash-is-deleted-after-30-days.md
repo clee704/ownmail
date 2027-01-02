@@ -1,9 +1,10 @@
 ---
 id: TASK-265
 title: Say that mail in Trash is deleted after 30 days
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 17:48'
+updated_date: '2027-01-02 04:43'
 labels:
   - security
   - docs
@@ -24,6 +25,12 @@ Found in the security audit of 2027-01-01 (storage S7). `serve` and `download` d
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The output of reconcile, with and without `--apply`, says that mail in the bin is deleted after 30 days
-- [ ] #2 README or the setup guide says that `serve` and `download` delete trashed mail older than 30 days when they start
+- [x] #1 The output of reconcile, with and without `--apply`, says that mail in the bin is deleted after 30 days
+- [x] #2 README or the setup guide says that `serve` and `download` delete trashed mail older than 30 days when they start
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Text only. The 30 days are the value that `serve` and `download` pass to `auto_expire_trash`; the test of the reconcile output fails with the old text. The README says it under Manage saved mail.
+<!-- SECTION:NOTES:END -->

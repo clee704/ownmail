@@ -33,7 +33,9 @@ product philosophy, Active ownership, and server-cleanup limits.
 - **Control remote content:** Load remote images, fonts, audio, and video for a
   message or remember a trusted sender. Blocking is enabled by default.
 - **Manage saved mail:** Select messages, move them to the archive's Trash, and
-  restore them. Selecting a conversation selects the messages that match the
+  restore them. `serve` and `download` delete messages that have been in this Trash
+  for more than 30 days when they start, including those that `reconcile --apply`
+  moved there. Selecting a conversation selects the messages that match the
   current view, and a separate action moves the whole conversation. Mobile
   selection supports a long press.
 

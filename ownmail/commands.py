@@ -2075,8 +2075,9 @@ def cmd_reconcile(
 
     if not apply:
         print("Dry run — nothing moved.")
-        print("  Re-run with --apply to move them to ownmail's bin, where they")
-        print("  stay on disk and restorable until you empty it.")
+        print("  Re-run with --apply to move them to ownmail's bin. You can restore")
+        print("  them for 30 days, unless you empty the bin sooner. After that,")
+        print("  'serve' and 'download' delete them when they start.")
         print("-" * 50 + "\n")
         return
 
@@ -2084,8 +2085,9 @@ def cmd_reconcile(
     print(f"Moved to the bin: {moved} emails")
     if missing:
         print(f"  Not found: {missing} (already moved or deleted)")
-    print("\n  Review them in the web UI's Trash, and restore anything that")
-    print("  should have stayed. Emptying the bin is what makes it permanent.")
+    print("\n  Review them in the web UI's Trash within 30 days, and restore")
+    print("  anything that should have stayed. After that, 'serve' and 'download'")
+    print("  delete them when they start. Emptying the bin deletes them at once.")
     print("-" * 50 + "\n")
 
 
