@@ -91,7 +91,9 @@ ownmail refuses to sign in and names both servers. If you changed the server
 yourself, first change `host` and `port` in `config.yaml`, then run
 `ownmail setup --method imap` and enter the same account and host. Setup takes the
 port from the configuration. An account can have a password for each of several
-servers.
+servers. If two servers have different mailboxes under one account name, use a
+separate archive for each mailbox: an archive stores its download position by
+account name, so ownmail can skip mail of the second server.
 
 A password that an earlier version saved has no server. ownmail records the server
 at the next successful sign-in, and you do not have to do anything. That first

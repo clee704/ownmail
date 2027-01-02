@@ -61,4 +61,8 @@ The macOS keychain backend deletes an entry before it adds the new content. ownm
 If two sources on different servers share one old password and sign in at the same moment, both servers get it once, as in every earlier version.
 
 Setup asks for the port when sources differ only in it. Each link on the way to the configuration file is checked, up to 10 links.
+
+A sign-in reads the entry by server first, and the old entry only if there is none. macOS can refuse access to the old entry alone, and the sign-in does not need it then. After the old entry, it looks for the entry by server again, because setup in another process can write both in between.
+
+Two servers with different mailboxes under one account name still share the download position and the message ids of an archive, which are stored by account. docs/setup.md tells the user to use a separate archive.
 <!-- SECTION:NOTES:END -->

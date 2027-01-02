@@ -304,11 +304,14 @@ class KeychainStorage:
         Raises:
             PasswordNotForServer: The account has passwords for other servers only
         """
+        untied = None
         with _IMAP_LOCK:
-            # Setup in another process writes this entry last, so read it first: if there is no
-            # entry by server after that, this is not the password that setup saves for another server
-            untied = keyring.get_password(self.service, f"imap-password/{account}")
             stored = keyring.get_password(self.service, f"imap-password-by-server/{account}")
+            if stored is None:
+                untied = keyring.get_password(self.service, f"imap-password/{account}")
+                # Setup in another process writes that entry last, so look again: if there is still no
+                # entry by server, this is not the password that setup saves for another server
+                stored = keyring.get_password(self.service, f"imap-password-by-server/{account}")
         passwords = _imap_passwords(account, stored)
         if passwords is None:
             return untied

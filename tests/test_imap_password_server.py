@@ -133,6 +133,21 @@ def test_a_sign_in_survives_a_store_that_cannot_record_the_server(store, storage
     assert "s3cret" not in output
 
 
+def test_a_sign_in_does_not_need_the_old_entry(store, storage, server, monkeypatch):
+    """macOS can refuse access to one entry and allow it for another."""
+    storage.save_imap_password(ACCOUNT, "s3cret", *HOME)
+    read = store.get_password
+
+    def refuse_old(service, username):
+        if username == OLD_ENTRY:
+            raise KeyringError("denied")
+        return read(service, username)
+
+    monkeypatch.setattr(store, "get_password", refuse_old)
+    sign_in(storage, HOME)
+    assert server.logins == [(*HOME, "s3cret")]
+
+
 def test_a_late_sign_in_does_not_replace_what_setup_saved(store, storage):
     store.set_password("ownmail", OLD_ENTRY, "old")
     storage.save_imap_password(ACCOUNT, "new", *OTHER)
@@ -196,9 +211,11 @@ def test_a_failed_write_puts_back_what_the_keychain_deleted(monkeypatch, error):
 
 def test_unchanged_entries_are_not_written(store, storage, monkeypatch):
     storage.save_imap_password(ACCOUNT, "s3cret", *HOME)
-    monkeypatch.setattr(store, _writer(store), MagicMock(side_effect=AssertionError))
+    write = MagicMock()
+    monkeypatch.setattr(store, _writer(store), write)
     storage.save_imap_password(ACCOUNT, "s3cret", *HOME)
     storage.tie_imap_password(ACCOUNT, "s3cret", *HOME)
+    write.assert_not_called()
 
 
 def test_a_sign_in_waits_while_setup_writes(storage, store, monkeypatch):
