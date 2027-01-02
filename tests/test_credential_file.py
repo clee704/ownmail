@@ -173,6 +173,7 @@ def test_a_pipe_in_its_place_does_not_block(path):
 
 
 def test_a_strict_umask_leaves_the_file_readable(path):
+    path.parent.mkdir(parents=True)  # With this umask, pytest could not delete the folder
     before = os.umask(0o477)
     try:
         CredentialFile(path).set_password("s", "u", "secret")
