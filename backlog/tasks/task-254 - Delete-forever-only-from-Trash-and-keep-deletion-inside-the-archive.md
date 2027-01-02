@@ -4,7 +4,7 @@ title: 'Delete forever only from Trash, and keep deletion inside the archive'
 status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
-updated_date: '2027-01-02 05:33'
+updated_date: '2027-01-02 05:47'
 labels:
   - security
   - storage
@@ -46,4 +46,13 @@ Index connections keep the SQLite default `trusted_schema` on (`ownmail/database
 - Seven existing tests deleted messages that were never in Trash. They now move them to Trash first.
 
 - Each move and each deletion takes the database write lock first and the sidecar lock second, for one message at a time, as the other callers do. The path check runs inside both locks. If the lock file cannot be created or taken, the message stays, is reported, and the run goes on.
+
+Review follow-up:
+
+- A file that another message names too is never moved or deleted. The names are compared without case, `./`, Unicode form and linked folders. Moves need the check as well, because a file that goes to Trash with the wrong message is later deleted with it. An entry whose own file is a link to this file is not found, because that would need a look at every file of the archive. The check reads the filename index for each message: about 20 ms in a synthetic index of 200,000 messages.
+- Only names that end in `.eml` are accepted. This protects the index, its extra files, the lock file and the label files with one rule. Import and scan register no other names.
+- Expiry checks the 30 days again in the transaction that deletes the message.
+- Files are removed only after exactly one row is removed. If the message file is gone and a later step fails, the message is reported as incomplete and the next deletion finishes it.
+- An index error for one message (a constraint, a trigger or text that is not UTF-8) is reported and the run goes on. Any other index error ends the run with a partial report.
+- Restore refuses a message whose file is neither in Trash nor at its original place. A move to Trash refuses a `trash` folder that is a link.
 <!-- SECTION:NOTES:END -->

@@ -31,11 +31,21 @@ stays on external storage.
 
 Mail that you move to ownmail's Trash goes to the `trash` folder of the archive.
 It is deleted when you empty Trash or delete the message forever, or when `serve` or
-`download` starts after it has been in Trash for more than 30 days. These actions delete only messages that are in Trash, and only files
-in that folder. Moving mail to Trash and restoring it work only inside the archive.
-A message whose index entry leads elsewhere, for example through a symbolic link
-to another folder, stays where it is and is reported. The archive folder itself
-can be a symbolic link, but its `trash` folder cannot be one.
+`download` starts after it has been in Trash for more than 30 days. Mail that you
+restore and move to Trash again gets a new 30 days. These actions delete only
+messages that are in Trash, and only message files (`.eml`) in that folder with
+their labels. Moving mail to Trash and restoring it work only inside the archive.
+
+A message stays where it is and is reported when its index entry leads elsewhere,
+for example through a symbolic link to another folder, or names a file that
+another message has too. Restoring a message whose file is missing is refused.
+The archive folder itself can be a symbolic link, but its `trash` folder cannot be
+one: mail then cannot move to Trash.
+
+If a deletion removes the message file and then fails, the message is reported
+separately. It stays listed in Trash until the next deletion removes the rest. An
+error of the whole index, for example when it is locked, ends the run after a
+report of what was not done.
 
 Captured labels preserve organization, such as Projects or Receipts. Mailbox
 status is omitted: IMAP message flags are not saved, and Gmail API system labels

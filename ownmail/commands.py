@@ -38,6 +38,7 @@ from ownmail.database import (
     get_db_labels,
     insert_search_text,
     interruptible_batch,
+    is_database_failure,
     reset_search_index,
     set_db_labels,
 )
@@ -2148,13 +2149,15 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
     already in the bin aren't candidates any more.
 
     One that cannot be moved, for example because its file is not inside the
-    archive, is printed, and the run goes on.
+    archive, is printed, and the run goes on. An error of the whole database
+    ends it, because the next message would fail too.
 
     Returns:
         (moved, missing) counts
     """
     moved = 0
     missing = 0
+    untried = 0
     failed = []
     interrupted = False
 
@@ -2168,7 +2171,7 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
 
     original_handler = signal.signal(signal.SIGINT, signal_handler)
     try:
-        for candidate in candidates:
+        for number, candidate in enumerate(candidates, 1):
             if interrupted:
                 break
             try:
@@ -2176,14 +2179,19 @@ def _move_to_bin(archive: EmailArchive, candidates: list) -> tuple[int, int]:
                     moved += 1
                 else:
                     missing += 1
-            except (OSError, LockHeld) as error:
+            except (OSError, LockHeld, sqlite3.Error) as error:
                 failed.append(f"{candidate.email_id}: {error}")
+                if is_database_failure(error):
+                    untried = len(candidates) - number
+                    break
             if moved % 500 == 0:
                 print(f"  Moved {moved}...\033[K", end="\r", flush=True)
     finally:
         signal.signal(signal.SIGINT, original_handler)
 
     _print_file_list(failed, "Could not move", verbose=False)
+    if untried:
+        print(f"Stopped because of the database error. Not tried: {untried} emails")
     return moved, missing
 
 

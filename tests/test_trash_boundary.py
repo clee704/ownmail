@@ -2,7 +2,7 @@
 
 import re
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -81,7 +81,7 @@ def test_delete_forever_keeps_a_message_that_is_not_in_trash(archive):
     assert archive.permanently_delete_emails([kept, trashed]) == 1
 
     assert kept_path.exists() and sidecar.read_labels(kept_path) == ["kept"]
-    assert entry(archive, kept) == ("sources/work/kept.eml", None, None)
+    assert entry(archive, kept) == (str(kept_path.relative_to(archive.archive_dir)), None, None)
     assert entry(archive, trashed) is None
     assert not archive.trash_dir.exists() or not list(archive.trash_dir.iterdir())
 
@@ -140,9 +140,10 @@ def test_trash_refuses_a_file_outside_the_archive(archive, kind):
     assert entry(archive, email_id) == (name, None, None)
 
 
-@pytest.mark.parametrize("name", ["sources", "", "."])
+@pytest.mark.parametrize("name", ["sources", "", ".", "sources/folder.eml"])
 def test_trash_refuses_a_folder(archive, name):
     email_id, path = add(archive, "message")
+    (archive.archive_dir / "sources" / "folder.eml").mkdir()
     change(archive, email_id, filename=name)
     with pytest.raises(OutsideArchive):
         archive.trash_email(email_id)
@@ -185,17 +186,277 @@ def test_all_actions_work_when_the_archive_is_reached_through_a_link(tmp_path):
     assert not archive.trash_dir.exists()
 
 
-def test_a_failed_entry_removal_keeps_the_files(archive):
+@pytest.mark.parametrize("failure", ["RAISE(ABORT, 'refused')", "RAISE(IGNORE)"])
+def test_an_entry_that_cannot_be_removed_keeps_its_files(archive, capsys, failure):
+    bad, good = (add(archive, name)[0] for name in ("bad", "good"))
+    for email_id in (bad, good):
+        archive.trash_email(email_id)
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute(
+            f"CREATE TRIGGER fail BEFORE DELETE ON emails WHEN OLD.email_id = '{bad}' BEGIN SELECT {failure}; END"
+        )
+
+    assert archive.permanently_delete_emails([bad, good]) == 1
+
+    path = archive.trash_dir / f"{bad}.eml"
+    assert path.exists() and sidecar.sidecar_path(path).exists()
+    assert entry(archive, bad)[2] and entry(archive, good) is None
+    assert bad in capsys.readouterr().out
+
+
+def fail_after(monkeypatch, archive, calls, error):
+    """Let the write lock fail once `calls` messages have had it."""
+    writing, taken = archive.db.writing, []
+
+    def failing(conn=None):
+        if conn is None:
+            taken.append(conn)
+            if len(taken) > calls:
+                raise error
+        return writing(conn)
+
+    monkeypatch.setattr(archive.db, "writing", failing)
+    return taken
+
+
+def test_an_error_of_the_whole_index_ends_a_run_with_its_partial_result(archive, monkeypatch, capsys):
+    ids = [add(archive, name)[0] for name in ("first", "second", "third")]
+    client = create_test_app(archive).test_client()
+    locked = sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patch:
+        taken = fail_after(patch, archive, 1, locked)
+        response = client.post("/trash-bulk", data={"ids": ",".join(ids)})
+        assert (response.status_code, response.text) == (409, "2 of 3 messages were not moved.")
+        assert len(taken) == 2
+        assert client.post(f"/trash/{ids[1]}").status_code == 503
+    capsys.readouterr()
+    with monkeypatch.context() as patch:
+        fail_after(patch, archive, 1, locked)
+        candidates = [SimpleNamespace(email_id=email_id) for email_id in (ids[1], ids[2], ids[0])]
+        assert commands._move_to_bin(archive, candidates) == (1, 0)
+    output = capsys.readouterr().out
+    assert f"{ids[2]}: database is locked" in output and "Not tried: 1 emails" in output
+
+    archive.trash_email(ids[2])
+    with monkeypatch.context() as patch:
+        fail_after(patch, archive, 1, locked)
+        assert archive.permanently_delete_emails(ids) == 1
+    output = capsys.readouterr().out
+    assert f"{ids[1]}: database is locked" in output and "Not tried: 1 email(s)" in output
+    assert (archive.trash_dir / f"{ids[2]}.eml").exists()
+
+
+def test_an_index_error_for_one_message_does_not_end_the_moves(archive, capsys):
+    bad, good = (add(archive, name)[0] for name in ("bad", "good"))
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET filename = CAST(x'ff' AS TEXT) WHERE email_id = ?", (bad,))
+    client = create_test_app(archive).test_client()
+
+    response = client.post("/trash-bulk", data={"ids": f"{bad},{good}"})
+    assert (response.status_code, response.text) == (409, "1 of 2 messages were not moved.")
+    assert entry(archive, good)[2]
+    archive.restore_email(good)
+    assert commands._move_to_bin(archive, [SimpleNamespace(email_id=email_id) for email_id in (bad, good)]) == (1, 0)
+    assert bad in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("part", ["sidecar", "commit"])
+def test_a_deletion_that_stops_halfway_is_reported_as_incomplete(archive, monkeypatch, capsys, part):
     email_id, _ = add(archive, "message")
     archive.trash_email(email_id)
-    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
-        conn.execute("CREATE TRIGGER fail BEFORE DELETE ON emails BEGIN SELECT RAISE(ABORT, 'disk'); END")
-
-    with pytest.raises(sqlite3.Error):
-        archive.permanently_delete_emails([email_id])
-
     path = archive.trash_dir / f"{email_id}.eml"
+    label_file = sidecar.sidecar_path(path)
+    if part == "sidecar":
+        label_file.unlink()
+        label_file.mkdir()  # unlink fails
+    else:
+        writing = archive.db.writing
+
+        @contextmanager
+        def full_disk(conn=None):
+            with writing(conn) as held:
+                yield held
+                if conn is None:
+                    raise sqlite3.OperationalError("database or disk is full")
+
+        monkeypatch.setattr(archive.db, "writing", full_disk)
+
+    assert archive.permanently_delete_emails([email_id]) == 0
+
+    output = capsys.readouterr().out
+    assert "Message file deleted, but still listed in trash" in output and email_id in output
+    assert "Not deleted" not in output
+    assert not path.exists() and entry(archive, email_id)[2]
+
+
+@pytest.mark.parametrize("alias", ["same", "dot", "case", "accent", "kelvin sign", "linked folder"])
+@pytest.mark.parametrize("delete", DELETIONS.values(), ids=DELETIONS)
+def test_deletion_keeps_a_file_of_another_message(archive, capsys, delete, alias):
+    planted, _ = add(archive, "planted")
+    victim, _ = add(archive, "victim")
+    for email_id in (planted, victim):
+        archive.trash_email(email_id)
+    path = (archive.trash_dir / f"{victim}.eml").rename(
+        archive.trash_dir / ("kelvin.eml" if alias == "kelvin sign" else "caf\u00e9.eml")
+    )
+    sidecar.sidecar_path(archive.trash_dir / f"{victim}.eml").rename(sidecar.sidecar_path(path))
+    name = {
+        "same": f"trash/{path.name}",
+        "dot": f"./trash/./{path.name}",
+        "case": f"trash/{path.name.upper()}",
+        "accent": "trash/cafe\u0301.eml",
+        "kelvin sign": "trash/\u212aelvin.eml",
+        "linked folder": f"bin/{path.name}",
+    }[alias]
+    if alias == "linked folder":
+        (archive.archive_dir / "bin").symlink_to(archive.trash_dir)
+    if not (archive.archive_dir / name).exists():
+        pytest.skip("This disk takes the two names for different files")
+    change(archive, victim, filename=f"trash/{path.name}")
+    change(archive, planted, filename=name, trashed_at="2001-01-01")
+
+    assert delete(archive, [planted]) == 0
+
     assert path.exists() and sidecar.sidecar_path(path).exists()
+    assert entry(archive, planted) and entry(archive, victim)
+    assert planted in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("name", ["work/victim.eml", "WORK/VICTIM.EML"])
+def test_moves_keep_a_file_of_another_message(archive, name):
+    """A file that moves away with the wrong message would later be deleted with it."""
+    planted, _ = add(archive, "planted")
+    victim, path = add(archive, "victim")
+    if not (archive.archive_dir / "sources" / name).exists():
+        pytest.skip("This disk does not ignore case")
+    change(archive, planted, filename=f"sources/{name}")
+    with pytest.raises(OSError, match="Another message"):
+        archive.trash_email(planted)
+
+    change(archive, planted, trashed_at="2001-01-01", original_filename="sources/work/new.eml")
+    with pytest.raises(OSError, match="Another message"):
+        archive.restore_email(planted)
+    assert path.exists() and entry(archive, planted)[2]
+
+
+def test_a_planted_name_or_entry_does_not_stop_the_others(archive, capsys):
+    long, unreadable, good = (add(archive, name)[0] for name in ("long", "unreadable", "good"))
+    for email_id in (long, good):
+        archive.trash_email(email_id)
+    change(archive, long, filename=f"trash/{'a' * 60_000}.eml")
+    with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
+        conn.execute("UPDATE emails SET filename = CAST(x'ff' AS TEXT) WHERE email_id = ?", (unreadable,))
+
+    assert archive.permanently_delete_emails([long, good]) == 1
+    assert long in capsys.readouterr().out
+
+
+def test_expiry_keeps_a_message_that_was_trashed_again_after_it_was_listed(archive, monkeypatch, capsys):
+    again, old = (add(archive, name)[0] for name in ("again", "old"))
+    for email_id in (again, old):
+        archive.trash_email(email_id)
+        change(archive, email_id, trashed_at="2001-01-01")
+    listed = archive.db.get_expired_trash
+
+    def list_then_move(days):
+        rows = listed(days=days)
+        archive.restore_email(again)
+        archive.trash_email(again)
+        return rows
+
+    monkeypatch.setattr(archive.db, "get_expired_trash", list_then_move)
+    assert archive.auto_expire_trash() == 1
+    assert (archive.trash_dir / f"{again}.eml").exists() and entry(archive, again)[2]
+    assert entry(archive, old) is None
+    assert again not in capsys.readouterr().out
+
+
+def test_restore_needs_the_file_at_one_of_its_places(archive):
+    email_id, path = add(archive, "message")
+    archive.trash_email(email_id)
+    trashed = archive.trash_dir / f"{email_id}.eml"
+    before = entry(archive, email_id)
+    aside = trashed.rename(archive.archive_dir / "aside")
+    with pytest.raises(FileNotFoundError):
+        archive.restore_email(email_id)
+    assert entry(archive, email_id) == before
+
+    aside.rename(path)  # As after a restore that stopped between the move and the commit
+    assert archive.restore_email(email_id)
+    assert path.exists() and entry(archive, email_id)[2] is None
+
+
+def test_trash_does_not_change_an_entry_without_a_file(archive):
+    email_id, _ = add(archive, "message")
+    change(archive, email_id, filename=None)
+    assert not archive.trash_email(email_id)
+    assert entry(archive, email_id) == (None, None, None)
+
+
+@pytest.mark.parametrize("target", ["outside", "archive/sources"])
+def test_trash_refuses_a_trash_folder_that_is_a_link(archive, target):
+    """Otherwise the message could go to Trash, and no deletion would remove it again."""
+    email_id, path = add(archive, "message")
+    elsewhere = archive.archive_dir.parent / target / "bin"
+    elsewhere.mkdir(parents=True)
+    archive.trash_dir.symlink_to(elsewhere)
+    with pytest.raises(OutsideArchive):
+        archive.trash_email(email_id)
+    assert path.exists() and not list(elsewhere.iterdir())
+    assert entry(archive, email_id)[2] is None
+
+
+def test_a_null_character_in_a_name_is_refused(archive):
+    email_id, _ = add(archive, "message")
+    archive.trash_email(email_id)
+    for name in ("sources/work/a\0b.eml", "sources/a\0b/c.eml", "sources/work/a.eml\0.eml"):
+        change(archive, email_id, original_filename=name)
+        with pytest.raises(OutsideArchive):
+            archive.restore_email(email_id)
+        for new in (False, True):
+            with pytest.raises(OutsideArchive):
+                archive._owned_path(name, new=new)
+    assert (archive.trash_dir / f"{email_id}.eml").exists()
+
+
+@pytest.mark.parametrize("in_trash", [False, True])
+@pytest.mark.parametrize(
+    "name", ["ownmail.db", "ownmail.db-wal", "ownmail.db-shm", "ownmail.db-journal", ".sidecar.lock", "other.json"]
+)
+def test_only_message_files_are_moved_or_deleted(tmp_path, name, in_trash):
+    """The index can be in any folder, even in trash, and label files belong to a message."""
+    root = tmp_path / "archive"
+    archive = EmailArchive(root, {"db_dir": str(root / "trash")} if in_trash else None)
+    email_id, _ = add(archive, "message")
+    path = archive.db.db_path.parent / name
+    if name == "other.json":
+        path.write_bytes(b"{}")
+    before = path.stat().st_ino if path.exists() else None  # SQLite removes its own extra files
+    filename = str(path.relative_to(root))
+
+    change(archive, email_id, filename=filename)
+    with pytest.raises(OutsideArchive):
+        archive.trash_email(email_id)
+    change(archive, email_id, trashed_at="2001-01-01", original_filename="sources/work/message.eml")
+    assert archive.permanently_delete_emails([email_id]) == 0
+    with pytest.raises(OutsideArchive):
+        archive.restore_email(email_id)
+    assert before is None or path.stat().st_ino == before
+
+    source = root / "sources" / "work" / "message.eml"
+    change(archive, email_id, filename=str(source.relative_to(root)), original_filename=filename)
+    with pytest.raises(OutsideArchive):
+        archive.restore_email(email_id)
+    assert source.exists() and (before is None or path.stat().st_ino == before)
+
+
+def test_bulk_moves_count_a_message_that_is_not_there(archive):
+    email_id, _ = add(archive, "message")
+    client = create_test_app(archive).test_client()
+    for action in ("/trash-bulk", "/restore-bulk"):
+        response = client.post(action, data={"ids": f"{email_id},unknown"})
+        assert (response.status_code, response.text) == (409, "1 of 2 messages were not moved.")
 
 
 def test_the_next_run_finishes_an_interrupted_deletion(archive, monkeypatch):
@@ -223,7 +484,7 @@ def test_the_reader_reports_messages_that_it_kept(archive):
     client = create_test_app(archive).test_client()
 
     response = client.post("/delete-forever", data={"ids": f"{kept},{trashed},{trashed}"})
-    assert (response.status_code, response.text) == (409, "1 of 2 messages were not deleted.")
+    assert (response.status_code, response.text) == (409, "1 of 2 messages were not fully deleted.")
     assert kept_path.exists()
 
     victim, name = lead_outside(archive, "sources/work", "parent")
@@ -240,7 +501,7 @@ def test_the_reader_reports_messages_that_it_kept(archive):
     assert kept_path.exists()
 
     response = client.post("/empty-trash")
-    assert (response.status_code, response.text) == (409, "1 messages were not deleted.")
+    assert (response.status_code, response.text) == (409, "1 messages were not fully deleted.")
     assert victim.exists()
 
 

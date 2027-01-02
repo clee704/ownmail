@@ -21,6 +21,7 @@ from ownmail import roles
 from ownmail.archive import EmailArchive
 from ownmail.config import resolve_timezone
 from ownmail.conversations import Conversation, read_conversation, search_conversations
+from ownmail.database import is_database_failure
 from ownmail.download_lock import LockHeld
 from ownmail.index_memo import IndexMemo
 from ownmail.message_content import (
@@ -1665,15 +1666,23 @@ def create_app(
         """Move an email into or out of trash, and return the HTTP status."""
         try:
             return 204 if move(email_id) else 404
-        except (OSError, LockHeld) as error:
+        except (OSError, LockHeld, sqlite3.Error) as error:
             print(f"⚠️ Could not move {printable(email_id)}: {printable(error)}", flush=True)
-            return 409
+            return 503 if is_database_failure(error) else 409
 
     def move_emails(move):
-        """Move the posted emails into or out of trash, and go on after one that fails."""
+        """Move the posted emails into or out of trash, and go on after one that fails.
+
+        An error of the whole database would fail for the others too, so it ends the run.
+        """
         email_ids = posted_ids()
-        kept = [move_email(move, email_id) for email_id in email_ids].count(409)
-        if kept:
+        moved = 0
+        for email_id in email_ids:
+            status = move_email(move, email_id)
+            if status == 503:
+                break
+            moved += status == 204
+        if kept := len(email_ids) - moved:
             return f"{kept} of {len(email_ids)} messages were not moved.", 409
         return "", 204
 
@@ -1709,7 +1718,7 @@ def create_app(
         email_ids = posted_ids()
         kept = len(email_ids) - archive.permanently_delete_emails(email_ids) if email_ids else 0
         if kept:
-            return f"{kept} of {len(email_ids)} messages were not deleted.", 409
+            return f"{kept} of {len(email_ids)} messages were not fully deleted.", 409
         return "", 204
 
     @app.route("/empty-trash", methods=["POST"])
@@ -1717,7 +1726,7 @@ def create_app(
         """Permanently delete all trashed emails."""
         archive.empty_trash(expired_only=False)
         if kept := archive.db.get_trash_count():
-            return f"{kept} messages were not deleted.", 409
+            return f"{kept} messages were not fully deleted.", 409
         return redirect("/trash")
 
     @app.route("/trust-sender", methods=["POST"])

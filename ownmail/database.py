@@ -29,6 +29,21 @@ def is_locked(error: BaseException) -> bool:
     return isinstance(error, sqlite3.OperationalError) and str(error) == "database is locked"
 
 
+def is_database_failure(error: BaseException) -> bool:
+    """Whether an error concerns the whole database, so that the next message would fail too.
+
+    A constraint, a trigger or text that is not UTF-8 concerns one row.
+    """
+    return (
+        isinstance(error, sqlite3.Error)
+        and not isinstance(error, sqlite3.IntegrityError)
+        and not str(error).startswith("Could not decode to UTF-8")
+    )
+
+
+# Takes the number of days as text, with a minus sign
+EXPIRED = "trashed_at < datetime('now', ? || ' days')"
+
 # The search index keeps the words of a row after its message is deleted or indexed again,
 # so no other message gets that row number.
 _UNUSED_ROWID = """(1 + max(ifnull((SELECT max(rowid) FROM emails), 0),
@@ -947,13 +962,13 @@ class ArchiveDatabase:
             conn: Connection that holds the write lock, to move the file under the same lock
 
         Returns:
-            Original filename (for file move), or None if not found
+            Original filename (for file move), or None if not found or without a file
         """
         with self.writing(conn) as conn:
             row = conn.execute(
                 "SELECT filename FROM emails WHERE email_id = ? AND trashed_at IS NULL", (email_id,)
             ).fetchone()
-            if not row:
+            if not row or row[0] is None:
                 return None
 
             original_filename = row[0]
@@ -1050,9 +1065,7 @@ class ArchiveDatabase:
         """
         with closing(connect_index(self.db_path)) as conn, conn:
             return conn.execute(
-                """SELECT email_id, filename FROM emails
-                   WHERE trashed_at IS NOT NULL
-                     AND trashed_at < datetime('now', ? || ' days')""",
+                f"SELECT email_id, filename FROM emails WHERE trashed_at IS NOT NULL AND {EXPIRED}",
                 (f"-{days}",),
             ).fetchall()
 
