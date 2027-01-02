@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -34,9 +35,8 @@ def test_other_users_may_not_change_the_configuration(config, mode):
 
 
 def test_a_configuration_of_another_user_is_refused(config, monkeypatch):
-    user = os.getuid() + 1
-    monkeypatch.setattr(os, "getuid", lambda: user)
-    with pytest.raises(UnsafeConfigError, match=f"belongs to another user.* run: sudo chown -h {user} '"):
+    _report_owner(monkeypatch, os.getuid() + 1, files=True, links=False)
+    with pytest.raises(UnsafeConfigError, match=f"belongs to another user.* run: sudo chown -h {os.getuid()} '"):
         load_yaml(config)
 
 
@@ -62,8 +62,25 @@ def test_a_link_that_another_user_made_is_refused(config, tmp_path, monkeypatch)
         load_yaml(link)
 
 
-def _link(folder, target):
-    link = folder / "link.yaml"
+def test_every_link_to_the_configuration_is_checked(config, tmp_path, monkeypatch):
+    first = _link(tmp_path, _link(tmp_path, config, "second.yaml").name)
+    assert load_yaml(first) == {"archive_root": "mail"}
+    _report_owner(monkeypatch, os.getuid() + 1, files=False, links="second.yaml")
+    with pytest.raises(UnsafeConfigError, match="second.yaml belongs to another user"):
+        load_yaml(first)
+
+
+def test_a_long_chain_of_links_is_refused(config, tmp_path):
+    target = config
+    for number in range(10):
+        target = _link(tmp_path, target, f"{number}.yaml")
+    assert load_yaml(target) == {"archive_root": "mail"}
+    with pytest.raises(UnsafeConfigError, match="more than 10 symbolic links"):
+        load_yaml(_link(tmp_path, target))
+
+
+def _link(folder, target, name="link.yaml"):
+    link = folder / name
     link.symlink_to(target)
     return link
 
@@ -72,7 +89,8 @@ def _report_owner(monkeypatch, uid, *, files, links):
     def changed(call):
         def status(*args, **kwargs):
             result = list(call(*args, **kwargs))
-            result[4] = uid
+            if links is True or not isinstance(args[0], Path) or args[0].name == links:
+                result[4] = uid
             return os.stat_result(result)
 
         return status

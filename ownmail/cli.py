@@ -261,7 +261,17 @@ def _setup_imap(
         print()
 
     # A password is saved for one port too, so use the one that downloads use
-    existing = configured[hosts.index(host_name(host))] if host_name(host) in hosts else {}
+    matches = {
+        str(source.get("port", DEFAULT_PORT)): source
+        for source, name in zip(configured, hosts, strict=True)
+        if name == host_name(host)
+    }
+    existing = next(iter(matches.values()), {})
+    if len(matches) > 1:
+        existing = matches.get(input(f"IMAP port ({' or '.join(matches)}): ").strip())
+        if existing is None:
+            print("❌ Error: Enter one of these ports")
+            sys.exit(1)
     port = existing.get("port", DEFAULT_PORT)
 
     # Get password

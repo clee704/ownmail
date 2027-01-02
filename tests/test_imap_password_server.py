@@ -2,6 +2,7 @@
 
 import imaplib
 import json
+import threading
 from unittest.mock import MagicMock
 
 import keyring
@@ -74,6 +75,11 @@ def server(monkeypatch):
     return fake
 
 
+def _writer(store):
+    """Name the method that writes an entry."""
+    return "set_password" if isinstance(store, MemoryKeychain) else "_write"
+
+
 def sign_in(storage, address):
     host, port = address
     ImapProvider(ACCOUNT, storage, host=host, port=port).authenticate()
@@ -120,7 +126,7 @@ def test_a_server_that_rejects_an_old_password_is_not_recorded(store, storage, s
 
 def test_a_sign_in_survives_a_store_that_cannot_record_the_server(store, storage, server, monkeypatch, capsys):
     store.set_password("ownmail", OLD_ENTRY, "s3cret")
-    monkeypatch.setattr(store, "set_password", MagicMock(side_effect=KeyringError("about s3cret")))
+    monkeypatch.setattr(store, _writer(store), MagicMock(side_effect=KeyringError("about s3cret")))
     sign_in(storage, HOME)
     output = capsys.readouterr().out
     assert "Could not record the server" in output and "Connected to" in output
@@ -147,14 +153,14 @@ def test_one_account_keeps_a_password_for_each_server(store, storage):
 @pytest.mark.parametrize("completed", [0, 1])
 def test_an_interrupted_save_never_combines_a_password_with_the_wrong_server(store, storage, monkeypatch, completed):
     storage.save_imap_password(ACCOUNT, "old", *HOME)
-    writes = [store.set_password] * completed
+    writes = [getattr(store, _writer(store))] * completed
 
     def write(*args):
         if not writes:
             raise KeyboardInterrupt
         writes.pop()(*args)
 
-    monkeypatch.setattr(store, "set_password", write)
+    monkeypatch.setattr(store, _writer(store), write)
     with pytest.raises(KeyboardInterrupt):
         storage.save_imap_password(ACCOUNT, "new", *OTHER)
     assert storage.load_imap_password(ACCOUNT, *HOME) == "old"
@@ -165,7 +171,82 @@ def test_an_interrupted_save_never_combines_a_password_with_the_wrong_server(sto
             storage.load_imap_password(ACCOUNT, *OTHER)
 
 
-@pytest.mark.parametrize("damaged", ["s3cret", '["s3cret"]', '{"imap.example.com:993": ["s3cret"]}'])
+@pytest.mark.parametrize("error", [KeyringError, KeyboardInterrupt])
+def test_a_failed_write_puts_back_what_the_keychain_deleted(monkeypatch, error):
+    """The macOS keychain deletes an entry before it adds the new content."""
+    store = MemoryKeychain()
+    monkeypatch.setattr(keyring, "get_keyring", lambda: store)
+    monkeypatch.setattr(keyring, "get_password", store.get_password)
+    monkeypatch.setattr(keyring, "set_password", store.set_password)
+    storage = KeychainStorage()
+    storage.save_imap_password(ACCOUNT, "old", *HOME)
+
+    def fail_once(service, username, password):
+        del store.entries[username]
+        monkeypatch.setattr(keyring, "set_password", store.set_password)
+        raise error
+
+    monkeypatch.setattr(keyring, "set_password", fail_once)
+    with pytest.raises(error):
+        storage.save_imap_password(ACCOUNT, "new", *OTHER)
+    assert storage.load_imap_password(ACCOUNT, *HOME) == "old"
+    with pytest.raises(PasswordNotForServer):
+        storage.load_imap_password(ACCOUNT, *OTHER)
+
+
+def test_unchanged_entries_are_not_written(store, storage, monkeypatch):
+    storage.save_imap_password(ACCOUNT, "s3cret", *HOME)
+    monkeypatch.setattr(store, _writer(store), MagicMock(side_effect=AssertionError))
+    storage.save_imap_password(ACCOUNT, "s3cret", *HOME)
+    storage.tie_imap_password(ACCOUNT, "s3cret", *HOME)
+
+
+def test_a_sign_in_waits_while_setup_writes(storage, store, monkeypatch):
+    """A thread that read the entry before setup wrote it would replace what setup saved."""
+    store.set_password("ownmail", OLD_ENTRY, "old")
+    write = getattr(store, _writer(store))
+    threads = [
+        threading.Thread(target=storage.tie_imap_password, args=(ACCOUNT, "old", *HOME)),
+        threading.Thread(target=storage.save_imap_password, args=(ACCOUNT, "new", *OTHER)),
+    ]
+    writing = threading.Event()
+
+    def slow_write(*args):
+        if not writing.is_set():
+            writing.set()
+            threads[1].start()
+            threads[1].join(0.3)  # Without a lock, setup finishes here
+        write(*args)
+
+    monkeypatch.setattr(store, _writer(store), slow_write)
+    threads[0].start()
+    threads[0].join()
+    threads[1].join()
+    assert storage.load_imap_password(ACCOUNT, *OTHER) == "new"
+
+
+def test_a_password_that_setup_saves_meanwhile_is_not_taken_for_an_old_one(storage, store, monkeypatch):
+    """Setup can run in another process, which the lock between threads does not stop."""
+    store.set_password("ownmail", OLD_ENTRY, "old")
+    read = store.get_password
+
+    def read_then_setup(service, username):
+        found = read(service, username)
+        monkeypatch.setattr(store, "get_password", read)
+        store.set_password("ownmail", ENTRY, json.dumps({"imap.other.test:993": "new"}))
+        store.set_password("ownmail", OLD_ENTRY, "new")
+        return found
+
+    monkeypatch.setattr(store, "get_password", read_then_setup)
+    with pytest.raises(PasswordNotForServer):
+        storage.load_imap_password(ACCOUNT, *HOME)
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    ["s3cret", "[" * 200_000, '["s3cret"]', '{"imap.example.com:993": ["s3cret"]}'],
+    ids=["text", "nested", "list", "values"],
+)
 def test_a_damaged_entry_is_refused_until_setup_replaces_it(store, storage, damaged):
     store.set_password("ownmail", OLD_ENTRY, "s3cret")
     store.set_password("ownmail", ENTRY, damaged)
@@ -220,6 +301,23 @@ def test_setup_saves_the_password_for_the_server_in_the_configuration(
     cli.cmd_setup(storage, config, None, method="imap")
     assert storage.load_imap_password(account, *address) == "new"
     assert not (tmp_path / "config.yaml").exists()  # An empty answer names the configured source
+
+
+@pytest.mark.parametrize("answer", ["1993", "993", "25"])
+def test_setup_asks_which_port_when_two_sources_differ_only_in_it(storage, server, monkeypatch, capsys, answer):
+    config = {"sources": [source("first", HOME), source("second", (HOME[0], 1993))]}
+    replies = iter([ACCOUNT, HOME[0], answer, ""])
+    monkeypatch.setattr("builtins.input", lambda _: next(replies))
+    monkeypatch.setattr("getpass.getpass", lambda _: "s3cret")
+    if answer == "25":
+        with pytest.raises(SystemExit):
+            cli.cmd_setup(storage, config, None, method="imap")
+        assert server.logins == []
+        return
+    cli.cmd_setup(storage, config, None, method="imap")
+    assert server.logins == [(HOME[0], int(answer), "s3cret")]
+    assert storage.load_imap_password(ACCOUNT, HOME[0], int(answer)) == "s3cret"
+    assert f"Source '{'second' if answer == '1993' else 'first'}' already exists" in capsys.readouterr().out
 
 
 def test_setup_writes_a_configuration_without_a_secret(storage, server, tmp_path, monkeypatch):

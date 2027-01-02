@@ -9,6 +9,8 @@ from ruamel.yaml import YAML
 
 from ownmail.file_access import UnsafeConfigError, access_problem
 
+_MAX_LINKS = 10  # Between the given path and the configuration file
+
 
 def _make_yaml() -> YAML:
     """Create a configured YAML instance for round-trip operations."""
@@ -34,8 +36,15 @@ def load_yaml(source: str | Path | StringIO) -> dict[str, Any]:
         return yml.load(source) or {}
     path = Path(source)
     with open(path) as f:
-        # Someone who can change only the folder can still put a link there, to a file of this user
-        for checked, status in ((path.resolve(), os.fstat(f.fileno())), (path, path.lstat())):
+        opened = [(path.resolve(), os.fstat(f.fileno()))]
+        # Someone who can change only a folder can still put a link there, to a file of this user
+        link = path
+        while link.is_symlink():
+            if len(opened) > _MAX_LINKS:
+                raise UnsafeConfigError(f"{path} leads through more than {_MAX_LINKS} symbolic links")
+            opened.append((link, link.lstat()))
+            link = link.parent / link.readlink()
+        for checked, status in opened:
             problem = access_problem(checked, status, private=False)
             if problem:
                 raise UnsafeConfigError(problem)

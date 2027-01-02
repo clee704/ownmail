@@ -112,7 +112,11 @@ chmod go-w config.yaml
 
 Some Linux systems let the group write to each new file, so a configuration that
 you created in an editor can need this once. For a symbolic link, the same rules
-apply to the file that it names, and the link must also belong to you or to root.
+apply to the file that it names, and each link on the way must also belong to you
+or to root.
+
+Keep `config.yaml` on a file system that stores owners and modes. A FAT volume, or a
+Windows folder in WSL without the `metadata` mount option, does not.
 
 Run commands from the directory containing `config.yaml`, or give its path before
 the command:

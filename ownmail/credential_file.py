@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import warnings
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -120,12 +121,22 @@ class CredentialFile(KeyringBackend):
         return secrets.get(service, {}).get(username)
 
     def set_password(self, service: str, username: str, password: str) -> None:
+        self.change_password(service, username, lambda _: password)
+
+    def change_password(self, service: str, username: str, change: Callable[[str | None], str | None]) -> None:
+        """Replace a password with what change returns for it, while no other process can write the file.
+
+        None leaves the file as it is.
+        """
         if self._passphrase is None:  # Ask before taking the lock
             self._passphrase = _read_passphrase(self.path, new=not self.path.exists())
         with self._locked():
             header, secrets = self._read()
-            secrets.setdefault(service, {})[username] = password
-            self._write(header, secrets)
+            passwords = secrets.setdefault(service, {})
+            changed = change(passwords.get(username))
+            if changed is not None:
+                passwords[username] = changed
+                self._write(header, secrets)
 
     def delete_password(self, service: str, username: str) -> None:
         self._read()  # Asks for the passphrase before taking the lock

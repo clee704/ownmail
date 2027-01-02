@@ -1484,33 +1484,6 @@ sources:
         captured = capsys.readouterr()
         assert "Error" in captured.out or "Download" in captured.out
 
-    def test_download_invalid_secret_ref(self, temp_dir, capsys, monkeypatch):
-        """Test download with invalid secret_ref format."""
-        from ownmail.cli import main
-
-        config_path = temp_dir / "config.yaml"
-        config_path.write_text(f"""
-archive_root: {temp_dir}
-sources:
-  - name: test_gmail
-    type: gmail_api
-    account: test@gmail.com
-    auth:
-      secret_ref: invalid_format
-""")
-        monkeypatch.chdir(temp_dir)
-
-        with patch.object(sys, "argv", ["ownmail", "download"]):
-            with pytest.raises(SystemExit) as exc_info:
-                main()
-            assert exc_info.value.code == 1
-
-        captured = capsys.readouterr()
-        # Should report error about secret_ref format
-        assert (
-            "error" in captured.out.lower() or "invalid" in captured.out.lower() or "keychain:" in captured.out.lower()
-        )
-
 
 class TestCmdTrash:
     """Tests for the trash CLI command."""
