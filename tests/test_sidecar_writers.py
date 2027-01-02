@@ -41,6 +41,7 @@ def run(archive, command):
     elif command.startswith("relabel"):
         provider = Mock()
         provider.scan_folder_membership.return_value = {f"INBOX:{number}": SERVER for number in range(300)}
+        provider.uncertain_folders = []
         strategy = "server" if command.endswith("server") else "union"
         with patch("ownmail.providers.imap.ImapProvider", return_value=provider):
             commands.cmd_relabel(archive, strategy=strategy, apply=True)
