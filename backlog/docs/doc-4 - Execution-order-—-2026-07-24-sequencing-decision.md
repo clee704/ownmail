@@ -329,7 +329,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzn | TASK-229 | medium | Found in the TASK-221 review: a folder whose IMAP search fails counts as empty, without an error |
 | 23zzo | TASK-232 | high | Cleanup holds all mail saved before captures recorded their proof; the maintainer asked for a way to confirm it; changes what cleanup may move to Trash, so it needs a PR |
 | 23zzoa | ~~TASK-251~~ | high | **Done.** The owner could not list approved MCP clients or end the access of one |
-| 23zzp | TASK-233 | low | Found in TASK-232, which it depends on: a lost database loses the Gmail ID of older messages |
+| 23zzp | ~~TASK-233~~ | low | **Done.** A lost database lost the Gmail ID of older messages that cleanup had confirmed |
 | 23zzq | ~~TASK-234~~ | medium | **Done.** A sidecar that could not be read was replaced, and the user's labels were lost |
 | 23zzr | ~~TASK-235~~ | low | **Done.** Two overlapping writes to one sidecar could lose a label edit |
 | 23zzs | TASK-236 | high | The maintainer asked to clean up IMAP servers too and chose to hold mail linked to Inbox or Drafts; moves server mail and needs a PR |
@@ -377,7 +377,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 42 | ~~TASK-258~~ | low | **Done.** The public MCP endpoints had no rate limit, and one thread page could reach about 50 MB |
 | 43 | ~~TASK-259~~ | low | **Done.** Store mode, duplicate SDK routes and client secrets stored as issued |
 | 44 | ~~TASK-260~~ | low | **Done.** Child processes imported from the working folder, and the attachment reader inherited the passphrase |
-| 45 | TASK-261 | low | Found in the security audit of 2027-01-01: a stored IMAP password goes to whichever host the configuration names; credential handling, so it needs sign-off and a PR |
+| 45 | ~~TASK-261~~ | low | **Done.** A changed server name in the configuration could send a stored IMAP password to another server |
 | 46 | ~~TASK-262~~ | low | **Done.** A download without a person present could wait on Google's consent page, or sign in to another account |
 | 47 | ~~TASK-263~~ | low | **Done.** Nothing limited message sizes in a fetch, and a long label cost seconds in each role lookup |
 | 48 | TASK-264 | low | Found in the security audit of 2027-01-01: exports, folders and the download lock are not private, and new message files are not flushed; the passphrase file check needs sign-off |
