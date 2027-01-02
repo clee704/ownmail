@@ -328,7 +328,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzm | TASK-228 | low | Found in the TASK-216 review: search now includes undated messages and export leaves them out |
 | 23zzn | TASK-229 | medium | Found in the TASK-221 review: a folder whose IMAP search fails counts as empty, without an error |
 | 23zzo | TASK-232 | high | Cleanup holds all mail saved before captures recorded their proof; the maintainer asked for a way to confirm it; changes what cleanup may move to Trash, so it needs a PR |
-| 23zzoa | TASK-251 | high | Found in the security audit of 2027-01-01: the owner cannot list approved MCP clients or end one; the maintainer called it a high priority, so it is first among the tasks not yet started; needs new columns in the sign-in store, sign-off and a PR |
+| 23zzoa | ~~TASK-251~~ | high | **Done.** The owner could not list approved MCP clients or end the access of one |
 | 23zzp | TASK-233 | low | Found in TASK-232, which it depends on: a lost database loses the Gmail ID of older messages |
 | 23zzq | ~~TASK-234~~ | medium | **Done.** A sidecar that could not be read was replaced, and the user's labels were lost |
 | 23zzr | ~~TASK-235~~ | low | **Done.** Two overlapping writes to one sidecar could lose a label edit |
@@ -368,8 +368,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 33 | TASK-10 | low | Keyring-less credential store; STOP item |
 | 34 | TASK-11 | low | Encryption at rest; decide whether to build it at all |
 | 35 | TASK-6 | low | Parent of TASK-6.1 and TASK-6.2 |
-| 36 | TASK-252 | medium | Found in the security audit of 2027-01-01: any HTTPS redirect host can register as an MCP client; changes the authorization flow, so it needs a PR |
-| 37 | TASK-253 | medium | Found in the security audit of 2027-01-01: an approval needs only a passkey gesture at any time; the maintainer chooses an option before any code, then sign-off and a PR |
+| 36 | ~~TASK-252~~ | medium | **Done.** The consent page did not show where a client returns, and any site could register a client |
+| 37 | ~~TASK-253~~ | medium | **Done.** A person who got the owner to open a link could gain approval for a client |
 | 38 | TASK-254 | medium | Found in the security audit of 2027-01-01: delete forever removes mail that is not in Trash, and deletion follows index paths outside the archive; changes which files are deleted, so it needs sign-off and a PR |
 | 39 | ~~TASK-255~~ | medium | **Done.** Two documents said that only browsers can change the archive without sign-in. The text is corrected, and other sites' pages can load nothing |
 | 40 | ~~TASK-256~~ | low | **Done.** One crafted message stalled HTML rendering, failed to open, or ended a PDF export |
