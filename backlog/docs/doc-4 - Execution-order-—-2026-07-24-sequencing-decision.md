@@ -370,7 +370,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 35 | TASK-6 | low | Parent of TASK-6.1 and TASK-6.2 |
 | 36 | ~~TASK-252~~ | medium | **Done.** The consent page did not show where a client returns, and any site could register a client |
 | 37 | ~~TASK-253~~ | medium | **Done.** A person who got the owner to open a link could gain approval for a client |
-| 38 | TASK-254 | medium | Found in the security audit of 2027-01-01: delete forever removes mail that is not in Trash, and deletion follows index paths outside the archive; changes which files are deleted, so it needs sign-off and a PR |
+| 38 | ~~TASK-254~~ | medium | **Done.** A damaged index could make a permanent deletion remove a file outside Trash |
 | 39 | ~~TASK-255~~ | medium | **Done.** Two documents said that only browsers can change the archive without sign-in. The text is corrected, and other sites' pages can load nothing |
 | 40 | ~~TASK-256~~ | low | **Done.** One crafted message stalled HTML rendering, failed to open, or ended a PDF export |
 | 41 | ~~TASK-257~~ | low | **Done.** A short query could hold a worker for a minute |
