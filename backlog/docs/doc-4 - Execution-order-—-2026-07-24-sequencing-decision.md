@@ -380,12 +380,12 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 45 | ~~TASK-261~~ | low | **Done.** A changed server name in the configuration could send a stored IMAP password to another server |
 | 46 | ~~TASK-262~~ | low | **Done.** A download without a person present could wait on Google's consent page, or sign in to another account |
 | 47 | ~~TASK-263~~ | low | **Done.** Nothing limited message sizes in a fetch, and a long label cost seconds in each role lookup |
-| 48 | TASK-264 | low | Found in the security audit of 2027-01-01: exports, folders and the download lock are not private, and new message files are not flushed; the passphrase file check needs sign-off |
+| 48 | ~~TASK-264~~ | low | **Done.** Messages could be recorded as saved before they were on the disk, and new folders were open to other users |
 | 49 | ~~TASK-265~~ | low | **Done.** reconcile said the bin is permanent only when emptied, while Trash expires after 30 days |
 | 50 | ~~TASK-266~~ | low | **Done.** The byline hid the sender's address, and direction overrides survived in the reader and the terminal |
 | 51 | ~~TASK-267~~ | low | **Done.** Missing response headers, inline scripts, and a link that could load a message's remote content |
 | 52 | ~~TASK-268~~ | low | **Done.** No hashed lock file, and actions and hooks pinned to tags |
-| 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
+| 53 | ~~TASK-269~~ | medium | **Done.** No page described a secure always-on setup from start to finish |
 | 54 | ~~TASK-272~~ | low | **Closed for now, not built.** The maintainer has no mailbox to test the Microsoft sign-in with |
 | 55 | ~~TASK-273~~ | medium | **Done.** reconcile --apply moved archived mail with only an old Inbox label to Trash, which deletes it after 30 days |
 | 56 | ~~TASK-274~~ | low | **Done.** Two sidebar entries named Trash confused readers |
