@@ -30,17 +30,20 @@ dependencies = [
     "google-auth>=2.0.0",
     "google-auth-oauthlib>=1.0.0",
     "google-api-python-client>=2.0.0",
-    "cryptography>=38.0.3",
+    "cryptography>=50.0.0",
     "keyring>=24.0.0",
-    "lxml>=5.0.0",
+    "lxml>=6.1.0",
     "ruamel.yaml>=0.18.0",
-    "flask>=2.0.0",
+    "flask>=3.1.3",
+    # Flask installs these two. They are listed for their security floors.
+    "werkzeug>=3.1.9",
+    "jinja2>=3.1.6",
     "markupsafe>=2.0.0",
 ]
 
 [project.optional-dependencies]
 dev = [
-    "pytest>=7.0.0",
+    "pytest>=9.0.3",
     "pytest-cov>=4.0.0",
     "pytest-xdist>=3.0.0",
     "ruff==0.15.0",
@@ -48,6 +51,10 @@ dev = [
     "twine>=4.0.0",
     "pre-commit>=3.5.0",
     "deptry>=0.23.0",
+    # CI installs ownmail without build isolation, so the lock file must hold
+    # the build backend and what it needs for an editable install.
+    "hatchling",
+    "editables",
 ]
 mcp = ["mcp>=2.3,<3", "starlette>=1.3.1", "webauthn>=3.0.1,<4"]
 pdf-search = ["pypdf[crypto]>=7.4.2,<8"]
@@ -120,7 +127,8 @@ known-first-party = ["ownmail"]
 known_first_party = ["ownmail"]
 
 [tool.deptry.per_rule_ignores]
-DEP002 = ["pytest", "pytest-cov", "pytest-xdist", "ruff", "build", "twine", "pre-commit", "deptry"]
+# werkzeug and jinja2 reach ownmail through Flask; listing them sets their floors.
+DEP002 = ["pytest", "pytest-cov", "pytest-xdist", "ruff", "build", "twine", "pre-commit", "deptry", "hatchling", "editables", "werkzeug", "jinja2"]
 
 # Coverage configuration
 [tool.coverage.run]
