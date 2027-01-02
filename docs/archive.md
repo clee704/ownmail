@@ -676,7 +676,20 @@ ownmail reconcile --apply
 
 Messages carrying a real label alongside the rejected one are reported separately
 and left alone. The command does not move messages without `--apply`, and it does
-not permanently delete them or convert them to Active cache entries.
+not convert them to Active cache entries. You can restore moved messages for 30
+days, unless you empty the bin sooner. After that, `ownmail serve` and
+`ownmail download` delete them permanently when they start.
+
+Messages rejected only for an Inbox or Drafts label stay in the archive, and the
+report counts them on their own line. Older versions downloaded mail on arrival,
+so this label only says where the message was at that time. This also applies to
+IMAP folder names such as `Entwürfe` or `INBOX.Drafts`. No setting changes it:
+if you once archived your whole Inbox and later added `inbox` to `exclude_roles`,
+or named the folder in `exclude_folders`, that mail still stays.
+
+A message with an Inbox or Drafts label and a server Trash or Spam label, but no
+real label, is moved. It stays if neither `exclude_roles` nor `exclude_folders`
+excludes its Inbox or Drafts label, because that label then counts as a real one.
 
 ## Imports and resumable downloads
 
@@ -881,6 +894,15 @@ such as an excluded one, it prints the message but does not count an error. If a
 can never be opened, add it to `exclude_folders` to stop the error. Folders that the
 server itself marks as not selectable are skipped without a message. `relabel` also
 lists folders that it could not check, and `--strategy server` keeps their labels.
+
+If the server refuses to send the headers of some messages in a folder, the download
+reports the same error and lists the folder again on the next run, but it still
+downloads the mail. It cannot compare the messages without headers with their copies in
+other folders, so the archive can get a second copy that differs only in its delivery
+headers, and the labels of these messages can be incomplete. Mail that is already
+archived is not downloaded again. In Gmail over IMAP, mail comes from All Mail without
+this request, so only labels can be missing and no error is counted. `relabel` counts the
+folder as one that it could not check.
 
 A download from an IMAP server asks for at most 25 messages at a time, and for fewer if
 they have more than 32 MB together. It uses the sizes that the server reports. A message

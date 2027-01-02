@@ -516,7 +516,7 @@ def test_loaded_remote_content_imports_only_trusted_font_stylesheets(
     message.set_content(f"<style>{css}</style><p>Synthetic</p>", subtype="html")
     (archive.archive_dir / "synthetic.eml").write_bytes(message.as_bytes())
     archive.db.get_email_by_id.return_value = ("synthetic", "synthetic.eml", None, None, None, None)
-    response = app.test_client().get("/email/synthetic?images=load")
+    response = app.test_client().get("/email/synthetic?images=load", headers={"Referer": "http://localhost/"})
     assert response.status_code == 200
     # Loaded remote content lifts the policy that blocks remote stylesheets.
     assert response.headers["Content-Security-Policy"].startswith(MESSAGE_CSP)

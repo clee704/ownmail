@@ -83,9 +83,7 @@ def register_downloads(app, archive, config_path):
             abort(415)
 
     def status_response(code=200):
-        response = jsonify(manager.snapshot())
-        response.headers["Cache-Control"] = "no-store"
-        return response, code
+        return jsonify(manager.snapshot()), code
 
     @app.get("/downloads")
     def download_status():

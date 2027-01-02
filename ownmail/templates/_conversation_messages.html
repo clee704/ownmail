@@ -5,7 +5,7 @@
 <div class="ownmail-conversation-actions">
     <span>{% if matching_count < messages | length %}{{ matching_count }} of {{ messages | length }} match{% else %}{{ messages | length }} message{{ '' if messages | length == 1 else 's' }}{% endif %}</span>
     {% if ids %}
-    <button type="button" data-message-action class="ownmail-button" data-ids="{{ ids | join(',') }}" data-on-server="{{ on_server }}" onclick="trashConversation(this)">Move whole conversation to trash</button>
+    <button type="button" data-message-action class="ownmail-button" data-ids="{{ ids | join(',') }}" data-on-server="{{ on_server }}" data-list-action="trash-conversation">Move whole conversation to trash</button>
     {% endif %}
 </div>
 <ul class="ownmail-conversation-messages">

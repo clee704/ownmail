@@ -168,6 +168,18 @@ def test_without_sign_in_nothing_changes(archive):
     assert response.status_code == 200 and "Sign out" not in response.text
 
 
+def test_open_page_recovers_from_the_earlier_csrf_cookie(browser, archive):
+    """A page from before an upgrade gets a new token and cookie, as its scripts ask for after a rejection."""
+    archive.trash_email.return_value = True
+    browser.client.delete_cookie("__Host-ownmail_csrf", domain=HOST)
+    browser.client.set_cookie("ownmail_csrf", "A" * 43, domain=HOST, secure=True)
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": "from before the upgrade"}
+    rejected = browser.request("POST", "/trash/msg1", headers)
+    assert (rejected.status_code, rejected.headers["X-CSRF-Rejected"]) == (403, "token")
+    headers["X-CSRF-Token"] = browser.request("GET", "/csrf-token").json["token"]
+    assert browser.request("POST", "/trash/msg1", headers).status_code == 204
+
+
 def test_sign_in_returns_to_the_page_asked_for(app, device):
     browser = Browser(app)
     for path in ("/search?q=a%26b+c&page=2", "/search?q=a%5Cb", "/search?q=%ED%95%9C%25", "/trash", "/a%3Fb%20%5C"):
@@ -439,7 +451,9 @@ def test_serve_command_requires_sign_in_until_it_is_stopped(tmp_path):
         assert get(host="127.0.0.1", **{"X-Forwarded-Host": HOST, "Forwarded": f"host={HOST}"})[0].status == 400
         response, page = get("/passkey")
         assert response.status == 200 and "Sign in with passkey" in page
-        assert re.search("ownmail_csrf=[^;]+; Secure; HttpOnly", response.headers["Set-Cookie"])
+        assert re.search(
+            "^__Host-ownmail_csrf=[^;]+; Secure; HttpOnly; Path=/; SameSite=Strict$", response.headers["Set-Cookie"]
+        )
         # Only the proxy's HTTPS origin is the reader's own, although the proxy sends plain HTTP.
         for scheme, reason in (("http", "origin"), ("https", "token")):
             response, _ = get("/passkey/sign-in", method="POST", Origin=f"{scheme}://{HOST}")

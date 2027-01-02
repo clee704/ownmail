@@ -177,11 +177,11 @@ def test_flag_named_uid_does_not_change_which_message_is_saved(archive):
     assert {key: raw for key, (raw, *_) in results.items()} == {"Work:1": _mail(1), "Work:2": _mail(2)}
 
 
-@pytest.mark.parametrize("label", ["&" * 20_000, "&-" * 10_000, "&a" * 10_000])
+@pytest.mark.parametrize("label", ["&" * 60_000, "&-" * 30_000, "&a" * 30_000], ids=["open", "closed", "letters"])
 def test_role_of_a_hostile_label_is_found_in_linear_time(label):
     start = time.perf_counter()
     assert roles.role_for_label(label, gmail=False) is None
-    assert time.perf_counter() - start < 0.05
+    assert time.perf_counter() - start < 4  # Linear work takes milliseconds, quadratic work longer than this
 
 
 @pytest.mark.parametrize("name", ["R&D-Trash", "&-A&D", "&2D0-", "&*-"])

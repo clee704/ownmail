@@ -70,7 +70,8 @@ sources:
     # Deprecated for downloads. Existing combinations of inbox and drafts
     # remain accepted, but none permits their capture. Trash and spam are
     # always excluded, and naming them here remains a configuration error.
-    # Legacy reconcile still uses these settings when reviewing owned mail.
+    # Legacy reconcile still uses these settings when reviewing owned mail,
+    # but never moves mail that has only an old Inbox or Drafts label.
     # exclude_roles:
     #   - inbox
     #   - drafts

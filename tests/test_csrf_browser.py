@@ -159,7 +159,7 @@ def serve(build, steps=None):
         current["app"].extensions["downloads"].stop()
 
 
-def run_browser(node, archive, config, sanitizer, assertions, *, conversations=False, steps=None):
+def run_browser(node, archive, config, sanitizer, assertions, *, conversations=False, steps=None, **options):
     def build(hosts):
         return create_app(
             archive,
@@ -167,6 +167,7 @@ def run_browser(node, archive, config, sanitizer, assertions, *, conversations=F
             sanitizer=sanitizer,
             allowed_hosts=hosts,
             conversations=conversations,
+            **options,
         )
 
     with serve(build, steps) as base:
@@ -241,6 +242,41 @@ def test_reader_actions_work_and_recover_after_restart(browser_node, spacing_san
     archive.permanently_delete_emails.assert_called_once_with(["msg1"])
     archive.set_local_labels.assert_called_once_with("msg1", ["Synthetic", "Kept"])
     assert load_yaml(config)["web"]["trusted_senders"] == []
+
+
+def test_link_in_a_message_cannot_load_remote_content(browser_node, spacing_sanitizer, archive, config):
+    """The sanitizer's rel=noreferrer tells a message's link from the reader's button, also after a reload."""
+    message = EmailMessage()
+    message["From"] = "Sender <sender@mail.example>"
+    message.set_content(
+        '<a href="https://fixture.test/">Link</a><img src="https://fixture.test/pixel.png" alt="">', subtype="html"
+    )
+    (archive.archive_dir / "msg1.eml").write_bytes(message.as_bytes())
+    run_browser(
+        browser_node,
+        archive,
+        config,
+        spacing_sanitizer,
+        """
+        const url = input.base + '/email/msg1?images=load';
+        await page.goto(input.base + '/email/msg1');
+        const link = message().getByRole('link', {name: 'Link'});
+        // The port is known only now. The sanitizer's other attributes stay as they are.
+        await link.evaluate((element, url) => { element.href = url; }, url);
+        const [opened] = await Promise.all([context.waitForEvent('page'), link.click()]);
+        await opened.waitForLoadState('load');
+        assert.equal(opened.url(), url);
+        const load = opened.locator('#load-images-btn');
+        assert.equal(await load.count(), 1);
+        const reload = async action => { await Promise.all([opened.waitForNavigation(), action()]); };
+        await reload(() => load.click());
+        assert.equal(new URL(opened.url()).searchParams.get('images'), 'load');
+        assert.equal(await load.count(), 0);
+        await reload(() => opened.reload());
+        assert.equal(await load.count(), 0);
+        """,
+        block_images=True,
+    )
 
 
 def test_noreferrer_message_form_sends_no_request(browser_node, archive, config):

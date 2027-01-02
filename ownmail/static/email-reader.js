@@ -208,8 +208,4 @@ function deleteForever(emailId) {
         var handler = handlers[button.dataset.readerAction];
         if (handler) button.addEventListener('click', function() { handler(actions.dataset.emailId); });
     });
-    var header = document.querySelector('.ownmail-email-detail > .ownmail-email-header');
-    header.querySelectorAll('[data-show-loading]').forEach(function(link) {
-        link.addEventListener('click', function(event) { showLoading(event); });
-    });
 })();

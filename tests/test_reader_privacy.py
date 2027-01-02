@@ -2,6 +2,7 @@
 
 import json
 import mimetypes
+import re
 import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock
@@ -40,25 +41,90 @@ def html_message(headers=b"", body=REMOTE_IMAGE):
 @pytest.mark.parametrize(
     ("path", "status", "policy"),
     [
-        ("/search", 200, None),
-        ("/", 302, None),
-        ("/settings", 200, None),
-        ("/raw/m", 200, None),
-        ("/download/m", 200, None),
-        ("/missing", 404, None),
-        ("/static/style.css", 200, None),
+        ("/search", 200, MESSAGE_CSP),
+        ("/", 302, MESSAGE_CSP),
+        ("/trash", 200, MESSAGE_CSP),
+        ("/settings", 200, MESSAGE_CSP),
+        ("/raw/m", 200, MESSAGE_CSP),
+        ("/download/m", 200, MESSAGE_CSP),
+        ("/missing", 404, MESSAGE_CSP),
+        ("/static/style.css", 200, MESSAGE_CSP),
         ("/email/m?images=load", 200, MESSAGE_CSP),
         ("/email/m?images=block", 200, IMAGE_BLOCKING_CSP),
         ("/print/m?images=load", 200, MESSAGE_CSP),
     ],
 )
-def test_responses_refuse_foreign_frames_and_referrers(reader, path, status, policy):
-    response = reader(html_message()).get(path)
+def test_responses_restrict_scripts_frames_and_referrers(reader, path, status, policy):
+    response = reader(html_message()).get(path, headers={"Referer": "http://localhost/"})
     assert response.status_code == status
-    expected = f"{policy}; {FRAME_CSP}" if policy else FRAME_CSP
-    assert response.headers.getlist("Content-Security-Policy") == [expected]
+    assert response.headers.getlist("Content-Security-Policy") == [f"{policy}; {FRAME_CSP}"]
     assert response.headers["Referrer-Policy"] == "same-origin"
     assert response.headers["X-Content-Type-Options"] == "nosniff"
+
+
+ATTACHMENT = b'Content-Type: application/zip\r\nContent-Disposition: attachment; filename="a.zip"\r\n\r\ndata'
+
+
+@pytest.mark.parametrize(
+    "path",
+    ["/", "/search", "/trash", "/settings", "/help", "/email/m", "/print/m", "/raw/m", "/download/m", "/attachment/m/0"]
+    + ["/downloads", "/csrf-token", "/manifest.webmanifest", "/missing"],
+)
+def test_responses_stay_out_of_caches_and_look_up_no_hosts(reader, path):
+    response = reader(ATTACHMENT).get(path)
+    assert response.status_code == {"/": 302, "/missing": 404}.get(path, 200)
+    assert response.headers.getlist("Cache-Control") == ["no-store"]
+    assert response.headers["X-DNS-Prefetch-Control"] == "off"
+
+
+def test_an_internal_error_stays_out_of_caches(reader):
+    client = reader(ATTACHMENT)
+    client.application.config["archive"].db.get_email_by_id.side_effect = RuntimeError
+    response = client.get("/raw/m")
+    assert response.status_code == 500
+    assert response.headers["Cache-Control"] == "no-store"
+
+
+@pytest.mark.parametrize("path", ["/static/style.css", "/favicon.ico"])
+def test_static_files_stay_cacheable(reader, path):
+    response = reader(ATTACHMENT).get(path)
+    assert response.status_code == 200
+    assert "no-store" not in response.headers.get("Cache-Control", "")
+
+
+def test_templates_have_no_inline_script():
+    """The script policy of every page would stop it. The sign-in page has a policy and a nonce of its own."""
+    templates = Path(__file__).parents[1] / "ownmail" / "templates"
+    checked = [path for path in templates.glob("*.html") if path.name != "passkey.html"]
+    assert len(checked) > 10
+    for path in checked:
+        source = path.read_text()
+        assert not re.findall(r"<script(?! src=| type=\"application/json\")", source), path.name
+        assert not re.findall(r"\son[a-z]+=", source), path.name
+
+
+@pytest.mark.parametrize("path", ["/email/m", "/print/m"])
+@pytest.mark.parametrize(
+    ("headers", "loads"),
+    [
+        ({"Referer": "http://localhost/email/m", "Sec-Fetch-Site": "same-origin"}, True),
+        ({"Referer": "http://localhost/email/m"}, True),  # A browser on plain HTTP
+        ({}, False),
+        ({"Sec-Fetch-Site": "none"}, False),  # The address bar or a mail program
+        ({"Sec-Fetch-Site": "same-origin"}, False),  # A link in a message, which has rel=noreferrer
+        ({"Referer": "https://other.test/", "Sec-Fetch-Site": "cross-site"}, False),
+        ({"Referer": "http://localhost:3000/", "Sec-Fetch-Site": "same-site"}, False),
+        ({"Referer": "http://[", "Sec-Fetch-Site": "cross-site"}, False),
+    ],
+)
+def test_only_the_reader_itself_can_load_remote_content(reader, path, headers, loads):
+    response = reader(html_message(), block_images=True).get(
+        f"{path}?images=load", headers={"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", **headers}
+    )
+    assert response.status_code == 200
+    assert response.headers["Content-Security-Policy"].startswith(MESSAGE_CSP if loads else IMAGE_BLOCKING_CSP)
+    if path == "/email/m":
+        assert bool(html.fromstring(response.data).xpath("//*[@id='load-images-btn']")) is not loads
 
 
 def test_scripts_and_stylesheets_ignore_the_types_the_system_registers(reader, monkeypatch):
@@ -77,7 +143,8 @@ def test_rejected_requests_refuse_foreign_frames(reader):
     rejected_post = client.post("/settings", headers={"Origin": "https://other.test"})
     assert (rejected_host.status_code, rejected_post.status_code) == (400, 403)
     for response in (rejected_host, rejected_post):
-        assert response.headers["Content-Security-Policy"] == FRAME_CSP
+        assert response.headers["Content-Security-Policy"] == f"{MESSAGE_CSP}; {FRAME_CSP}"
+        assert response.headers["Cache-Control"] == "no-store"
 
 
 def test_inline_attachment_keeps_its_sandbox(reader):
@@ -166,7 +233,7 @@ def test_trusted_sender_without_a_dmarc_pass_waits_for_a_click(reader, headers):
     client = reader(html_message(headers), block_images=True, trusted_senders=["sender@example.com"])
     for path in ("/email/m", "/print/m"):
         assert client.get(path).headers["Content-Security-Policy"].startswith(IMAGE_BLOCKING_CSP)
-        loaded = client.get(f"{path}?images=load")
+        loaded = client.get(f"{path}?images=load", headers={"Referer": "http://localhost/"})
         assert loaded.headers["Content-Security-Policy"].startswith(MESSAGE_CSP)
     assert "address is not verified" in client.get("/email/m").get_data(as_text=True)
 

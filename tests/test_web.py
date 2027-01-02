@@ -597,7 +597,7 @@ class TestAttachmentDisposition:
         r = client.get("/attachment/msg1/0")
         assert r.headers["Content-Disposition"].startswith("attachment")
         assert r.headers["Content-Type"] == "application/octet-stream"
-        assert r.headers["Content-Security-Policy"] == "frame-ancestors 'self'"
+        assert r.headers["Content-Security-Policy"] == "script-src 'self'; frame-ancestors 'self'"
 
     def test_html_attachment_is_never_inline(self, tmp_path):
         """An HTML attachment must not render on the archive's origin."""
@@ -631,7 +631,7 @@ class TestAttachmentDisposition:
         assert r.data == b"%PDF-1.4\n\x00\x01\x02\xff"
         assert r.headers["Content-Disposition"].startswith("attachment")
         assert r.headers["Content-Type"] == "application/octet-stream"
-        assert r.headers["Content-Security-Policy"] == "frame-ancestors 'self'"
+        assert r.headers["Content-Security-Policy"] == "script-src 'self'; frame-ancestors 'self'"
 
     def test_text_keeps_a_declared_charset(self, tmp_path):
         """A charset codecs recognizes is passed through, exactly once."""
@@ -2719,8 +2719,9 @@ class TestRawAndDownloadRoutes:
         self._store(archive, self.HTML_EML)
         app = create_test_app(archive, block_images=True, trusted_senders=trusted)
         with app.test_client() as client:
-            reader = client.get("/email/id1" + query)
-            response = client.get("/print/id1" + query)
+            headers = {"Referer": "http://localhost/email/id1"}
+            reader = client.get("/email/id1" + query, headers=headers)
+            response = client.get("/print/id1" + query, headers=headers)
         assert response.status_code == 200
         assert response.headers["Content-Security-Policy"] == reader.headers["Content-Security-Policy"]
         assert response.headers["Content-Security-Policy"].startswith(IMAGE_BLOCKING_CSP if blocked else MESSAGE_CSP)

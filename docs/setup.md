@@ -261,7 +261,8 @@ settings. Every other request method needs both of these, or it gets
   `csrf_token` form field. It is tied to an `ownmail_csrf` cookie that holds a
   random value, is `HttpOnly` and `SameSite=Strict`, and lasts until the
   browser closes. The cookie has no `Domain`, so other host names never get
-  it, but browsers send it to every port on the same host.
+  it, but browsers send it to every port on the same host. With sign-in on, it
+  is named `__Host-ownmail_csrf`, which browsers let no other host name set.
 
 The allowed origin is the one the request was sent to: its scheme and its
 `Host`, such as `http://localhost:8080` when you open that address. Another
@@ -287,8 +288,8 @@ similar headers are ignored.
 
 The cookie is `Secure` when the request uses HTTPS, or when its `Host` names a
 configured `https://` origin, as it does behind a proxy that forwards the
-browser's `Host`. Pages and responses that contain a token are sent with
-`Cache-Control: no-store`.
+browser's `Host`. Everything except ownmail's own scripts, styles and icons is
+sent with `Cache-Control: no-store`, so the browser's cache keeps no mail.
 
 Tokens are signed with a key created when the server starts and never saved,
 so a restart, including a `--reload` restart, expires the tokens in open pages.
@@ -298,9 +299,20 @@ submitted Settings form shows "This page expired" instead; reload the page and
 submit again. Following a link to ownmail from another site replaces the
 cookie, which expires other open pages the same way.
 
-There is no way for scripts, `curl`, or other clients without a browser to make
-these changes, because ownmail has no API credential. The `ownmail`
-commands work on the archive directly and do not need the web server.
+These checks protect your browser from other websites. They do not identify the
+client: a script or `curl` can ask `GET /csrf-token` for a token and send any
+`Origin`. Without [sign-in](#passkey-sign-in), every account and every program
+that can reach the port, including all of them on the serving computer, can read
+and change the archive while the server runs. Sign-in is the way to keep them
+out. The `ownmail` commands work on the archive directly and do not need the web
+server.
+
+Without sign-in, the server also refuses what another website's page requests in
+the background, such as an image, a script or a frame, with `403 Forbidden`.
+Links to the reader still open. This relies on the `Sec-Fetch-Site` header, which
+browsers send over HTTPS and to this computer. Over plain HTTP from another
+device the header is missing, and such requests pass; the other website still
+cannot read the answers.
 
 ### Passkey sign-in
 
@@ -400,6 +412,7 @@ enabled by default. It stops every request a message makes for remote images,
 fonts, audio, and video, including CSS and responsive images and fonts from
 services such as Google Fonts. Use **Load remote content** to reload one message
 with its remote content, or **Always trust this sender** to remember a sender. A
+link to the message from a mail or another website never loads it. A
 trusted sender's remote content loads by itself only when your mail server
 recorded a DMARC pass for the sender's domain. Without one the address could be
 forged, so the message waits for **Load remote content**. Ownmail reads the

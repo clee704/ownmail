@@ -1419,9 +1419,10 @@ Examples:
         description=(
             "Sweep the archive against each source's configured download filter and "
             "report the mail it would no longer admit — mail archived before ownmail "
-            "could recognize a trash folder, or before you narrowed 'exclude_roles'. "
-            "Reports only; --apply moves them to ownmail's bin, where they stay on "
-            "disk and restorable until you empty it."
+            "could recognize a trash folder, or before you added a folder to "
+            "'exclude_folders'. Mail with only an old Inbox or Drafts label is counted "
+            "and never moved, and mail with a real label stays too. Reports only; --apply moves "
+            "the mail under 'Would move' to ownmail's bin, where you can restore it for 30 days."
         ),
     )
     reconcile_parser.add_argument(
