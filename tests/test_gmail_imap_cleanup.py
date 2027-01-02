@@ -111,6 +111,9 @@ class Gmail(Mailbox):
             if number not in self.folders[self.selected]:
                 continue
             message = self._message(number)
+            if fields == "(UID RFC822.SIZE)":
+                rows.append(f"1 (UID {number} RFC822.SIZE {len(message.raw)})".encode())
+                continue
             assert "X-GM-MSGID X-GM-THRID X-GM-LABELS" in fields
             labels = " ".join('"' + label.replace("\\", "\\\\") + '"' for label in sorted(message.labels))
             row = (
