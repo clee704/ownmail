@@ -67,9 +67,8 @@ def signed_in_address(service) -> str | None:
     return address if isinstance(address, str) and address else None
 
 
-def account_problem(service, account: str) -> str | None:
-    """Say what is wrong if a service is signed in to another account."""
-    address = signed_in_address(service)
+def account_problem(address: str | None, account: str) -> str | None:
+    """Say what is wrong with the address that Gmail gave for a sign-in to an account."""
     if address is None:
         return f"Gmail did not say whether this is {account}"
     if address.casefold() != account.casefold():
@@ -79,7 +78,7 @@ def account_problem(service, account: str) -> str | None:
 
 def _service_for_account(provider, creds):
     service = build("gmail", "v1", credentials=creds)
-    problem = account_problem(service, provider.account)
+    problem = account_problem(signed_in_address(service), provider.account)
     if problem:
         raise _reauthorize(
             provider, f"Cleanup authorization belongs to a different or unverified Gmail account. {problem}"

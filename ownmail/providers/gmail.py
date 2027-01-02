@@ -224,7 +224,7 @@ class GmailProvider(EmailProvider):
     def verify_cleanup_account(self) -> None:
         """Verify the current account without changing credentials or consent."""
         try:
-            if cleanup_auth.account_problem(self._service, self.account):
+            if cleanup_auth.account_problem(cleanup_auth.signed_in_address(self._service), self.account):
                 raise LiveLookupError("Gmail cleanup account could not be verified")
         except LiveLookupError:
             raise
@@ -468,12 +468,14 @@ class GmailProvider(EmailProvider):
             raise LiveLookupError(f"{problem}. Run the command again to retry.") from None
         try:
             with _lost_connection(creds):
-                problem = cleanup_auth.account_problem(build("gmail", "v1", credentials=creds), self._account)
+                address = cleanup_auth.signed_in_address(build("gmail", "v1", credentials=creds))
         except RefreshError:
             raise LiveLookupError(
                 "Google did not accept the new sign-in, so it was not saved. Run the command again to retry."
             ) from None
-        if problem:
+        if address is None:
+            raise ConnectionLost(_NO_ANSWER)
+        if problem := cleanup_auth.account_problem(address, self._account):
             raise LiveLookupError(
                 f"The sign-in was not saved. {problem}. Run the command again and choose the configured account."
             )

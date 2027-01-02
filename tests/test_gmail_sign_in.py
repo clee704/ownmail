@@ -203,15 +203,24 @@ def test_a_gmail_error_that_repeats_the_token_is_not_shown(sign_in, capsys):
     assert_no_secret(capsys, failure)
 
 
-@pytest.mark.parametrize("profile", [{"emailAddress": "other@example.com"}, {"emailAddress": ""}, {}, None])
-def test_consent_by_another_account_is_not_saved(sign_in, profile):
-    refuse(sign_in, "stored", profile)
+def test_consent_by_another_account_is_not_saved(sign_in):
+    refuse(sign_in, "stored", {"emailAddress": "other@example.com"})
 
     with pytest.raises(LiveLookupError, match="The sign-in was not saved") as refused:
         sign_in.provider.authenticate()
 
     assert ACCOUNT in str(refused.value)
-    assert ((profile or {}).get("emailAddress") or "") in str(refused.value)
+    assert "other@example.com" in str(refused.value)
+    sign_in.keychain.save_gmail_token.assert_not_called()
+
+
+@pytest.mark.parametrize("profile", [{"emailAddress": ""}, {}, None, "<html>"])
+def test_consent_is_not_saved_when_gmail_names_no_account(sign_in, profile):
+    refuse(sign_in, "stored", profile)
+
+    with pytest.raises(ConnectionLost):
+        sign_in.provider.authenticate()
+
     sign_in.keychain.save_gmail_token.assert_not_called()
 
 
