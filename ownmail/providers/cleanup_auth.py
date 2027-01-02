@@ -14,8 +14,10 @@ from googleapiclient.discovery import build
 
 from ownmail.credential_file import STORE_ERRORS
 from ownmail.live import LiveLookupError
+from ownmail.terminal import printable
 
 CLEANUP_SCOPES = ("https://www.googleapis.com/auth/gmail.modify",)
+CONSENT_SECONDS = 300  # How long a sign-in waits for the browser
 
 
 @contextmanager
@@ -58,12 +60,29 @@ def _validate_credentials(creds):
         raise ValueError("Unknown cleanup expiry")
 
 
-def _service_for_account(provider, creds):
-    service = build("gmail", "v1", credentials=creds)
+def signed_in_address(service) -> str | None:
+    """Ask Gmail which account a service is signed in to. None means that the answer does not say."""
     profile = service.users().getProfile(userId="me", fields="emailAddress").execute()
     address = profile.get("emailAddress") if isinstance(profile, dict) else None
-    if not isinstance(address, str) or not address or address.casefold() != provider.account.casefold():
-        raise _reauthorize(provider, "Cleanup authorization belongs to a different or unverified Gmail account")
+    return address if isinstance(address, str) and address else None
+
+
+def account_problem(address: str | None, account: str) -> str | None:
+    """Say what is wrong with the address that Gmail gave for a sign-in to an account."""
+    if address is None:
+        return f"Gmail did not say whether this is {account}"
+    if address.casefold() != account.casefold():
+        return f"Gmail shows the account as {printable(address)}, and the configured account is {account}"
+    return None
+
+
+def _service_for_account(provider, creds):
+    service = build("gmail", "v1", credentials=creds)
+    problem = account_problem(signed_in_address(service), provider.account)
+    if problem:
+        raise _reauthorize(
+            provider, f"Cleanup authorization belongs to a different or unverified Gmail account. {problem}"
+        )
     # A service request can refresh credentials after an authentication failure.
     _validate_credentials(creds)
     if not creds.valid:
@@ -88,7 +107,7 @@ def authorize(provider) -> None:
             returned = flow.run_local_server(
                 host="127.0.0.1",
                 port=0,
-                timeout_seconds=300,
+                timeout_seconds=CONSENT_SECONDS,
                 authorization_prompt_message=None,
                 success_message="Authorization response received. Return to ownmail.",
                 login_hint=provider.account,
