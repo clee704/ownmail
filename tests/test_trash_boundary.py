@@ -633,8 +633,8 @@ def test_a_start_reports_an_expiry_that_stopped(archive, monkeypatch, capsys, st
     if start == "serve":
         create_test_app(archive)
     else:
-        # A source without a credential is skipped before any connection.
-        cmd_download(archive, {"sources": [{"name": "work", "type": "gmail_api", "account": "a@example.com"}]})
+        # A source of an unknown type is skipped before any connection or saved password
+        cmd_download(archive, {"sources": [{"name": "work", "type": "unknown", "account": "a@example.com"}]})
     assert "Could not finish deleting expired mail from trash: database is locked" in capsys.readouterr().out
 
 
