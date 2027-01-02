@@ -446,6 +446,7 @@ def test_cleanup_stops_when_the_server_announces_a_rebuilt_folder(
         (b"* ok [uidnext 7] next", "UIDNEXT", b"7"),
         (b"* No [Alert] Look at this", "ALERT", b""),
         (b"TAG ok [UidValidity 11] done", "UIDVALIDITY", b"11"),
+        (b"* status [Work]/Mail (MESSAGES 3)", "STATUS", b"[Work]/Mail (MESSAGES 3)"),  # A folder name
     ],
 )
 def test_names_in_small_letters_are_read(server_for, authority, provider_for, line, name, value):

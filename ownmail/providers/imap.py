@@ -68,7 +68,7 @@ def _close_socket(conn: imaplib.IMAP4) -> None:
 # Where imaplib keeps warnings that are not under NO
 _WARNINGS = ("BAD", "CORRUPTION")
 # The name of an answer and of the code in it, also in the line that ends a command
-_NAMES = re.compile(rb"(?:\*(?: [0-9]+)?|[A-Z]+[0-9]+) [A-Za-z-]+(?: \[[A-Za-z-]+)?")
+_NAMES = re.compile(rb"(?i)(?:\*(?: [0-9]+)?|[A-Z]+[0-9]+) (?:(?:OK|NO|BAD|BYE|PREAUTH) \[)?[A-Z-]+")
 
 
 def _request(name: str):
