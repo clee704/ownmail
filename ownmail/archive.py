@@ -34,7 +34,6 @@ from ownmail.download_progress import DownloadProgress
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
 from ownmail.providers.base import ConnectionLost, EmailProvider, split_batches
-from ownmail.providers.live_imap import saved_locator
 from ownmail.terminal import printable
 from ownmail.threads import refresh_threads
 
@@ -440,13 +439,13 @@ class EmailArchive:
         excluded = frozenset(source.get("exclude_labels", ()))
         return [label for label in labels if label not in excluded]
 
-    def uid_validity(self, account: str, conn: sqlite3.Connection | None = None) -> dict[str, str]:
-        """The UIDVALIDITY that the short "folder:uid" IDs of each IMAP folder belong to, or "" if scan cannot tell."""
-        stored = self.db.get_sync_state(account, "uid_validity", conn)
+    def uid_validity(self, account: str) -> dict[str, str]:
+        """The UIDVALIDITY that the short "folder:uid" IDs of each IMAP folder belong to."""
+        stored = self.db.get_sync_state(account, "uid_validity")
         if stored:
             return json.loads(stored)
         # Earlier versions kept it only with the position of the last download
-        cursor = capture.load(self.db.get_sync_state(account, "sync_state", conn)).cursor
+        cursor = capture.load(self.db.get_sync_state(account, "sync_state")).cursor
         try:
             folders = json.loads(cursor or "{}")
             return {name: state["uidvalidity"] for name, state in folders.items() if state.get("uidvalidity")}
@@ -1096,8 +1095,8 @@ class EmailArchive:
                 with closing(conn):
                     conn.commit()
 
-    def _confirmed_copy(self, filepath: Path, raw_data: bytes, metadata: dict | None):
-        """The server identity that prepare-cleanup confirmed for a file, or None if cleanup would not accept it."""
+    def _confirmed_identity(self, filepath: Path, raw_data: bytes, metadata: dict | None) -> tuple[str, str] | None:
+        """The ID and account that prepare-cleanup confirmed for a file, or None if cleanup would not accept them."""
         from ownmail.cleanup_verify import CleanupHold, verify_unindexed
 
         proof = metadata.get("confirmed") if metadata else None
@@ -1106,38 +1105,10 @@ class EmailArchive:
             return None
         filename = str(filepath.relative_to(self.archive_dir))
         try:
-            return verify_unindexed(self.archive_dir, source, filename, hashlib.sha256(raw_data).hexdigest(), proof)
+            owned = verify_unindexed(self.archive_dir, source, filename, hashlib.sha256(raw_data).hexdigest(), proof)
         except CleanupHold:
             return None
-
-    def _confirmed_provider_id(self, confirmed, conn: sqlite3.Connection) -> str | None:
-        """The ID to register a confirmed message under, or None if downloads can use it for another message.
-
-        A short "folder:uid" ID can belong to another message once the folder is
-        rebuilt or replaced, and a download skips the IDs that the index has.
-        """
-        locator = saved_locator(confirmed.saved_id)
-        if locator is None:  # Gmail's API
-            return confirmed.saved_id
-        folder, validity, uid = locator
-        known = self.uid_validity(confirmed.account, conn).get(folder)
-        if validity is None:
-            return None if known else confirmed.saved_id
-        return f"{folder}:{uid}" if validity == known and not confirmed.moved else confirmed.saved_id
-
-    def _keep_short_ids_apart(self, confirmed, conn: sqlite3.Connection) -> None:
-        """Make downloads add the UIDVALIDITY to their IDs in the folder of a restored IMAP message.
-
-        What the restored short IDs of the folder belong to is unknown, and the
-        others have the UIDVALIDITY.
-        """
-        locator = saved_locator(confirmed.saved_id)
-        if locator:
-            uid_validity = {locator[0]: "", **self.uid_validity(confirmed.account, conn)}
-            conn.execute(
-                "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?, ?)",
-                (f"{confirmed.account}/uid_validity", json.dumps(uid_validity)),
-            )
+        return owned.saved_id, owned.account
 
     def register_scanned_email(
         self,
@@ -1188,37 +1159,38 @@ class EmailArchive:
             provider_id = self._local_provider_id(email_msg, raw_data)
             if not account:
                 account = self._derive_account_from_from_header(email_msg)
-            confirmed = self._confirmed_copy(filepath, raw_data, metadata)
+            confirmed = self._confirmed_identity(filepath, raw_data, metadata)
 
         should_close = conn is None
         if conn is None:
             conn = sqlite3.connect(self.db.db_path)
 
-        def untracked_identity() -> tuple[str | None, str, bool]:
-            """The ID, None for a duplicate, with its account and whether both are the confirmed ones."""
-            confirmed_id = self._confirmed_provider_id(confirmed, conn) if confirmed else None
-            if confirmed_id:
-                untracked_id = self._untracked_provider_id(conn, confirmed_id, confirmed.account, raw_data)
-                if untracked_id in (None, confirmed_id):
-                    return untracked_id, confirmed.account, True
-            return self._untracked_provider_id(conn, provider_id, account, raw_data), account, False
+        def untracked_identity() -> tuple[str | None, str]:
+            """The ID, or None if the archive has a copy, and its account."""
+            if confirmed:
+                row = conn.execute(
+                    "SELECT content_hash FROM emails WHERE provider_id = ? AND account = ?", confirmed
+                ).fetchone()
+                if row is None:
+                    return confirmed
+                if row[0] == hashlib.sha256(raw_data).hexdigest():
+                    return None, account
+            return self._untracked_provider_id(conn, provider_id, account, raw_data), account
 
         try:
-            untracked_id, registered_account, restored = untracked_identity()
+            untracked_id, untracked_account = untracked_identity()
             parsed = None
             if (untracked_id or provenance) and not self._has_entry(filepath, conn):
                 parsed = self._parse_for_index(raw_data, filepath, conn, attachments)
             if not conn.in_transaction and untracked_id:
                 conn.execute("BEGIN IMMEDIATE")  # Wait for a command that is still saving the file
-                untracked_id, registered_account, restored = untracked_identity()
+                untracked_id, untracked_account = untracked_identity()
             if self._has_entry(filepath, conn):
                 return "duplicate"
             if not provenance:
                 if not untracked_id:
                     return "duplicate"
-                provider_id, account = untracked_id, registered_account
-                if restored:
-                    self._keep_short_ids_apart(confirmed, conn)
+                provider_id, account = untracked_id, untracked_account
             return self._register_and_index(
                 filepath, raw_data, provider_id, account, conn, fallback_date=fallback_date, parsed=parsed
             )

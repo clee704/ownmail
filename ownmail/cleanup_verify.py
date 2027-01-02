@@ -12,6 +12,7 @@ from contextlib import closing
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
+from ownmail.credential_file import _OPEN_FLAGS
 from ownmail.database import ArchiveDatabase
 from ownmail.live_sync import capture_provenance
 from ownmail.providers import live_imap
@@ -80,8 +81,7 @@ def _regular(path: Path):
 
 def _read_regular(path: Path) -> bytes:
     before = _regular(path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-    with os.fdopen(fd, "rb") as stream:
+    with open(path, "rb", opener=lambda _, flags: os.open(path, flags | _OPEN_FLAGS)) as stream:
         opened = os.fstat(stream.fileno())
         if opened != before:
             raise CleanupHold("Owned file changed while opening it")
@@ -262,13 +262,13 @@ def verify_local(archive_root: Path, source: dict, email_id: str, *, db_path: Pa
 def verify_unindexed(archive_root: Path, source: dict, filename: str, content_hash: str, proof: dict) -> VerifiedCopy:
     """Check a file that has no index entry as verify_local would with the ID that its proof names.
 
-    The proof of an IMAP message that was not moved does not tell whether the download
-    saved a UIDVALIDITY. The copy then has the ID with one.
+    An IMAP message gets its ID with the UIDVALIDITY, so the ID cannot name another message.
+    A proof with moved_from is refused: nothing else shows that its older ID is right.
     """
     _, account = _source(source)
     try:
-        saved_id = proof.get("moved_from", proof.get("provider_id"))
-        if "moved_from" not in proof and source.get("type") == "imap":
+        saved_id = proof.get("provider_id")
+        if source.get("type") == "imap":
             saved_id = live_imap.composite_id(saved_id)
         email_id = ArchiveDatabase.make_email_id(account, saved_id)
         return _verify_entry(

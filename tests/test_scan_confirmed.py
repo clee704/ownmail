@@ -1,5 +1,7 @@
 """scan restores the server identity that prepare-cleanup confirmed for an older message."""
 
+import hashlib
+import os
 import sqlite3
 from contextlib import closing
 
@@ -75,7 +77,7 @@ def test_unconfirmed_message_is_still_registered_as_local(tmp_path):
         ("identity", "gmail:1"),
         ("content_hash", "0" * 64),
         ("labels_complete", False),
-        ("moved_from", "0"),
+        ("moved_from", "abc123"),
     ],
 )
 def test_confirmation_that_cleanup_would_refuse_is_ignored(confirmed, field, value):
@@ -108,16 +110,18 @@ def test_confirmation_for_another_file_or_configuration_is_ignored(confirmed, ch
     assert provider_id.startswith("local:")
 
 
-def test_two_messages_with_the_same_confirmed_id_are_both_kept(confirmed):
+@pytest.mark.parametrize("difference", ["contents", "Message-ID"])
+def test_two_messages_with_the_same_confirmed_id_are_both_kept(confirmed, difference):
     archive, server, path = confirmed
-    raw = b"Subject: Another\nFrom: sender@example.test\n\nAnother body"
+    raw = path.read_bytes()
+    if difference == "contents":
+        raw = b"Subject: Another\nFrom: sender@example.test\n\nAnother body"
+    else:
+        raw = raw.replace(b"<0@example.test>", b"<another@example.test>")
+    assert raw != path.read_bytes()
     _, other = save_legacy(archive, server, "1", raw=raw)
-    proof = sidecar.read_metadata(path)["confirmed"]
-    with closing(sqlite3.connect(archive.db.db_path)) as conn:
-        (content_hash,) = conn.execute("SELECT content_hash FROM emails WHERE provider_id = '1'").fetchone()
-    sidecar.write_metadata(
-        other, {**sidecar.read_metadata(other), "confirmed": {**proof, "content_hash": content_hash}}
-    )
+    proof = {**sidecar.read_metadata(path)["confirmed"], "content_hash": hashlib.sha256(raw).hexdigest()}
+    sidecar.write_metadata(other, {**sidecar.read_metadata(other), "confirmed": proof})
 
     archive = rescan(archive, source(server))
 
@@ -125,6 +129,12 @@ def test_two_messages_with_the_same_confirmed_id_are_both_kept(confirmed):
     found = {filename: (account, provider_id) for account, provider_id, filename in rows(archive)}
     assert found[first] == (server.account, "0")
     assert found[second][1].startswith("local:")
+
+
+def test_scan_works_without_the_flag_that_refuses_links(confirmed, monkeypatch):
+    archive, server, path = confirmed
+    monkeypatch.delattr(os, "O_NOFOLLOW")  # As on Windows
+    assert rows(rescan(archive, source(server))) == [(server.account, "0", name(archive, path))]
 
 
 def test_copied_file_with_its_sidecar_is_a_duplicate(confirmed):
@@ -165,90 +175,49 @@ def rescan_imap(archive, mailbox):
 
 
 def download(archive, mailbox):
-    """Run a download that saves all mail, and return the folders and UIDs that it fetched in full."""
-    mailbox.commands.clear()
+    """Run a download that saves all mail."""
     assert archive.backup(connect(mailbox))["error_count"] == 0
-    return [
-        (command[1], uid)
-        for command in mailbox.commands
-        if command[0] == "fetch" and "HEADER.FIELDS" not in command[3] and "BODY" in command[3]
-        for uid in command[2].split(",")
-    ]
+
+
+def contents(archive):
+    """The message files in the index."""
+    return sorted((archive.archive_dir / filename).read_bytes() for _, _, filename in rows(archive))
 
 
 @pytest.mark.parametrize("saved", ["{}:{}", "{}:{}@10"])
-def test_imap_messages_are_restored_without_another_download(tmp_path, mailbox, saved):
+def test_imap_message_is_restored_and_not_stored_twice(tmp_path, mailbox, saved):
     archive = EmailArchive(tmp_path / "archive")
-    older(archive, mailbox, "older", saved)
-    older(archive, mailbox, "sent", saved, folder="Sent")
-    assert prepare_imap(archive, mailbox) == 2
-
-    archive = rescan_imap(archive, mailbox)
-    assert [account for account, _, _ in rows(archive)] == [IMAP_ACCOUNT] * 2
-    new = mailbox.add("Archive", mail("new"))
-
-    assert download(archive, mailbox) == [("Archive", str(new))]
-    assert clean(archive, mailbox)[0]["trashed"] == 2
-
-
-def test_imap_message_that_was_moved_keeps_the_id_from_its_download(tmp_path, mailbox):
-    archive = EmailArchive(tmp_path / "archive")
-    path = older(archive, mailbox, "older")
-    before = rows(archive)
-    refile(mailbox)
+    path = older(archive, mailbox, "older", saved)
     assert prepare_imap(archive, mailbox) == 1
 
     archive = rescan_imap(archive, mailbox)
 
-    assert rows(archive) == before == [(IMAP_ACCOUNT, "Archive:1", name(archive, path))]
-    assert clean(archive, mailbox)[1] == [("trashed", None)]
+    assert rows(archive) == [(IMAP_ACCOUNT, "Archive:1@10", name(archive, path))]
+    mailbox.add("Archive", mail("new"))
+    download(archive, mailbox)
+    assert contents(archive) == sorted([mail("older"), mail("new")])
+    assert clean(archive, mailbox)[0]["trashed"] == 1
 
 
-@pytest.mark.parametrize("moved", [False, True])
-def test_restored_imap_id_does_not_hide_new_mail_in_a_rebuilt_folder(tmp_path, mailbox, moved):
+def test_restored_imap_id_does_not_hide_new_mail_in_a_rebuilt_folder(tmp_path, mailbox):
     archive = EmailArchive(tmp_path / "archive")
     older(archive, mailbox, "older")
-    if moved:
-        refile(mailbox)
     assert prepare_imap(archive, mailbox) == 1
     archive = rescan_imap(archive, mailbox)
     mailbox.folders["Archive"] = {1: (mail("new"), set())}
     mailbox.validity["Archive"] = "11"
-
-    assert ("Archive", "1") in download(archive, mailbox)
-    assert mail("new") in [(archive.archive_dir / filename).read_bytes() for _, _, filename in rows(archive)]
-
-
-@pytest.mark.parametrize("names", [("a", "b"), ("b", "a")])
-def test_moved_and_new_message_with_the_same_folder_and_uid_are_both_restored(tmp_path, mailbox, names):
-    archive = EmailArchive(tmp_path / "archive")
-    moved = older(archive, mailbox, "older")
-    refile(mailbox)
-    assert prepare_imap(archive, mailbox) == 1
-    mailbox.validity["Archive"] = "11"
-    mailbox.last_uid, mailbox.folders["Archive"] = 0, {1: (mail("new"), set())}
-    new = save_legacy(archive, connect(mailbox), "Archive:1@11", labels=("Archive",), raw=mail("new"))[1]
-    assert prepare_imap(archive, mailbox) == 1
-    for path, stem in zip((moved, new), names):  # scan reads the files in the order of their names
-        for file in (path, sidecar.sidecar_path(path)):
-            file.rename(file.with_stem(stem))
-
-    archive = rescan_imap(archive, mailbox)
-
-    assert [row[:2] for row in rows(archive)] == [(IMAP_ACCOUNT, "Archive:1"), (IMAP_ACCOUNT, "Archive:1@11")]
-
-
-def test_moved_message_stays_local_if_a_download_can_have_reused_its_id(tmp_path, mailbox):
-    archive = EmailArchive(tmp_path / "archive")
-    path = older(archive, mailbox, "older")
-    refile(mailbox)
-    assert prepare_imap(archive, mailbox) == 1
-    archive.db.db_path.unlink()
-    archive = EmailArchive(archive.archive_dir, {"sources": [imap_source(connect(mailbox))]})
-    mailbox.add("Archive", mail("new"))
     download(archive, mailbox)
+    assert contents(archive) == sorted([mail("older"), mail("new")])
 
-    archive.scan_archive()
 
-    (provider_id,) = [provider_id for _, provider_id, filename in rows(archive) if filename == name(archive, path)]
+@pytest.mark.parametrize("saved", ["{}:{}", "{}:{}@10"])
+def test_imap_message_that_was_moved_is_registered_as_local(tmp_path, mailbox, saved):
+    archive = EmailArchive(tmp_path / "archive")
+    older(archive, mailbox, "older", saved)
+    refile(mailbox)
+    assert prepare_imap(archive, mailbox) == 1
+    archive = rescan_imap(archive, mailbox)
+    ((account, provider_id, _),) = rows(archive)
+    assert account != IMAP_ACCOUNT
     assert provider_id.startswith("local:")
+    assert clean(archive, mailbox)[0]["trashed"] == 0

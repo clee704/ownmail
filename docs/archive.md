@@ -674,8 +674,12 @@ Newer captures record them, and `prepare-cleanup` adds them to an older message 
 it [confirms](#confirming-older-messages). A confirmation counts only if
 `cleanup` would accept it: the source and account are in `config.yaml`, and the file is
 in the folder of that source and has the confirmed contents. Any other message gets a
-local ID and the account from `--account` or its From header. So does a message whose
-confirmed ID another message in the index already has; cleanup then holds it.
+local ID and the account from `--account` or its From header, and cleanup holds it. So
+does a message whose confirmed ID another message in the index already has, and a
+message that `prepare-cleanup` confirmed in
+[another folder](#messages-that-were-moved-to-another-folder) than the one it was
+downloaded from. After a lost index, the next IMAP download can fetch a restored message
+again, but it then finds the saved copy and stores no second one.
 
 After an interrupted import, run the same command again. It uses the files that
 are already saved and leaves no extra copies.
