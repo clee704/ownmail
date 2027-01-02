@@ -2540,6 +2540,8 @@ class _MailboxServer:
         self.opens = {}  # Folder -> how many times it opens before it is refused
         self.unsearchable = {}  # Folder -> start of the search criteria that fail there
         self.search_status = "NO"  # Of a search that fails
+        self.headerless = {}  # Folder -> UIDs whose headers are refused
+        self.header_status = "NO"  # Of that answer
         self.selected = None
         self.uidvalidity = {}  # "7" for a folder that is not named here; a list has one value for each SELECT
         self.all_mail = None
@@ -2595,6 +2597,10 @@ class _MailboxServer:
             return "OK", data
         if args[1] == "(UID RFC822.SIZE)":
             return "OK", [b"1 (UID %d RFC822.SIZE %d)" % (uid, len(mail[uid])) for uid in map(int, args[0].split(","))]
+        if not self.headerless.get(self.selected, set()).isdisjoint(map(int, args[0].split(","))):
+            if self.header_status == "BAD":  # imaplib raises this one
+                raise imaplib.IMAP4.error("UID command error: BAD [b'Fetch failed']")
+            return "NO", [b"Fetch failed"]
         data = []
         for uid in map(int, args[0].split(",")):
             head = mail[uid].partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
@@ -2865,6 +2871,35 @@ class TestImapRebuiltFolder:
         with closing(sqlite3.connect(archive.db.db_path)) as conn:
             assert sorted(label for (label,) in conn.execute("SELECT label FROM email_labels")) == expected
 
+    @pytest.mark.parametrize("status", ["NO", "BAD"])
+    @pytest.mark.parametrize("refused", [{1, 2}, {2}], ids=["in full", "one batch"])
+    def test_relabel_keeps_the_label_of_a_folder_whose_headers_are_refused(
+        self, archive, capsys, monkeypatch, refused, status
+    ):
+        monkeypatch.setattr("ownmail.providers.imap.FETCH_BATCH_SIZE", 1)
+        server = _MailboxServer(
+            {"Home": {1: self.OLD_1, 2: self.OLD_2}, "Left": {1: self.OLD_2}, "Work": {1: self.OLD_1, 2: self.OLD_2}}
+        )
+        self._backup(archive, server)
+        archive.config = self.CONFIG
+        server.folders["Left"] = {}  # The scan can see that this label is out of date
+        server.headerless, server.header_status = {"Work": refused}, status
+        provider = _imap_provider(server, host="imap.example.com")
+        capsys.readouterr()
+
+        with (
+            patch("ownmail.providers.imap.ImapProvider", return_value=provider),
+            patch.object(provider, "authenticate"),
+            patch.object(provider, "close"),
+        ):
+            commands.cmd_relabel(archive, "imap", strategy="server", apply=True)
+
+        out = capsys.readouterr().out
+        assert out.count("Could not check Work: the server refused to send message headers") == 1
+        assert "? Could not check: Work (existing labels kept)\n" in out
+        labels = [sorted(sidecar.read_labels(path)) for path in archive.archive_dir.rglob("*.eml")]
+        assert labels == [["Home", "Work"]] * 2
+
     def test_sync_check_reports_a_message_with_a_reused_uid(self, rebuilt, capsys):
         commands.cmd_sync_check(rebuilt)
 
@@ -3011,6 +3046,56 @@ class TestImapRebuiltFolder:
         else:
             assert archived["Work:3"] == self.NEW
         assert self._backup(archive, server) == []
+
+    @pytest.mark.parametrize("status", ["NO", "BAD"])
+    @pytest.mark.parametrize("scan", ["incremental", "full"])
+    def test_a_folder_whose_headers_are_refused_is_listed_by_the_next_run(
+        self, archive, server, capsys, monkeypatch, scan, status
+    ):
+        monkeypatch.setattr("ownmail.providers.imap.FETCH_BATCH_SIZE", 1)
+        self._backup(archive, server)
+        if scan == "full":
+            archive.db.delete_sync_state(self.ACCOUNT, "sync_state")
+        state = archive.db.get_sync_state(self.ACCOUNT, "sync_state")
+        server.folders["Work"].update({3: self.NEW, 4: _mail(body=b"Twin")})
+        server.folders["Zoo"] = {1: self._delivered(self.NEW)}
+        server.headerless, server.header_status = {"Work": {4}}, status
+
+        # The copy of message 3 in the other folder is still downloaded
+        capsys.readouterr()
+        result = archive.backup(_imap_provider(server, host="imap.example.com"))
+        assert (result["success_count"], result["error_count"]) == (1, 1)
+        assert capsys.readouterr().out.count("Could not check Work: the server refused to send message headers") == 1
+        assert archive.db.get_sync_state(self.ACCOUNT, "sync_state") == state
+        assert "Zoo:1" in self._archived(archive)
+
+        server.headerless = {}
+        assert 4 in self._backup(archive, server)
+        assert self._backup(archive, server) == []
+
+    @pytest.mark.parametrize("gmail", [False, True], ids=["standard", "gmail"])
+    def test_refused_headers_of_a_label_folder_keep_its_position(self, server, gmail):
+        server.folders["Zoo"] = {1: self.NEW}
+        options = {"host": "imap.example.com", "exclude_folders": ["Zoo"]}
+        if gmail:
+            server.all_mail = "Work"
+            server.list = lambda: ("OK", [rb'(\HasNoChildren \All) "/" "Work"', rb'(\HasNoChildren) "/" "Zoo"'])
+            options["host"] = "imap.gmail.com"
+        provider = _imap_provider(server, **options)
+        server.headerless = {"Zoo": {1}}
+        provider.get_new_message_ids(None)
+        assert _watermarks(provider.get_current_sync_state()).keys() == {"Work"}  # The next run lists all of Zoo
+
+        server.headerless = {}
+        provider.get_new_message_ids(None)
+        state = provider.get_current_sync_state()
+        assert _watermarks(state)["Zoo"]["max_uid"] == 1
+        server.folders["Work"][3] = server.folders["Zoo"][2] = _mail(subject=b"Later")
+        server.headerless = {"Zoo": {2}}
+        ids, new_state = provider.get_new_message_ids(state)
+        assert ids == ["Work:3"]
+        assert _watermarks(new_state) == {**_watermarks(state), "Work": {"max_uid": 3, "uidvalidity": "7"}}
+        assert provider.unchecked_folders == []  # No mail is downloaded from there
 
     @pytest.mark.parametrize("entry, folder", [("R&D", "R&-D"), ("R&-D", "R&-D"), ("Büro", "B&APw-ro"), (2024, "2024")])
     def test_an_excluded_folder_is_matched_by_the_name_that_people_see(self, server, entry, folder):

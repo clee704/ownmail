@@ -684,6 +684,9 @@ class ImapProvider(EmailProvider):
     def _get_copies(self, folder: str, uids: list[int]) -> dict[int, _ServerCopy]:
         """Fetch what identifies each message of a batch of UIDs.
 
+        A batch that the server refuses makes the folder uncertain. As in
+        _search_uids, the caller must not store a new position for it.
+
         Args:
             folder: Current selected folder
             uids: List of UIDs to fetch
@@ -698,8 +701,18 @@ class ImapProvider(EmailProvider):
             batch = uids[i : i + FETCH_BATCH_SIZE]
             uid_set = ",".join(str(u) for u in batch)
 
-            status, data = self._conn.uid("fetch", uid_set, f"(RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])")
+            try:
+                status, data = self._conn.uid("fetch", uid_set, f"(RFC822.SIZE BODY.PEEK[HEADER.FIELDS ({fields})])")
+            except imaplib.IMAP4.error:  # The server answered BAD, not NO
+                status = "BAD"
             if status != "OK":
+                self._watermarks.pop(folder, None)
+                if folder not in self.uncertain_folders:
+                    self.uncertain_folders.append(folder)
+                    print(
+                        f"  Could not check {printable(folder)}: the server refused to send message headers. "
+                        "The next run checks it again."
+                    )
                 continue
 
             for index, item in enumerate(data):
@@ -1178,6 +1191,10 @@ class ImapProvider(EmailProvider):
                     copies = self._get_copies(folder, all_uids)
                     for uid in all_uids:
                         self._add_candidate(seen, new_ids, folder, uid, copies.get(uid), folder in downloadable)
+                if folder in self.uncertain_folders:
+                    if folder_state:
+                        new_state[folder] = folder_state
+                    continue
 
             # From the UIDs listed above, for the reason in _get_folder_uids
             new_state[folder] = {
