@@ -3070,7 +3070,7 @@ class TestReconcileLabelSidecars:
                 archive.db.index_email(waiting.pop(), "", "", "", "", "", "")
             return saved
 
-        with patch("ownmail.commands.sidecar.read_labels", side_effect=index_again):
+        with patch("ownmail.commands.sidecar.load_labels", side_effect=index_again):
             _reconcile_label_sidecars(archive)
 
         assert [archive.db.get_labels_for_email(key) for key in keys] == [expected] * 2

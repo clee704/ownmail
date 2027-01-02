@@ -112,6 +112,11 @@ again to retry indexing. `ownmail rebuild --sidecars-only` also restores the
 index from saved sidecars. Downloads, `update-labels`, and rebuilds preserve
 edited labels, including an empty set. An unreadable existing sidecar blocks
 editing so its other metadata cannot be discarded.
+`rebuild`, `relabel`, and `update-labels` report an unreadable sidecar, leave it
+unchanged, and continue with the next message. After you repair or remove the
+file, run `ownmail rebuild --sidecars-only`. Removing it discards its metadata,
+and the next run creates a new sidecar from the indexed labels.
+
 Cached Active messages have no local label editor or local Trash action. Manage
 them in the mail client.
 

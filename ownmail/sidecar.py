@@ -21,34 +21,68 @@ from pathlib import Path
 SIDECAR_VERSION = 1
 
 
+class UnreadableSidecar(Exception):
+    """A sidecar exists but cannot be read or parsed, so nothing may replace it."""
+
+
 def sidecar_path(eml_path: Path) -> Path:
     """Return the sidecar path for a given .eml file (same basename, .json)."""
     return eml_path.with_suffix(".json")
 
 
-def read_labels(eml_path: Path) -> list[str] | None:
-    """Read labels from an email's sidecar file.
+def load_labels(eml_path: Path) -> list[str] | None:
+    """Read labels from an email's sidecar file, for a caller that can write them back.
 
     Returns:
         List of labels (may be empty) if a sidecar exists, or None if
         there is no sidecar for this email yet.
+
+    Raises:
+        UnreadableSidecar: The sidecar exists but cannot be read or parsed
     """
-    data = read_metadata(eml_path)
+    data = load_metadata(eml_path)
     if data is None:
         return None
     return [str(label) for label in data.get("labels", [])]
 
 
-def read_metadata(eml_path: Path) -> dict | None:
-    """Read a complete sidecar, or return None if it is missing or malformed."""
+def load_metadata(eml_path: Path) -> dict | None:
+    """Read a complete sidecar, or return None if it is missing.
+
+    Raises:
+        UnreadableSidecar: The sidecar exists but cannot be read or parsed
+    """
+    path = sidecar_path(eml_path)
     try:
-        with open(sidecar_path(eml_path), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = json.load(f)
-    except (OSError, ValueError):
+    except FileNotFoundError as error:
+        if path.is_symlink():
+            raise UnreadableSidecar("The label sidecar is a broken link") from error
         return None
+    except OSError as error:
+        raise UnreadableSidecar(f"The label sidecar cannot be read: {error.strerror}") from error
+    except (ValueError, RecursionError) as error:
+        raise UnreadableSidecar("The label sidecar is not valid JSON") from error
     if not isinstance(data, dict) or not isinstance(data.get("labels", []), list):
-        return None
+        raise UnreadableSidecar("The label sidecar is malformed")
     return data
+
+
+def read_labels(eml_path: Path) -> list[str] | None:
+    """Read labels from an email's sidecar, or return None if it is missing or unreadable."""
+    try:
+        return load_labels(eml_path)
+    except UnreadableSidecar:
+        return None
+
+
+def read_metadata(eml_path: Path) -> dict | None:
+    """Read a complete sidecar, or return None if it is missing or unreadable."""
+    try:
+        return load_metadata(eml_path)
+    except UnreadableSidecar:
+        return None
 
 
 def write_labels(eml_path: Path, labels: list[str]) -> None:

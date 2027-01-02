@@ -238,7 +238,7 @@ def test_rebuild_survives_a_write_by_another_process(old_archive):
         return parsedate_to_datetime(date)
 
     with (
-        patch("ownmail.commands.sidecar.read_labels", return_value=None),
+        patch("ownmail.commands.sidecar.load_labels", return_value=None),
         patch("ownmail.commands.parsedate_to_datetime", side_effect=write_elsewhere) as parsed_dates,
     ):
         cmd_rebuild(old_archive)

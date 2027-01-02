@@ -532,6 +532,8 @@ def _reconcile_label_sidecars(
     - If no sidecar exists yet (e.g. an archive downloaded before sidecars
       existed), one is created from the email's current DB labels
       (one-time migration/backfill).
+    - A sidecar that exists but cannot be read is reported and left alone,
+      and so are the DB labels of its email.
     - Labels recording ephemeral client state (``UNREAD``, left by Gmail
       syncs from before ownmail stopped capturing read/unread) are dropped
       from both, so old archives converge on what a fresh sync produces.
@@ -570,6 +572,7 @@ def _reconcile_label_sidecars(
     purged = 0
     unchanged = 0
     missing_files = 0
+    unreadable = 0
     start_time = time.time()
 
     conn = sqlite3.connect(db_path)
@@ -581,7 +584,12 @@ def _reconcile_label_sidecars(
                 continue
 
             db_labels = get_db_labels(conn, email_id)
-            sidecar_labels = sidecar.read_labels(filepath)
+            try:
+                sidecar_labels = sidecar.load_labels(filepath)
+            except sidecar.UnreadableSidecar as error:
+                print(f"\n  Skipped {printable(filename)}: {printable(error)}")
+                unreadable += 1
+                continue
             changed = False
 
             if sidecar_labels is None:
@@ -634,6 +642,8 @@ def _reconcile_label_sidecars(
     print(f"  Unchanged: {unchanged}")
     if missing_files:
         print(f"  Skipped (file missing on disk): {missing_files}")
+    if unreadable:
+        print(f"  Skipped (unreadable sidecar, left unchanged): {unreadable}")
     print(f"  Done in {elapsed_total:.1f}s")
     print("-" * 50 + "\n")
 
@@ -716,7 +726,11 @@ def _index_email_for_rebuild(
         print(f"\n  Error indexing {printable(filepath.name)}: {printable(e)}")
         return False
     try:
-        labels_list = sidecar.read_labels(filepath)
+        try:
+            labels_list = sidecar.load_labels(filepath)
+        except sidecar.UnreadableSidecar as error:
+            print(f"\n  Keeping the indexed labels of {printable(filepath.name)}: {printable(error)}")
+            labels_list = None
         if labels_list is None:
             labels_list = get_db_labels(conn, email_id)
         recipients = parsed["recipients"]
@@ -1661,6 +1675,7 @@ def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> No
     success_count = 0
     restored_count = 0
     skip_count = 0
+    error_count = 0
 
     with closing(sqlite3.connect(archive.db.db_path)) as conn, conn:
         for email_id, provider_id, filename in emails:
@@ -1674,7 +1689,12 @@ def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> No
                 continue
 
             filepath = archive.archive_dir / filename
-            sidecar_labels = sidecar.read_labels(filepath)
+            try:
+                sidecar_labels = sidecar.load_labels(filepath)
+            except sidecar.UnreadableSidecar as error:
+                print(f"\n  Error processing {printable(filename)}: {printable(error)}")
+                error_count += 1
+                continue
             # Files are the source of truth — rebuild the DB from disk
             # rather than flattening disk to one folder name.
             if not set_db_labels(conn, email_id, [folder] if sidecar_labels is None else sidecar_labels):
@@ -1692,6 +1712,8 @@ def _update_labels_imap(archive: EmailArchive, account: str, emails: list) -> No
         print(f"  Restored from sidecar: {restored_count}")
     if skip_count > 0:
         print(f"  Skipped: {skip_count}")
+    if error_count > 0:
+        print(f"  Errors: {error_count}")
     print("-" * 50 + "\n")
 
 
@@ -1739,7 +1761,7 @@ def _update_labels_gmail(archive: EmailArchive, account: str, emails: list) -> b
 
                 try:
                     filepath = archive.archive_dir / filename
-                    sidecar_labels = sidecar.read_labels(filepath)
+                    sidecar_labels = sidecar.load_labels(filepath)
 
                     if sidecar_labels is None:
                         labels = provider.get_labels_for_message(provider_id)
@@ -1797,7 +1819,7 @@ def _current_labels(conn, email_id: str, filepath: Path) -> list[str]:
     Files are the source of truth (invariant #1), so the sidecar wins wherever
     it exists and the DB is only consulted for emails archived before sidecars.
     """
-    labels = sidecar.read_labels(filepath)
+    labels = sidecar.load_labels(filepath)
     if labels is None:
         labels = get_db_labels(conn, email_id)
     return list(dict.fromkeys(labels))
@@ -1919,6 +1941,7 @@ def _relabel_source(
         changed: list[tuple[str, list[str], list[str]]] = []
         matched = 0
         unmatched = 0
+        unreadable = 0
         interrupted = False
 
         def signal_handler(signum, frame):
@@ -1944,7 +1967,12 @@ def _relabel_source(
                 matched += 1
                 folders = list(dict.fromkeys(folders))
                 filepath = archive.archive_dir / filename
-                current = _current_labels(conn, email_id, filepath)
+                try:
+                    current = _current_labels(conn, email_id, filepath)
+                except sidecar.UnreadableSidecar as error:
+                    print(f"\n  Skipped {printable(filename)}: {printable(error)}")
+                    unreadable += 1
+                    continue
 
                 if strategy == "server":
                     # The scan does not tell whether the message left a folder that it could not check
@@ -1991,6 +2019,8 @@ def _relabel_source(
     if provider.uncertain_folders:
         names = ", ".join(map(printable, provider.uncertain_folders))
         print(f"  ? Could not check: {names} (existing labels kept)")
+    if unreadable:
+        print(f"  Unreadable sidecar: {unreadable} (left untouched)")
 
     for filename, old, new in changed[:10]:
         print(f"\n    {printable(filename)}")
