@@ -1,7 +1,10 @@
 """Connect OAuth clients to the public MCP server with a disposable passkey."""
 
 import asyncio
+import io
 import json
+import os
+import re
 import sqlite3
 import sys
 import threading
@@ -19,7 +22,8 @@ from mcp.client.auth.oauth2 import OAuthClientProvider
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from starlette.testclient import TestClient
 
-from ownmail import json_reads, mcp_oauth, mcp_passkeys, mcp_server
+from ownmail import cli, json_reads, mcp_oauth, mcp_passkeys, mcp_server
+from ownmail.config import mcp_redirect_hosts
 from ownmail.mcp_passkeys import PasskeyStore, StoreUnavailable
 from ownmail.mcp_state import SignedState
 from tests import test_mcp_passkeys
@@ -48,6 +52,7 @@ def public_client(public_server):
         stateless_http=True, json_response=True, transport_security=mcp_server.transport_security("127.0.0.1", HOST)
     )
     with TestClient(app, base_url=ORIGIN, headers={"Origin": ORIGIN}, follow_redirects=False) as client:
+        client.store = public_server.store
         yield client
 
 
@@ -91,7 +96,20 @@ def approval_request(client, client_id, **changes):
     return parse_qs(page.query)["request"][0]
 
 
+def shown(client, request):
+    """Return what the approval page tells its script."""
+    response = client.get("/passkey/approve", params={"request": request})
+    assert response.status_code == 200
+    return json.loads(unescape(response.text.partition('data-approval="')[2].partition('"')[0]))
+
+
+def confirm(client, request):
+    """Type the code from the page into the host command."""
+    client.store.confirm(shown(client, request)["code"])
+
+
 def approve(client, owner, request):
+    confirm(client, request)
     options = client.post("/passkey/approve/options", json={"request": request})
     assert options.status_code == 200
     return client.post("/passkey/approve", json={"request": request, "credential": owner.authenticate(options.json())})
@@ -344,6 +362,172 @@ def test_revoke_command_ends_tokens_codes_clients_and_waiting_approvals(
     assert call(public_client, connect(public_client, owner)[1]["access_token"], "list_recent").status_code == 200
 
 
+def list_clients(monkeypatch, capsys, tmp_path):
+    capsys.readouterr()  # Leave out what the server logged before.
+    status, output = run_mcp(monkeypatch, capsys, "clients", global_options=("--archive-root", str(tmp_path)))
+    assert status == 0
+    header, *rows = output.splitlines()
+    return [dict(zip(header.split("\t"), row.split("\t"), strict=True)) for row in rows]
+
+
+def test_clients_command_shows_each_approved_client(public_client, owner, tmp_path, monkeypatch, capsys):
+    register(public_client)  # Never approved, so not listed.
+    client_id, _ = connect(public_client, owner)
+    approved_code(public_client, owner, client_id)
+    other = "https://other.example/callback"
+    name = "Claude\t\x1b[2J\n9\tclaude.ai" + "x" * 100
+    second = register(public_client, client_name=name, redirect_uris=[other]).json()["client_id"]
+    assert approve(public_client, owner, approval_request(public_client, second, redirect_uri=other)).status_code == 200
+    logged = capsys.readouterr().err
+    first, last = list_clients(monkeypatch, capsys, tmp_path)
+    assert (first["ID"], first["Redirect host"], first["Access"]) == ("1", "client.example", "active")
+    assert first["Name supplied by the client"] == "Claude"
+    assert first["Approved"].startswith("20") and first["Last used"].startswith("20")
+    assert (last["ID"], last["Redirect host"], last["Last used"]) == ("3", "other.example", "never")
+    shown = last["Name supplied by the client"]
+    assert shown.isprintable() and shown.startswith("Claude \ufffd[2J 9 claude.ai") and len(shown) == 60
+    # The server's log names the approval as the list does.
+    assert "Approved an MCP client for other.example. To end its access: ownmail mcp revoke 3" in logged
+    assert logged.count("Approved") == 3
+
+
+def test_an_approval_logs_no_secret(public_client, owner, capsys):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    response = approve(public_client, owner, request)
+    line = capsys.readouterr().err
+    code = parse_qs(urlsplit(response.json()["redirect"]).query)["code"][0]
+    assert "client.example" in line and not any(text in line for text in (code, request, "client-state"))
+
+
+def test_revoke_command_can_end_one_client(public_client, owner, tmp_path, monkeypatch, capsys):
+    mistaken, lost = connect(public_client, owner)
+    _, kept = connect(public_client, owner)
+    code = approved_code(public_client, owner, mistaken)
+    options = {"global_options": ("--archive-root", str(tmp_path))}
+    # Either approval of the client names it.
+    assert run_mcp(monkeypatch, capsys, "revoke", "3", **options)[0] == 0
+    assert call(public_client, lost["access_token"], "list_recent").status_code == 401
+    assert refresh(public_client, mistaken, lost).status_code == 401
+    assert redeem_code(public_client, mistaken, code).status_code == 401
+    assert call(public_client, kept["access_token"], "list_recent").status_code == 200
+    assert [row["ID"] for row in list_clients(monkeypatch, capsys, tmp_path)] == ["2"]
+    for unknown in ("1", "0", str(2**63)):
+        status, output = run_mcp(monkeypatch, capsys, "revoke", unknown, **options)
+        assert status == 1 and "No approved client" in output
+    assert call(public_client, kept["access_token"], "list_recent").status_code == 200
+
+
+def test_last_use_is_recorded_at_intervals(public_client, owner, tmp_path):
+    _, tokens = connect(public_client, owner)
+    store = PasskeyStore(tmp_path, {})
+
+    def last_use_after(seconds):
+        with store.connect() as db:
+            db.execute("UPDATE grants SET last_used = ?", (int(time.time()) - seconds,))
+        assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+        return time.time() - store.list_clients()[0]["last_used"]
+
+    assert last_use_after(200) >= 200
+    assert last_use_after(300) < 100
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["columns", "no columns yet"])
+@pytest.mark.parametrize("lock", ["BEGIN IMMEDIATE", "BEGIN; SELECT * FROM grants"], ids=["writer", "reader"])
+def test_request_is_answered_when_its_use_cannot_be_recorded(public_client, owner, tmp_path, lock, recorded):
+    _, tokens = connect(public_client, owner)
+    store = PasskeyStore(tmp_path, {})
+    public_client.store.lock_timeout = 0
+    with closing(sqlite3.connect(store.path, isolation_level=None)) as other:
+        if recorded:
+            other.execute("UPDATE grants SET last_used = NULL")
+        else:
+            other.execute("ALTER TABLE grants DROP COLUMN approved")
+            other.execute("ALTER TABLE grants DROP COLUMN last_used")
+        for statement in lock.split("; "):
+            other.execute(statement).fetchall()
+        assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    assert store.list_clients()[0]["last_used"] is None
+    # The next request records it.
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    assert store.list_clients()[0]["last_used"] is not None
+
+
+def test_client_without_valid_tokens_is_listed_as_ended(public_client, owner, tmp_path, monkeypatch, capsys):
+    connect(public_client, owner)
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        # The used code stays in the store, to detect its reuse.
+        db.execute("UPDATE tokens SET expires = 0 WHERE used IS NULL")
+    assert [row["Access"] for row in list_clients(monkeypatch, capsys, tmp_path)] == ["ended"]
+
+
+def test_client_from_before_the_times_keeps_its_access(public_client, owner, tmp_path, monkeypatch, capsys):
+    _, tokens = connect(public_client, owner)
+    with closing(sqlite3.connect(PasskeyStore(tmp_path, {}).path)) as db:
+        db.execute("ALTER TABLE grants DROP COLUMN approved")
+        db.execute("ALTER TABLE grants DROP COLUMN last_used")
+    [row] = list_clients(monkeypatch, capsys, tmp_path)
+    assert (row["Approved"], row["Last used"], row["Access"]) == ("unknown", "unknown", "active")
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    [row] = list_clients(monkeypatch, capsys, tmp_path)
+    assert row["Approved"] == "unknown" and row["Last used"].startswith("20")
+
+
+def test_times_that_an_approval_lacks_are_unknown(public_client, owner, tmp_path, monkeypatch, capsys):
+    """The previous release approves without them, also after this one was in use."""
+    client_id = register(public_client).json()["client_id"]
+    approved_code(public_client, owner, client_id)
+    approved_code(public_client, owner, client_id)
+
+    def times(grant_without):
+        with PasskeyStore(tmp_path, {}).connect() as db:
+            db.execute("UPDATE grants SET approved = iif(id = ?, NULL, 1000000000)", (grant_without,))
+        [row] = list_clients(monkeypatch, capsys, tmp_path)
+        return row["Approved"][:10], row["Last used"]
+
+    assert times(grant_without=2) == ("unknown", "unknown")
+    assert times(grant_without=1) == ("2001-09-09", "unknown")
+    assert times(grant_without=None) == ("2001-09-09", "never")
+
+
+def test_clients_command_shows_names_that_the_output_cannot_encode(public_client, owner, tmp_path, monkeypatch):
+    for name in ("\u97d3 mail", "Claude"):
+        approved_code(public_client, owner, register(public_client, client_name=name).json()["client_id"])
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    monkeypatch.setattr(sys, "argv", ["ownmail", "--archive-root", str(tmp_path), "mcp", "clients"])
+    written = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(written, encoding="cp1252"))
+    cli.main()
+    sys.stdout.flush()
+    rows = written.getvalue().decode("cp1252").splitlines()[1:]
+    assert [row.split("\t")[-1] for row in rows] == ["\\u97d3 mail", "Claude"]
+
+
+class ClosedLog(io.StringIO):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def write(self, _text):
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [ValueError("I/O operation on closed file."), BrokenPipeError()])
+def test_approval_reaches_the_client_without_a_log(public_client, owner, tmp_path, monkeypatch, error):
+    client_id = register(public_client).json()["client_id"]
+    request = approval_request(public_client, client_id)
+    confirm(public_client, request)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    if os.name != "nt":
+        (tmp_path / "ownmail-mcp-auth.db").chmod(0o644)  # The store warns about this on the same request.
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stderr", ClosedLog(error))
+        response = public_client.post("/passkey/approve", json=answer)
+    assert response.status_code == 200
+    code = parse_qs(urlsplit(response.json()["redirect"]).query)["code"][0]
+    assert redeem_code(public_client, client_id, code).status_code == 200
+
+
 def test_revoke_during_an_exchange_issues_nothing(public_server, public_client, owner):
     client_id = register(public_client).json()["client_id"]
     code = approved_code(public_client, owner, client_id)
@@ -417,10 +601,10 @@ def test_approval_page_escapes_the_destination_and_leaves_out_the_client_name(pu
     callback = 'https://client".example/callback'
     client_id = register(public_client, redirect_uris=[callback]).json()["client_id"]
     request = approval_request(public_client, client_id, redirect_uri=callback)
+    data = shown(public_client, request)
+    assert re.fullmatch("[A-Z2-7]{4}-[A-Z2-7]{4}-[A-Z2-7]{4}", data.pop("code"))
+    assert data == {"request": request, "destination": 'client".example'}
     response = public_client.get("/passkey/approve", params={"request": request})
-    assert response.status_code == 200
-    data = unescape(response.text.partition('data-approval="')[2].partition('"')[0])
-    assert json.loads(data) == {"request": request, "destination": 'client".example'}
     assert "frame-ancestors 'none'" in response.headers["Content-Security-Policy"]
     nonce = response.headers["Content-Security-Policy"].partition("'nonce-")[2].partition("'")[0]
     assert response.text.count(nonce) == 2
@@ -442,11 +626,13 @@ def test_approval_page_explains_an_invalid_request_and_a_missing_passkey(public_
 
 def test_a_passkey_answer_approves_only_the_request_it_was_made_for(public_client, owner):
     client_id = register(public_client).json()["client_id"]
-    shown = approval_request(public_client, client_id)
+    first = approval_request(public_client, client_id)
     other = approval_request(public_client, client_id, state="other")
+    confirm(public_client, first)
+    confirm(public_client, other)
     signed_in = owner.authenticate(begin(public_client))
-    assert public_client.post("/passkey/approve", json={"request": shown, "credential": signed_in}).status_code == 401
-    options = public_client.post("/passkey/approve/options", json={"request": shown}).json()
+    assert public_client.post("/passkey/approve", json={"request": first, "credential": signed_in}).status_code == 401
+    options = public_client.post("/passkey/approve/options", json={"request": first}).json()
     answer = owner.authenticate(options)
     cookie = public_client.cookies[COOKIE]
 
@@ -455,7 +641,7 @@ def test_a_passkey_answer_approves_only_the_request_it_was_made_for(public_clien
         public_client.cookies.set(COOKIE, cookie)
         return public_client.post("/passkey/approve", json={"request": request, "credential": answer}).status_code
 
-    assert [submit(other), submit(shown), submit(shown)] == [403, 200, 401]
+    assert [submit(other), submit(first), submit(first)] == [403, 200, 401]
 
 
 def test_an_unknown_passkey_cannot_approve(public_client, owner):
@@ -463,6 +649,82 @@ def test_an_unknown_passkey_cannot_approve(public_client, owner):
     stranger.handle = owner.handle
     request = approval_request(public_client, register(public_client).json()["client_id"])
     assert approve(public_client, stranger, request).status_code == 401
+
+
+def start_approval(client, request):
+    return client.post("/passkey/approve/options", json={"request": request}).status_code
+
+
+def test_passkey_step_needs_the_code_of_that_exact_request(public_client, owner, tmp_path, monkeypatch, capsys):
+    client_id = register(public_client).json()["client_id"]
+    request = approval_request(public_client, client_id)
+    others = [
+        approval_request(public_client, client_id),
+        approval_request(public_client, client_id, state="other"),
+        approval_request(public_client, register(public_client).json()["client_id"]),
+    ]
+    assert start_approval(public_client, request) == 409
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        # Strangers can come this far, so nothing may be written.
+        assert not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'confirmations'").fetchone()
+    code = shown(public_client, request)["code"]
+    status, output = run_mcp(monkeypatch, capsys, "approve", code, global_options=("--archive-root", str(tmp_path)))
+    assert status == 0 and "If you started this connection yourself" in output and "page shows it" in output
+    assert [start_approval(public_client, other) for other in others] == [409] * 3
+    assert start_approval(public_client, request) == 200
+
+
+def test_code_may_be_typed_with_misread_letters_and_no_hyphens(public_client, owner):
+    public_client.store.confirm("018abcdef234")
+    assert public_client.store.confirmed("OIBABCDEF234")
+
+
+def test_approval_needs_the_confirmation_even_if_its_table_is_gone(public_client, owner):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    with public_client.store.connect() as db:
+        db.execute("DROP TABLE confirmations")
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    assert public_client.post("/passkey/approve", json=answer).status_code == 409
+
+
+def test_confirmation_works_once(public_client, owner):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
+    answers = []
+    for _ in range(2):  # Two ceremonies that both start while the code is confirmed.
+        options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+        answers.append((owner.authenticate(options), public_client.cookies[COOKIE]))
+    statuses = []
+    for answer, cookie in answers:
+        public_client.cookies.clear()
+        public_client.cookies.set(COOKIE, cookie)
+        response = public_client.post("/passkey/approve", json={"request": request, "credential": answer})
+        statuses.append(response.status_code)
+    assert statuses == [200, 409]
+    assert start_approval(public_client, request) == 409
+
+
+def test_confirmation_expires_before_and_during_the_passkey_step(public_client, owner, tmp_path):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    with PasskeyStore(tmp_path, {}).connect() as db:
+        remaining = db.execute("SELECT expires FROM confirmations").fetchone()[0] - time.time()
+        assert 290 < remaining <= 300
+        db.execute("UPDATE confirmations SET expires = ?", (int(time.time()),))
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    assert public_client.post("/passkey/approve", json=answer).status_code == 409
+    assert start_approval(public_client, request) == 409
+    # The same page can go on after another run of the command.
+    assert approve(public_client, owner, request).status_code == 200
+
+
+@pytest.mark.parametrize("code", ["", "ABCD-EFGH", "ABCD-EFGH-IJKLM", "ABCD-EFGH-IJK9"])
+def test_approve_command_refuses_what_is_no_code(public_client, owner, tmp_path, monkeypatch, capsys, code):
+    status, output = run_mcp(monkeypatch, capsys, "approve", code, global_options=("--archive-root", str(tmp_path)))
+    assert status == 1 and "12 letters and digits" in output
 
 
 def sleep_host(monkeypatch, seconds):
@@ -482,6 +744,7 @@ def test_approval_expires(public_client, owner, monkeypatch):
 
 def test_strangers_cannot_push_out_the_owners_ceremony_or_approval(public_client, owner):
     request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
     options = public_client.post("/passkey/approve/options", json={"request": request}).json()
     cookie = public_client.cookies[COOKIE]
     for _ in range(150):
@@ -556,6 +819,60 @@ def test_registration_refuses_unsafe_redirects(public_client, owner, uri):
 )
 def test_registration_accepts_safe_redirects(public_client, owner, uri):
     assert register(public_client, redirect_uris=[uri]).status_code == 201
+
+
+@pytest.mark.parametrize(
+    ("listed", "uri", "accepted"),
+    [
+        ("client.example", CALLBACK, True),
+        ("Client.Example:443", CALLBACK, True),
+        ("client.example", "https://sub.client.example/callback", False),
+        ("client.example", "https://client.example.evil.example/callback", False),
+        ("client.example", "https://evil.example/client.example", False),
+        ("client.example", "https://client.example:8443/callback", False),
+        ("client.example:8443", "https://client.example:8443/callback", True),
+        ("client.example", "http://localhost:3030/callback", False),
+        ("localhost", "http://localhost:3030/callback", True),
+        ("localhost", "http://127.0.0.1:3030/callback", False),
+        ("[::1]", "http://[::1]:3030/callback", True),
+        ("localhost:3030", "http://localhost:4040/callback", False),
+        ("localhost:80", "http://localhost:80/callback", True),
+        ("localhost:80", "https://localhost/callback", False),
+        ("localhost:443", "https://localhost/callback", True),
+        ("localhost:443", "http://localhost:5555/callback", False),
+        ("127.0.0.1:443", "http://127.0.0.1:5555/callback", False),
+        ("[::1]:443", "http://[::1]:5555/callback", False),
+    ],
+)
+def test_registration_accepts_only_listed_redirect_hosts(public_server, public_client, owner, listed, uri, accepted):
+    public_server.oauth.redirect_hosts = mcp_redirect_hosts({"mcp": {"redirect_hosts": [listed]}})
+    assert register(public_client, redirect_uris=[uri]).status_code == (201 if accepted else 400)
+    # One listed address does not carry another one in.
+    both = register(public_client, redirect_uris=[uri, "https://other.example/callback"])
+    assert both.status_code == 400 and both.json()["error"] == "invalid_redirect_uri"
+
+
+@pytest.mark.parametrize("uris", [None, []])
+def test_registration_needs_a_redirect_address(public_client, owner, uris):
+    response = register(public_client, redirect_uris=uris)
+    assert response.status_code == 400
+    with public_client.store.connect() as db:
+        assert db.execute("SELECT count(*) FROM clients").fetchone()[0] == 0
+
+
+def test_a_host_that_left_the_list_cannot_be_approved(public_server, public_client, owner):
+    client_id, tokens = connect(public_client, owner)
+    request = approval_request(public_client, client_id)
+    confirm(public_client, request)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    public_server.oauth.redirect_hosts = frozenset({"other.example"})
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    assert public_client.post("/passkey/approve", json=answer).status_code == 403
+    assert public_client.get("/passkey/approve", params={"request": request}).status_code == 400
+    refused = public_client.get(authorize_url(client_id))
+    assert refused.status_code == 400 and "unauthorized_client" in refused.text
+    # The list does not end a connection that the owner approved before.
+    assert refresh(public_client, client_id, tokens).status_code == 200
 
 
 def test_registration_bounds_stored_metadata(public_client, owner):
@@ -779,6 +1096,14 @@ def serve_public(monkeypatch, capsys, tmp_path, *options):
 def test_public_url_must_be_an_https_origin(monkeypatch, capsys, tmp_path, url):
     status, output, calls = serve_public(monkeypatch, capsys, tmp_path, "--public-url", url)
     assert status == 1 and not calls and "https://mail.example" in output
+
+
+def test_serving_reads_and_shows_the_redirect_hosts(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(mcp_server.MCPServer, "run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {"mcp": {"redirect_hosts": ["client.example"]}})
+    assert mcp_server.build_server(None, tmp_path, HOST).oauth.redirect_hosts == {"client.example"}
+    assert mcp_server.serve("127.0.0.1", 8081, None, tmp_path, ORIGIN) == 0
+    assert "these hosts can connect: client.example" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("url", ["https://mail.example", "HTTPS://Mail.Example:443/"])

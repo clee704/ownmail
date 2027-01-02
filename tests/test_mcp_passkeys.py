@@ -285,7 +285,8 @@ def test_cli_remove_revokes_an_in_flight_sign_in(tmp_path, monkeypatch, capsys, 
     assert finish(passkey_client, enrolled.authenticate(begin(passkey_client))).status_code == 200
     assert "never" not in passkey_cli(tmp_path, monkeypatch, capsys, "list")[1]
     assertion = enrolled.authenticate(begin(passkey_client))
-    assert passkey_cli(tmp_path, monkeypatch, capsys, "remove", "1")[0] == 0
+    status, output = passkey_cli(tmp_path, monkeypatch, capsys, "remove", "1")
+    assert status == 0 and "stay connected" in output and "ownmail mcp revoke" in output
     assert finish(passkey_client, assertion).status_code == 401
     assert passkey_cli(tmp_path, monkeypatch, capsys, "remove", "1")[0] == 1
 
@@ -298,7 +299,8 @@ def test_cli_reset_needs_confirmation_and_cancels_links(
     assert status == 1 and "--yes" in output
     assert finish(passkey_client, enrolled.authenticate(begin(passkey_client))).status_code == 200
     pending = Authenticator().register(begin(passkey_client, token))
-    assert passkey_cli(tmp_path, monkeypatch, capsys, "reset", "--yes")[0] == 0
+    status, output = passkey_cli(tmp_path, monkeypatch, capsys, "reset", "--yes")
+    assert status == 0 and "stay connected" in output and "ownmail mcp revoke" in output
     assert finish(passkey_client, pending, token).status_code == 403
     assert "Phone" not in passkey_cli(tmp_path, monkeypatch, capsys, "list")[1]
     token = issue_link("New")

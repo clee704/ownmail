@@ -1,9 +1,10 @@
 ---
 id: TASK-253
-title: Approve MCP clients only while the owner has opened a window on the host
-status: To Do
+title: Confirm a code on the host before an MCP client is approved
+status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
+updated_date: '2027-01-02 05:54'
 labels:
   - security
   - mcp
@@ -28,14 +29,33 @@ Options:
 
 Recommendation: A, for every approval. Passkey enrollment already needs a command on the host, so this adds no new kind of step.
 
-The acceptance criteria describe option A. The state of the window lives in the sign-in store, so the change needs sign-off from the maintainer and lands through a pull request.
+The maintainer chose option B on 2027-01-01, and the acceptance criteria describe it. The confirmed codes live in the sign-in store, so the change lands through a pull request.
 <!-- SECTION:DESCRIPTION:END -->
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 The task notes record which option the maintainer chose
-- [ ] #2 While no window is open, every approval is refused
-- [ ] #3 The refusal page names the command that opens a window
-- [ ] #4 A window closes by itself after its time
-- [ ] #5 The setup guide describes the window
+- [x] #1 The task notes record which option the maintainer chose
+- [x] #2 Until the code of a request is confirmed on the host, the server refuses the passkey step and the approval of that request
+- [x] #3 A code confirmed for one request lets no other request through, also one from the same client
+- [x] #4 A confirmation works once and ends by itself after a short time
+- [x] #5 Requests from strangers write nothing about approvals to the store
+- [x] #6 The approval page names the command and the code, and the owner can go on from the same page after running it
+- [x] #7 The page and the command tell the owner to go on only if they started the connection
+- [x] #8 The setup guide describes the two steps
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Decision: the maintainer chose option B on 2027-01-01, for every approval, over the recommended option A. A code binds one request; a window would also let a foreign request through while it is open.
+
+Flow: the page shows `ownmail mcp approve CODE`. The command stores the code in the new table `confirmations` for five minutes. The passkey options and the approval answer 409 until the code is there, and the page then asks the owner to run the command and press the button again. The approval deletes the code in the transaction that creates the grant.
+
+Code: an HMAC over the whole signed request, cut to 60 bits, which is 12 letters and digits. The key exists only in the memory of the server. A stranger can therefore find matching codes only by asking the server about each request. Assume 10,000 requests a second, for the ten minutes that a request lives: 6 million requests. The chance that one of them has the code that the owner confirms is about 5 in 10^12, and that any two of them share a code is about 2 in 100,000. With 8 characters (40 bits) such a pair would be certain, and with 10 (50 bits) the chance would be about 2 in 100.
+
+The command does not know the key or the request, so it cannot show who asks or notice a typing error. It says that only the page shows who asks. Having the server record requests for it would let strangers write to the store.
+
+The store keeps version 2. The earlier release ignored the new table in the rollback check of TASK-251 and approved with the passkey alone.
+
+After review: an approval without the `confirmations` table answers 409, like any other unconfirmed request.
+<!-- SECTION:NOTES:END -->

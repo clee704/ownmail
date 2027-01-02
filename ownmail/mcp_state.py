@@ -4,6 +4,7 @@ import hmac
 import json
 import secrets
 import time
+from base64 import b32encode
 
 from webauthn import base64url_to_bytes
 from webauthn.helpers import bytes_to_base64url
@@ -13,6 +14,9 @@ from webauthn.helpers import bytes_to_base64url
 # macOS has no clock of that name, and there CLOCK_MONOTONIC_RAW keeps counting during sleep. On Linux it does not.
 # Windows has neither.
 _CLOCK = getattr(time, "CLOCK_BOOTTIME", None) or getattr(time, "CLOCK_MONOTONIC_RAW", None)
+
+
+CODE_LENGTH = 12
 
 
 def _now() -> float:
@@ -35,6 +39,14 @@ class SignedState:
         document = json.dumps({"data": data, "expires": _now() + lifetime})
         payload = bytes_to_base64url(document.encode("ascii"))
         return f"{payload}.{self._signature(purpose, payload)}"
+
+    def code(self, value: str) -> str:
+        """Return 60 bits that stand for a value from issue(), for a person to type.
+
+        Only this process can compute them, so a stranger must ask it about each value to find two that share a code.
+        """
+        digest = hmac.digest(self.key, f"code.{value}".encode("ascii"), "sha256")
+        return b32encode(digest)[:CODE_LENGTH].decode("ascii")
 
     def read(self, purpose: str, value) -> dict | None:
         """Return the data issued for this purpose, or None if it was altered or has expired."""

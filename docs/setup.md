@@ -440,8 +440,11 @@ ownmail passkey reset --yes  # remove every passkey, pending link and session
 ```
 
 If you lost every device, run `reset`, then `enroll`. This also removes passkeys
-that approve [MCP clients](../README.md#connect-claude-or-another-remote-mcp-client);
-`ownmail mcp revoke` ends connections that were already approved.
+that approve [MCP clients](#approving-mcp-clients).
+
+**MCP clients that were already approved stay connected** after `remove` and
+`reset`. List them with `ownmail mcp clients`, and end their access with
+`ownmail mcp revoke ID`, or `ownmail mcp revoke` for all of them.
 
 Passkeys and sessions are in `ownmail-mcp-auth.db` beside `ownmail.db`. While the
 file is missing or unreadable, no mail is shown and the sign-in page answers with
@@ -450,6 +453,69 @@ backup brings back passkeys and sessions that ended after the backup, so check t
 list, or reset it.
 
 To turn sign-in off, remove `web.sign_in_host` and restart `ownmail serve`.
+
+### Approving MCP clients
+
+These settings and steps apply to
+[`ownmail mcp serve --public-url`](../README.md#connect-claude-or-another-remote-mcp-client).
+An approved client can read every message in the archive, and anyone on the
+internet can ask for approval. Approve only a connection that you just started in
+your own app. Never approve from a link that someone else sent you: the page is
+genuine, but the client that gets access is theirs.
+
+Each approval takes two steps, so a passkey prompt alone never gives access:
+
+1. The approval page names the site that asks and shows a command with a code. If
+   you started this connection, run the command on the computer that hosts ownmail,
+   with the same `--config` or `--archive-root` as the server:
+
+   ```bash
+   ownmail mcp approve ABCD-EFGH-IJKL
+   ```
+
+   The command cannot see who asks, so check the site on the page.
+2. Return to the page within five minutes and choose **Approve with passkey**. The
+   page can be open on another device, such as your phone.
+
+The code belongs to that one request and lets it through once. If the page says that
+the code is not confirmed, check the code, run the command again and retry on the
+same page. The request itself expires ten minutes after your app opened the page or
+when the server restarts; then connect again from the app. Hyphens and letter case
+do not matter.
+
+To accept only the clients you use, list the hosts they send you back to:
+
+```yaml
+mcp:
+  redirect_hosts:
+    - claude.ai
+```
+
+The approval page names this host as the site that will read your mail. Restart
+`ownmail mcp serve` after a change. Clients with another redirect host can then
+neither register nor be approved; without the setting, every host is accepted.
+Clients that you approved earlier stay connected.
+
+- An entry matches the exact host name, so list each subdomain. It means port 443
+  unless it names another port, as in `app.example:8443`.
+- Programs on your own computer, such as command-line clients, receive the answer
+  on `localhost`, `127.0.0.1` or `[::1]` at a port that changes each time. With a
+  list, they are refused until you add the name that they use. Such an entry covers
+  every port unless it names one.
+
+To see who has access and to end a mistaken approval:
+
+```bash
+ownmail mcp clients    # list approved clients
+ownmail mcp revoke ID  # end one client's access; the others stay connected
+ownmail mcp revoke     # end every client's access
+```
+
+The list shows the redirect host, the time of the latest approval and the last
+use, which can be five minutes old. The client chose the name in the last column,
+so go by the host. `ended` means that the client has no valid token left and needs
+a new approval. Approvals from before ownmail recorded these times show `unknown`.
+The server also logs the redirect host and ID of each approval.
 
 ## HTML and remote content
 

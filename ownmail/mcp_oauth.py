@@ -1,7 +1,11 @@
 """OAuth clients, approvals and tokens for the public MCP server.
 
 The MCP SDK serves the OAuth endpoints and checks PKCE, client credentials and redirect URIs. This provider
-stores what they need and issues a code only after the passkey page reports an approval.
+stores what they need and issues a code only after the owner confirmed the request on the host and then approved it
+on the passkey page.
+
+The page is genuine whoever started the request, so a passkey alone does not show that the owner did. The page
+therefore shows a code that stands for that one signed request, and the owner types it into ownmail mcp approve.
 
 The redirect to a client names this server in iss (RFC 9207), and the client compares it with the server it
 meant to use. Without it, a malicious server in the same client could send the owner here and receive the code.
@@ -47,13 +51,25 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, PlainTextResponse, Response
 from starlette.routing import BaseRoute, Route, request_response
 
-from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
+from ownmail.mcp_passkeys import (
+    PasskeyStore,
+    Refused,
+    StoreUnavailable,
+    Unconfirmed,
+    has_confirmations,
+    log,
+    token_digest,
+)
 from ownmail.mcp_state import SignedState
+from ownmail.terminal import printable
+from ownmail.web_hosts import LOOPBACK_HOSTS, normalize_host
 
 APPROVAL_LIFETIME = 600
 CODE_LIFETIME = 60
 ACCESS_LIFETIME = 3600
 REFRESH_LIFETIME = 30 * 24 * 3600
+# The list of clients shows the last use. Recording it at most this often spares a write for most tool calls.
+USE_INTERVAL = 300
 # Anyone can register a client. These bounds cap the store at tens of megabytes. New clients push out the oldest
 # that the owner never approved. If that client was waiting for approval and has no secret, approve() restores it.
 MAX_UNUSED_CLIENTS = 10000
@@ -115,9 +131,10 @@ class ApprovalRedirectHandler(AuthorizationHandler):
 
 
 class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshToken, AccessToken]):
-    def __init__(self, store: PasskeyStore, host: str):
+    def __init__(self, store: PasskeyStore, host: str, redirect_hosts: frozenset[str] | None = None):
         self.store = store
         self.host = host
+        self.redirect_hosts = redirect_hosts
         self.issuer = f"https://{host}"
         self.resource = f"{self.issuer}/mcp"
         self.approval_url = f"{self.issuer}/passkey/approve?request="
@@ -170,6 +187,19 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         replaced = {route.path for route in own}
         return own + [route for route in sdk_routes if not (isinstance(route, Route) and route.path in replaced)]
 
+    def _redirect_allowed(self, uri: str) -> bool:
+        """Whether the owner's list, if there is one, has the host of this redirect URI."""
+        if self.redirect_hosts is None:
+            return True
+        parts = urlsplit(uri)
+        host = normalize_host(parts.netloc) or ""
+        name = host.removesuffix(f":{parts.port}")
+        if name in LOOPBACK_HOSTS:
+            # A native client listens on whatever port is free, so an entry without a port covers every port.
+            port = parts.port or (443 if parts.scheme == "https" else 80)
+            return name in self.redirect_hosts or f"{name}:{port}" in self.redirect_hosts
+        return host in self.redirect_hosts
+
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         return await run_in_threadpool(self._client, client_id)
 
@@ -179,7 +209,9 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         return OAuthClientInformationFull.model_validate_json(row["info"]) if row else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
-        for uri in client_info.redirect_uris or []:
+        if not client_info.redirect_uris:
+            raise RegistrationError("invalid_redirect_uri", "Name at least one redirect address")
+        for uri in client_info.redirect_uris:
             # MCP allows only these. The approval page navigates to the URI, so a javascript: URI must not pass.
             allowed = uri.scheme == "https" or (
                 uri.scheme == "http" and uri.host in ("localhost", "127.0.0.1", "[::1]")
@@ -191,6 +223,8 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                     "invalid_redirect_uri",
                     "Use https, or http on a loopback host, without credentials, a fragment or an iss parameter",
                 )
+            if not self._redirect_allowed(str(uri)):
+                raise RegistrationError("invalid_redirect_uri", "This server does not accept that redirect host")
         info = client_info.model_dump_json(exclude_none=True)
         if len(info) > MAX_CLIENT_INFO:
             raise RegistrationError("invalid_client_metadata", "Client metadata is too large")
@@ -211,6 +245,9 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         # Accept only a client that names this server as the token's destination.
         if (params.resource or "").removesuffix("/") != self.resource:
             raise AuthorizeError("invalid_target")
+        # The client can be registered since before the owner set the list.
+        if not self._redirect_allowed(str(params.redirect_uri)):
+            raise AuthorizeError("unauthorized_client")
         request = self.state.issue(
             "approval",
             APPROVAL_LIFETIME,
@@ -228,24 +265,44 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         return self.approval_url + request
 
     def pending(self, request) -> dict:
-        """Return the authorization request that authorize() signed."""
+        """Return the authorization request that authorize() signed, if its redirect host is still allowed."""
         approval = self.state.read("approval", request)
-        if not approval:
+        if not approval or not self._redirect_allowed(approval["redirect_uri"]):
             raise Refused
         return approval
 
     def describe(self, request) -> dict:
-        """Say where the browser sends the code, for the approval page.
+        """Say where the browser sends the authorization code and what to confirm on the host, for the approval page.
 
         The client's name is left out. The client chooses it, so it could mislead the owner.
         """
         approval = self.pending(request)
-        return {"request": request, "destination": urlsplit(approval["redirect_uri"]).netloc}
+        code = self.state.code(request)
+        return {
+            "request": request,
+            "destination": urlsplit(approval["redirect_uri"]).netloc,
+            "code": "-".join(code[start : start + 4] for start in range(0, len(code), 4)),
+        }
+
+    def require_confirmation(self, request) -> None:
+        self.pending(request)
+        if not self.store.confirmed(self.state.code(request)):
+            raise Unconfirmed
 
     def approve(self, request) -> str:
-        """Record the owner's approval and return the client's redirect with a single-use code."""
+        """Use up the owner's confirmation and return the client's redirect with a single-use code.
+
+        The caller has verified the passkey, in a ceremony that started after require_confirmation().
+        """
         approval = self.pending(request)
-        with self.store.connect() as db:
+        with self.store.connect(grant_times=True) as db:
+            if not has_confirmations(db):
+                raise Unconfirmed
+            confirmed = db.execute(
+                "DELETE FROM confirmations WHERE code = ? AND expires > ?", (self.state.code(request), int(time.time()))
+            )
+            if not confirmed.rowcount:
+                raise Unconfirmed
             if approval["client_info"]:
                 # Clients are pushed out only while the table is full. A revoke empties it, which ends this request
                 # unless strangers fill the table again before the owner approves.
@@ -255,8 +312,9 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 )
             try:
                 grant_id = db.execute(
-                    """INSERT INTO grants (client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit)
-                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    """INSERT INTO grants (client_id, resource, scope, code_challenge, redirect_uri, redirect_uri_explicit,
+                                           approved)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)""",
                     (
                         approval["client_id"],
                         self.resource,
@@ -264,12 +322,15 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                         approval["code_challenge"],
                         approval["redirect_uri"],
                         approval["redirect_uri_explicit"],
+                        int(time.time()),
                     ),
                 ).lastrowid
             except sqlite3.IntegrityError as error:
                 # The owner revoked the client after it asked.
                 raise Refused from error
             code = _issue(db, grant_id, "code", CODE_LIFETIME)
+        host = printable(urlsplit(approval["redirect_uri"]).netloc)
+        log(f"Approved an MCP client for {host}. To end its access: ownmail mcp revoke {grant_id}")
         return construct_redirect_uri(approval["redirect_uri"], code=code, state=approval["state"], iss=self.issuer)
 
     def _load(self, kind: str, token: str, client_id: str | None = None) -> dict | None:
@@ -277,11 +338,12 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             digest = token_digest(token)
         except Refused:
             return None
+        now = int(time.time())
         with self.store.connect() as db:
             row = db.execute(
                 """SELECT grants.*, tokens.expires, tokens.used FROM tokens JOIN grants ON grants.id = tokens.grant_id
                    WHERE digest = ? AND kind = ? AND expires > ? AND client_id = coalesce(?, client_id)""",
-                (digest, kind, int(time.time()), client_id),
+                (digest, kind, now, client_id),
             ).fetchone()
             if row and row["used"] is not None:
                 # Two holders have this code or refresh token and one may be a thief, so end the access of both.
@@ -289,6 +351,8 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 return None
         if not row:
             return None
+        if kind == "access":
+            self._record_use(row, now)
         return {
             "client_id": row["client_id"],
             "scopes": row["scope"].split(),
@@ -299,11 +363,21 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             "redirect_uri_provided_explicitly": bool(row["redirect_uri_explicit"]),
         }
 
+    def _record_use(self, grant: sqlite3.Row, now: int) -> None:
+        # A grant from an earlier release lacks the column until something adds it.
+        if "last_used" in grant.keys() and now - (grant["last_used"] or 0) < USE_INTERVAL:
+            return
+        try:
+            with self.store.connect(grant_times=True) as db:
+                db.execute("UPDATE grants SET last_used = ? WHERE id = ?", (now, grant["id"]))
+        except StoreUnavailable:
+            pass  # The store is busy. Answer the request, and let a later one record the use.
+
     def _exchange(self, token: str) -> OAuthToken:
         """Use up a code or refresh token and issue the next pair."""
         digest = token_digest(token)
         now = int(time.time())
-        with self.store.connect() as db:
+        with self.store.connect(grant_times=True) as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
                 """SELECT grant_id, scope FROM tokens JOIN grants ON grants.id = tokens.grant_id
@@ -318,6 +392,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
                 # Earlier access tokens keep their hour. Ending them now would fail the client's requests in flight.
                 access = _issue(db, row["grant_id"], "access", ACCESS_LIFETIME)
                 refresh = _issue(db, row["grant_id"], "refresh", REFRESH_LIFETIME)
+                db.execute("UPDATE grants SET last_used = ? WHERE id = ?", (now, row["grant_id"]))
                 db.execute("DELETE FROM tokens WHERE expires <= ?", (now,))
         if not row:
             # TokenError is frozen, so raising it through the connect() context manager would fail.

@@ -438,7 +438,8 @@ Restart it after changing the configuration. Without the extra,
 
 Claude reaches a custom connector from Anthropic's cloud, so the server needs a
 public HTTPS address. `--public-url` requires OAuth for every `/mcp` request, and
-only a passkey you enrolled on the host can approve a client.
+only someone who can run a command on the host and use a passkey you enrolled
+there can approve a client.
 
 Before you connect one, consider what it can do:
 
@@ -478,8 +479,16 @@ Before you connect one, consider what it can do:
 
 4. In Claude, [add a custom connector](https://claude.com/docs/connectors/custom/remote-mcp)
    with the URL `https://mail.example/mcp` and automatic client registration.
-   Your browser opens an ownmail page that names the site receiving access.
-   Approve it with the passkey only if you just started the connection.
+   Your browser opens an ownmail page that names the site receiving access and
+   shows a command with a code. If you just started the connection, run that
+   command on the host, then return to the page and approve with the passkey:
+
+   ```bash
+   ownmail mcp approve ABCD-EFGH-IJKL
+   ```
+
+To accept only the clients you use, or to check who has access, see
+[Approving MCP clients](docs/setup.md#approving-mcp-clients).
 
 Access tokens last an hour. A client renews its access with a refresh token that
 works once and expires after 30 days, so a connection unused for 30 days needs a
@@ -490,6 +499,8 @@ Tool results in this mode leave out the `original` file address and local paths
 in error messages. The server's log has the full errors.
 
 ```bash
+ownmail mcp clients              # show approved clients, their IDs and last use
+ownmail mcp revoke ID            # end one client's access and forget it
 ownmail mcp revoke               # end every connection and forget every client
 ownmail mcp passkey list         # show passkeys and their IDs
 ownmail mcp passkey remove ID    # stop a lost device from approving clients
@@ -646,7 +657,9 @@ ownmail keeps the Chromium sandbox enabled.
 | `search "query"` | Search from the terminal |
 | `mcp serve` | Serve read-only search and read tools over MCP (`ownmail[mcp]`) |
 | `passkey` | Enroll, list, remove or reset the passkeys for web sign-in and MCP approval; same as `mcp passkey` |
-| `mcp revoke` | End every MCP connection and forget every client |
+| `mcp approve` | Confirm the code of an MCP client's approval page, before the passkey step |
+| `mcp clients` | List approved MCP clients with their IDs, approval time and last use |
+| `mcp revoke` | End one MCP client's access by ID, or every client's without an ID |
 | `export --output PATH` | Export matching archived messages as mbox or PDF |
 | `import <path>` | Import external `.eml` files |
 | `scan` | Index `.eml` files already in the archive |

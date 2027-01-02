@@ -1489,7 +1489,11 @@ Examples:
         help="Require OAuth and accept clients at this HTTPS address, such as https://mail.example",
     )
     _add_global_opts(mcp_serve_parser)
-    mcp_sub.add_parser("revoke", help="End every OAuth token and registered client")
+    approve = mcp_sub.add_parser("approve", help="Confirm the code on the approval page, before the passkey step")
+    approve.add_argument("code", help="Code from the page, such as ABCD-EFGH-IJKL")
+    mcp_sub.add_parser("clients", help="List approved clients with their IDs, approval time and last use")
+    revoke = mcp_sub.add_parser("revoke", help="End the access of one client, or of every client without an ID")
+    revoke.add_argument("id", nargs="?", type=int, help="ID from ownmail mcp clients (default: every client)")
     # The web interface and the MCP server share one store, so either command manages every passkey.
     for parent in (subparsers, mcp_sub):
         passkey_parser = parent.add_parser(
@@ -1562,7 +1566,9 @@ Examples:
             sys.exit(status)
         return
 
-    if args.command == "passkey" or (args.command == "mcp" and args.mcp_command in ("passkey", "revoke")):
+    if args.command == "passkey" or (
+        args.command == "mcp" and args.mcp_command in ("passkey", "approve", "clients", "revoke")
+    ):
         from ownmail.mcp_passkeys import run_store_command
 
         status = run_store_command(args)

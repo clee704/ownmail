@@ -7,7 +7,7 @@ from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
 from ownmail.mcp_oauth import OAuthProvider
-from ownmail.mcp_passkeys import PasskeyStore, Refused, StoreUnavailable, passkey_host, token_digest
+from ownmail.mcp_passkeys import PasskeyStore, Refused, StoreUnavailable, Unconfirmed, passkey_host, token_digest
 from ownmail.passkey_ceremony import (
     COOKIE,
     HEADERS,
@@ -119,6 +119,8 @@ class PasskeyRoutes:
             return await run_in_threadpool(self.finish, host, action, data, request.cookies.get(COOKIE))
         except StoreUnavailable:
             return _error(503)
+        except Unconfirmed:
+            return _error(409)
         except Refused:
             return _error(403)
 
@@ -143,7 +145,10 @@ class PasskeyRoutes:
         return None
 
     def begin(self, host: str, action: str, data: dict):
-        options, cookie = self.ceremony.begin(host, action, self.subject(action, data))
+        subject = self.subject(action, data)
+        if action == "approve":
+            self.oauth.require_confirmation(data["request"])
+        options, cookie = self.ceremony.begin(host, action, subject)
         response = JSONResponse(options, headers=HEADERS)
         response.set_cookie(COOKIE, cookie, secure=True, httponly=True, samesite="strict", max_age=LIFETIME)
         return response

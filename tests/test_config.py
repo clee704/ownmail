@@ -10,6 +10,7 @@ from ownmail.config import (
     get_source_by_name,
     get_sources,
     load_config,
+    mcp_redirect_hosts,
     validate_config,
 )
 
@@ -292,6 +293,25 @@ class TestValidateConfig:
         config = {"sources": []}
         errors = validate_config(config)
         assert errors == []
+
+
+class TestMcpRedirectHosts:
+    """Tests for the list of hosts to which MCP clients may redirect."""
+
+    @pytest.mark.parametrize("config", [{}, {"mcp": None}, {"mcp": {}}])
+    def test_absent_setting_allows_any_host(self, config):
+        assert mcp_redirect_hosts(config) is None
+        assert validate_config(config) == []
+
+    @pytest.mark.parametrize(
+        "value", [None, [], "claude.ai", ["https://claude.ai"], ["*.claude.ai"], ["claude.ai/callback"], [443], [None]]
+    )
+    def test_mistake_is_an_error(self, value):
+        errors = validate_config({"mcp": {"redirect_hosts": value}})
+        assert len(errors) == 1 and "mcp.redirect_hosts" in errors[0]
+
+    def test_group_must_be_a_mapping(self):
+        assert validate_config({"mcp": ["claude.ai"]}) == ["mcp must be a group of settings"]
 
 
 class TestGetDbDir:
