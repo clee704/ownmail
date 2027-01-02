@@ -342,7 +342,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzz | TASK-244 | medium | Follow-up to TASK-243, which must land first: an open list still waits for the schedule; decide where the checks run before starting |
 | 23zzzz | ~~TASK-245~~ | low | **Done.** A server warning or a flag update during a search could disturb the live view until the next refresh |
 | 23zzzzz | TASK-246 | medium | Found in the first full IMAP cleanup in TASK-236: mail moved to another folder after its download stays on the server |
-| 23zzzzzz | TASK-247 | medium | Found in the reviews of TASK-246: rare IMAP server answers, which existed before it |
+| 23zzzzzz | ~~TASK-247~~ | medium | **Done.** Rare IMAP server answers could disturb cleanup or end a download |
 | 23zzzzzzz | ~~TASK-248~~ | medium | **Done.** `exclude_folders` missed folder names with `&` or letters outside ASCII |
 | 23zzzzzzzz | TASK-249 | high | Found in the reviews of TASK-246: cleanup can move a message to Trash although the server sent only its first part; do it before more mail is cleaned up over IMAP |
 | 23zzzzzzzzz | TASK-250 | medium | Found in the cleanup runs of TASK-236 and TASK-246: each run asks the server again about every message that is already gone, which delays a resumed run |
@@ -392,7 +392,7 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 57 | ~~TASK-230~~ | low | **Done.** A folder that the server refused to open was skipped without a message |
 | 58 | ~~TASK-231~~ | low | **Done.** relabel could remove the label of a folder that it could not check |
 | 59 | ~~TASK-275~~ | low | **Done.** A refused header request still made relabel remove a label |
-| 60 | TASK-276 | low | Found in TASK-245: a folder list with a warning can drop cached Active mail |
+| 60 | ~~TASK-276~~ | low | **Done.** A folder list with a warning could drop cached Active mail |
 | 61 | ~~TASK-277~~ | low | **Done.** A test could read the real keychain and open a consent page |
 | 62 | TASK-278 | medium | Found in the review of TASK-261: mail of a second server with the same account name can be skipped; changes what the index stores, so it needs sign-off and a PR |
 | 63 | TASK-279 | low | Found in TASK-254: one busy lock on a label file ends a whole run, mainly on Windows |
