@@ -395,6 +395,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 60 | TASK-276 | low | Found in TASK-245: a folder list with a warning can drop cached Active mail |
 | 61 | ~~TASK-277~~ | low | **Done.** A test could read the real keychain and open a consent page |
 | 62 | TASK-278 | medium | Found in the review of TASK-261: mail of a second server with the same account name can be skipped; changes what the index stores, so it needs sign-off and a PR |
+| 63 | TASK-279 | low | Found in TASK-254: one busy lock on a label file ends a whole run, mainly on Windows |
+| 64 | TASK-280 | low | Found in TASK-262: a Gmail renewal that fails during a download still prints Google's raw answer |
 
 Correctness and data loss come before security, then reliability, rendering,
 features and decisions. Within a tier, cheaper fixes and fixes sharing code go
