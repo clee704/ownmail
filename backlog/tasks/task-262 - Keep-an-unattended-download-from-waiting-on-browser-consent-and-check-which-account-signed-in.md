@@ -3,9 +3,10 @@ id: TASK-262
 title: >-
   Keep an unattended download from waiting on browser consent, and check which
   account signed in
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
+updated_date: '2027-01-02 05:04'
 labels:
   - security
   - gmail
@@ -28,8 +29,21 @@ The same lines save the token under the configured account straight after the fl
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Without a terminal, a failed token renewal ends the download with the `authentication` reason and opens no browser consent
-- [ ] #2 A network error during renewal is reported as a network error, and the stored token stays
-- [ ] #3 The consent flow ends after a stated time
-- [ ] #4 A sign-in by an account other than the configured one is refused, and its token is not saved
+- [x] #1 Without a terminal, a failed token renewal ends the download with the `authentication` reason and opens no browser consent
+- [x] #2 A network error during renewal is reported as a network error, and the stored token stays
+- [x] #3 The consent flow ends after a stated time
+- [x] #4 A sign-in by an account other than the configured one is refused, and its token is not saved
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+The maintainer approved this change of the sign-in flow on 2027-01-01.
+
+- Consent opens only when standard input is a terminal, the same rule as the passphrase prompt (`at_terminal` in `ownmail/terminal.py`). `serve` starts downloads with no input, so they never open a browser.
+- A network error, or a server error that google-auth marks as retryable, raises `ConnectionLost`, which the reader reports as `network`. A failed name lookup while ownmail checks a token that has not expired still counts as `authentication`: httplib2 raises its own error there, and importing it would need a new declared dependency.
+- Consent ends after 5 minutes, as the cleanup sign-in does. google-auth-oauthlib 1.2.4 raises a bare AttributeError at the limit; ownmail replaces it with a message that gives the next step.
+- After consent, ownmail asks Gmail for the address and compares it without regard to case, with the function that cleanup uses. If the address differs or cannot be read, the token is not saved.
+- A token saved before this change is not compared with the configured account.
+- Tests use fakes. Nobody has run the flow against Google.
+<!-- SECTION:NOTES:END -->

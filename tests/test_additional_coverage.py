@@ -36,41 +36,6 @@ class TestGmailProviderAuthentication:
             with pytest.raises(RuntimeError, match="No Gmail OAuth app credentials found in keychain"):
                 provider.authenticate()
 
-    def test_authenticate_with_expired_token_refresh_fails(self, capsys):
-        """Test authentication when token refresh fails."""
-        with patch("ownmail.providers.gmail.build") as mock_build:
-            with patch("ownmail.providers.gmail.Request"):
-                with patch("ownmail.providers.gmail.InstalledAppFlow") as mock_flow:
-                    from ownmail.providers.gmail import GmailProvider
-
-                    mock_service = MagicMock()
-                    mock_build.return_value = mock_service
-
-                    # Expired creds that fail to refresh
-                    mock_creds = MagicMock()
-                    mock_creds.expired = True
-                    mock_creds.valid = False
-                    mock_creds.refresh_token = "refresh_token"
-                    mock_creds.refresh.side_effect = Exception("Refresh failed")
-
-                    # Fresh creds from OAuth flow
-                    fresh_creds = MagicMock()
-                    fresh_creds.valid = True
-                    mock_flow.from_client_config.return_value.run_local_server.return_value = fresh_creds
-
-                    mock_keychain = MagicMock()
-                    mock_keychain.load_gmail_token.return_value = mock_creds
-                    mock_keychain.load_client_credentials.return_value = '{"installed": {}}'
-
-                    provider = GmailProvider(
-                        account="alice@gmail.com",
-                        keychain=mock_keychain,
-                    )
-                    provider.authenticate()
-
-                    captured = capsys.readouterr()
-                    assert "Token refresh failed" in captured.out or "Authenticated" in captured.out
-
 
 class TestGmailProviderDownloadMessage:
     """Tests for Gmail provider download_message functionality."""

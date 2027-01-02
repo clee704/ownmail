@@ -16,6 +16,7 @@ from ownmail.credential_file import STORE_ERRORS
 from ownmail.live import LiveLookupError
 
 CLEANUP_SCOPES = ("https://www.googleapis.com/auth/gmail.modify",)
+CONSENT_SECONDS = 300  # How long a sign-in waits for the browser
 
 
 @contextmanager
@@ -58,11 +59,16 @@ def _validate_credentials(creds):
         raise ValueError("Unknown cleanup expiry")
 
 
-def _service_for_account(provider, creds):
-    service = build("gmail", "v1", credentials=creds)
+def signed_in_as(service, account: str) -> bool:
+    """Ask Gmail whether a service is signed in to the account."""
     profile = service.users().getProfile(userId="me", fields="emailAddress").execute()
     address = profile.get("emailAddress") if isinstance(profile, dict) else None
-    if not isinstance(address, str) or not address or address.casefold() != provider.account.casefold():
+    return isinstance(address, str) and bool(address) and address.casefold() == account.casefold()
+
+
+def _service_for_account(provider, creds):
+    service = build("gmail", "v1", credentials=creds)
+    if not signed_in_as(service, provider.account):
         raise _reauthorize(provider, "Cleanup authorization belongs to a different or unverified Gmail account")
     # A service request can refresh credentials after an authentication failure.
     _validate_credentials(creds)
@@ -88,7 +94,7 @@ def authorize(provider) -> None:
             returned = flow.run_local_server(
                 host="127.0.0.1",
                 port=0,
-                timeout_seconds=300,
+                timeout_seconds=CONSENT_SECONDS,
                 authorization_prompt_message=None,
                 success_message="Authorization response received. Return to ownmail.",
                 login_hint=provider.account,

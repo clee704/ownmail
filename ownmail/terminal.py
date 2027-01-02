@@ -1,6 +1,8 @@
-"""Make text from mail and servers safe to print on a terminal."""
+"""Tell whether someone is at the terminal, and make text from mail and servers safe to print there."""
 
 import re
+import sys
+import threading
 
 # Terminals obey the C0 and C1 control characters, such as ESC, that a subject
 # or folder name can hold. The direction controls reorder the text around them,
@@ -8,6 +10,11 @@ import re
 DIRECTION_CONTROLS = "\u202a-\u202e\u2066-\u2069"
 _CONTROL = re.compile(f"[\x00-\x1f\x7f-\x9f\u2028\u2029{DIRECTION_CONTROLS}]")
 _CONTROL_IN_LINES = re.compile(f"[\x00-\x08\x0b-\x1f\x7f-\x9f\u2028\u2029{DIRECTION_CONTROLS}]")
+
+
+def at_terminal() -> bool:
+    """Whether someone can answer a question. A download that the server starts has no terminal as its input."""
+    return bool(sys.stdin and sys.stdin.isatty() and threading.current_thread() is threading.main_thread())
 
 
 def printable(value: object, multiline: bool = False) -> str:

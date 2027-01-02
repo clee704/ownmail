@@ -758,25 +758,6 @@ class TestGmailAuthenticate(_GmailFixture):
             keychain.save_gmail_token.assert_called_once_with("alice@gmail.com", creds)
             assert "Refreshing expired token" in capsys.readouterr().out
 
-    def test_failed_refresh_falls_back_to_oauth_flow(self, capsys):
-        """A refresh failure should trigger the interactive OAuth flow."""
-        with patch("ownmail.providers.gmail.build"):
-            from ownmail.providers.gmail import GmailProvider
-
-            keychain = MagicMock()
-            creds = MagicMock()
-            creds.expired = True
-            creds.refresh_token = "rt"
-            creds.refresh.side_effect = RuntimeError("network down")
-            keychain.load_gmail_token.return_value = creds
-
-            provider = GmailProvider(account="alice@gmail.com", keychain=keychain)
-            with patch.object(provider, "_run_oauth_flow", return_value=MagicMock()) as mock_flow:
-                provider.authenticate()
-
-            mock_flow.assert_called_once()
-            assert "Token refresh failed: network down" in capsys.readouterr().out
-
     @pytest.mark.parametrize("expired", [True, False])
     def test_quick_checks_never_ask_for_consent_or_save_a_token(self, expired):
         """A token that Google no longer accepts fails the check instead."""
