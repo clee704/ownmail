@@ -1415,6 +1415,7 @@ class TestArchiveTrash:
         sidecar.write_labels(trash_file, ["INBOX"])
         rel_path = str(trash_file.relative_to(temp_dir))
         archive.db.mark_downloaded(eid, "msg1", rel_path)
+        archive.db.trash_email(eid, rel_path)
 
         archive.permanently_delete_emails([eid])
         assert not sidecar.sidecar_path(trash_file).exists()
@@ -1439,6 +1440,7 @@ class TestArchiveTrash:
         trash_file.write_bytes(sample_eml_simple)
         rel_path = str(trash_file.relative_to(temp_dir))
         archive.db.mark_downloaded(eid, "msg1", rel_path)
+        archive.db.trash_email(eid, rel_path)
 
         count = archive.permanently_delete_emails([eid])
         assert count == 1
@@ -2347,11 +2349,14 @@ class TestTrashSidecarHandling:
         from ownmail import sidecar as sidecar_mod
 
         archive, email_id, filepath = self._archive_with_email(temp_dir)
-        sidecar_file = sidecar_mod.sidecar_path(filepath)
+        archive.trash_email(email_id)
+        trash_file = archive.trash_dir / f"{email_id}.eml"
+        sidecar_file = sidecar_mod.sidecar_path(trash_file)
+        assert trash_file.exists() and sidecar_file.exists()
 
         assert archive.permanently_delete_emails([email_id]) == 1
 
-        assert not filepath.exists()
+        assert not trash_file.exists()
         assert not sidecar_file.exists()
 
     def test_permanent_delete_ignores_unknown_ids(self, temp_dir):

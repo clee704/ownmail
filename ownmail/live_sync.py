@@ -16,6 +16,7 @@ from ownmail.active_search import OwnedLookup, capture_id, owned_match
 from ownmail.attachment_text import AttachmentReader
 from ownmail.database import DOWNLOAD_LOCK_SECONDS, ArchiveDatabase, is_locked
 from ownmail.download_progress import FAILURE_REASONS
+from ownmail.index_connection import connect_index
 from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot, MessageTooLarge
 from ownmail.providers.base import ConnectionLost, split_batches
 from ownmail.terminal import printable
@@ -115,7 +116,7 @@ def _capture(archive, provider, message, lookup, attachments) -> bool:
         }
         sidecar.write_metadata(path, metadata)
     _, _, captured_at = capture_provenance(archive, path, message.raw, metadata)
-    with closing(sqlite3.connect(archive.db.db_path, timeout=DOWNLOAD_LOCK_SECONDS)) as conn, conn:
+    with closing(connect_index(archive.db.db_path, timeout=DOWNLOAD_LOCK_SECONDS)) as conn, conn:
         parsed = archive._parse_for_index(message.raw, path.name, conn, attachments)
         outcome = archive._register_and_index(
             path, message.raw, provider_id, provider.account, conn, fallback_date=captured_at, parsed=parsed

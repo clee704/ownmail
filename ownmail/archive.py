@@ -29,8 +29,9 @@ from ownmail import capture, roles, same_message, sidecar
 from ownmail.attachment_text import AttachmentReader, CommitFailed, reader_or_new
 from ownmail.config import get_db_dir, get_source_by_name, gmail_accounts
 from ownmail.database import DOWNLOAD_LOCK_SECONDS, ArchiveDatabase, interruptible_batch
-from ownmail.download_lock import SidecarLock
+from ownmail.download_lock import LockHeld, SidecarLock
 from ownmail.download_progress import DownloadProgress
+from ownmail.index_connection import connect_index
 from ownmail.keychain import KeychainStorage
 from ownmail.parser import EmailParser
 from ownmail.providers.base import ConnectionLost, EmailProvider, split_batches
@@ -126,6 +127,10 @@ def _is_any_of(path: Path, others: Iterable[Path]) -> bool:
         return False
 
 
+class OutsideArchive(OSError):
+    """An index entry names a file outside the folder that an action may change."""
+
+
 class EmailArchive:
     """Orchestrates email backup, indexing, and search.
 
@@ -203,7 +208,7 @@ class EmailArchive:
         """Count ordinary reading results with verified live/archive matches merged."""
         from ownmail.active_search import archive_links
 
-        with closing(sqlite3.connect(self.db.db_path)) as conn, conn:
+        with closing(connect_index(self.db.db_path)) as conn, conn:
             count = conn.execute("SELECT COUNT(*) FROM emails WHERE trashed_at IS NULL").fetchone()[0]
         return count + self.active_count() - len(archive_links(self))
 
@@ -232,22 +237,54 @@ class EmailArchive:
         """
         return self.archive_dir / "sources" / source_name
 
+    def _is_inside(self, path: Path, *, in_trash: bool = False) -> bool:
+        """Tell whether a path leads into the archive, or into its trash folder, once links are followed.
+
+        The archive itself may be reached through a link. Its trash folder may not be one.
+        """
+        folder = self.archive_dir.resolve()
+        if in_trash:
+            folder /= self.trash_dir.name
+        try:
+            resolved = path.resolve()
+            # A disk that ignores case can give the folder another name.
+            return resolved.is_relative_to(folder) or any(
+                is_same_file(name, folder) for name in (resolved, *resolved.parents)
+            )
+        except (OSError, RuntimeError, ValueError):  # A link loop, or a null character in the name
+            return False
+
+    def _owned_path(self, filename: str | None, *, in_trash: bool = False, new: bool = False) -> Path:
+        """Return the path of an indexed file, which may be missing, for an action that moves or removes it.
+
+        The index can be damaged or planted, so its name alone does not decide which file that is.
+
+        Args:
+            filename: Name from the index
+            in_trash: Require the trash folder of the archive
+            new: The file is about to get this name, so what has the name now does not matter
+
+        Raises:
+            OutsideArchive: The name, its folder or what it links to is elsewhere, or it is a folder
+        """
+        path = self.archive_dir / filename if isinstance(filename, str) else self.archive_dir
+        # The folder counts too, because removing or moving a link changes the folder that holds it.
+        owned = self._is_inside(path.parent, in_trash=in_trash) and path.name != ".."
+        if owned and not new:
+            owned = self._is_inside(path, in_trash=in_trash) and not path.is_dir()
+        if not owned:
+            raise OutsideArchive(f"The index names no file inside the {'trash folder' if in_trash else 'archive'}")
+        return path
+
     def _local_label_metadata(self, email_id: str) -> tuple[Path, dict]:
         """Read owned metadata without replacing an unreadable sidecar."""
         row = self.db.get_email_by_id(email_id)
-        if not row or not isinstance(row[1], str):
-            raise FileNotFoundError("Archived message file is unavailable.")
-        filepath = self.archive_dir / row[1]
         try:
-            resolved = filepath.resolve(strict=True)
-        except (OSError, RuntimeError) as error:
+            filepath = self._owned_path(row[1]) if row else None
+            available = filepath is not None and filepath.is_file()
+        except OSError as error:
             raise FileNotFoundError("Archived message file is unavailable.") from error
-        archive_root = self.archive_dir.resolve()
-        if (
-            not resolved.is_relative_to(archive_root)
-            or not resolved.is_file()
-            or not filepath.parent.resolve().is_relative_to(archive_root)
-        ):
+        if not available:
             raise FileNotFoundError("Archived message file is unavailable.")
 
         # Scan and rebuild associate metadata with the tracked path, including aliases.
@@ -304,12 +341,15 @@ class EmailArchive:
 
         Returns:
             True if successful, False if email not found
+
+        Raises:
+            OutsideArchive: The file is not inside the archive, so nothing changed
         """
-        trash_filename = f"trash/{email_id}.eml"
+        trash_filename = f"{self.trash_dir.name}/{email_id}.eml"
 
         def change(conn):
             original_filename = self.db.trash_email(email_id, trash_filename, conn=conn)
-            return original_filename and (original_filename, trash_filename)
+            return None if original_filename is None else (original_filename, trash_filename)
 
         return self._move_with_entry(email_id, change)
 
@@ -320,6 +360,9 @@ class EmailArchive:
 
         Returns:
             True if successful, False if email not found/not trashed
+
+        Raises:
+            OutsideArchive: The file or its original location is not inside the archive, so nothing changed
         """
         return self._move_with_entry(email_id, lambda conn: self.db.restore_email(email_id, conn=conn))
 
@@ -336,6 +379,9 @@ class EmailArchive:
 
         Returns:
             True if the entry changed
+
+        Raises:
+            OutsideArchive: A name leads outside the archive, so nothing changed
         """
         moved = False
         # The sidecar lock outlives the commit, so a label edit finds message, sidecar and entry at one place
@@ -346,7 +392,7 @@ class EmailArchive:
                     if not names:
                         return False
                     held.enter_context(SidecarLock(self.archive_dir))
-                    src, dst = (self.archive_dir / name for name in names)
+                    src, dst = self._owned_path(names[0]), self._owned_path(names[1], new=True)
                     dst.parent.mkdir(parents=True, exist_ok=True)
                     if src != dst and src.exists():
                         if not rename_to_free_name(src, dst):
@@ -366,29 +412,46 @@ class EmailArchive:
                 src_sidecar.rename(sidecar.sidecar_path(dst))
         return True
 
-    def _delete_files(self, filename: str) -> None:
-        """Delete a message file and its label sidecar, if any."""
-        filepath = self.archive_dir / filename
-        with SidecarLock(self.archive_dir):  # A label edit must not write the sidecar again
-            if filepath.exists():
-                filepath.unlink()
-            sidecar_file = sidecar.sidecar_path(filepath)
-            if sidecar_file.exists():
-                sidecar_file.unlink()
-
     def permanently_delete_emails(self, email_ids: list[str]) -> int:
-        """Permanently delete emails (files + DB records).
+        """Permanently delete emails that are in the trash (files + DB records).
+
+        Any other email stays, as does one whose file is not in the trash folder
+        or cannot be removed. Those last two are printed.
+
+        Each entry goes in one transaction with its files. If the run stops after
+        a file is removed, the entry is still in the trash, and the next run
+        removes it although its file is gone.
 
         Returns:
             Number of emails deleted
         """
-        # Delete files first (and their label sidecars, if any)
-        for eid in email_ids:
-            info = self.db.get_email_by_id(eid)
-            if info:
-                self._delete_files(info[1])
+        deleted = 0
+        kept = []
+        for email_id in email_ids:
+            try:
+                with self.db.writing() as conn:
+                    row = conn.execute(
+                        "SELECT filename FROM emails WHERE email_id = ? AND trashed_at IS NOT NULL", (email_id,)
+                    ).fetchone()
+                    if not row:
+                        continue
+                    with SidecarLock(self.archive_dir):  # A label edit must not write the sidecar again
+                        filepath = self._owned_path(row[0], in_trash=True)
+                        self.db.permanently_delete_emails([email_id], conn=conn)
+                        filepath.unlink(missing_ok=True)
+                        sidecar.sidecar_path(filepath).unlink(missing_ok=True)
+            except (OSError, LockHeld) as error:
+                kept.append(f"{email_id}: {error}")
+            else:
+                deleted += 1
 
-        return self.db.permanently_delete_emails(email_ids)
+        if kept:
+            print(f"⚠️ Not deleted from trash: {len(kept)} email(s)", flush=True)
+            for line in kept[:5]:
+                print(f"  {printable(line)}", flush=True)
+            if len(kept) > 5:
+                print(f"  ... and {len(kept) - 5} more", flush=True)
+        return deleted
 
     def empty_trash(self, expired_only: bool = False, days: int = 30) -> int:
         """Empty the trash.
@@ -408,17 +471,11 @@ class EmailArchive:
         if not rows:
             return 0
 
-        email_ids = [row[0] for row in rows]
-        # Delete files (and their label sidecars, if any)
-        for row in rows:
-            self._delete_files(row[1])
-
-        count = self.db.permanently_delete_emails(email_ids)
-
-        # Clean up empty trash directory
-        if self.trash_dir.exists() and not any(self.trash_dir.iterdir()):
+        count = self.permanently_delete_emails([row[0] for row in rows])
+        try:
             self.trash_dir.rmdir()
-
+        except OSError:
+            pass  # Not empty, or not there
         return count
 
     def auto_expire_trash(self, days: int = 30) -> int:
@@ -609,7 +666,7 @@ class EmailArchive:
         original_handler = signal.signal(signal.SIGINT, signal_handler)
         try:
             # Use shared connection for batching
-            self._batch_conn = sqlite3.connect(self.db.db_path, timeout=DOWNLOAD_LOCK_SECONDS)
+            self._batch_conn = connect_index(self.db.db_path, timeout=DOWNLOAD_LOCK_SECONDS)
             self._batch_conn.execute("PRAGMA journal_mode = WAL")
             self._batch_conn.execute("PRAGMA synchronous = NORMAL")
 
@@ -1054,7 +1111,7 @@ class EmailArchive:
 
         should_close = conn is None
         if conn is None:
-            conn = sqlite3.connect(self.db.db_path)
+            conn = connect_index(self.db.db_path)
 
         try:
             untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)
@@ -1140,7 +1197,7 @@ class EmailArchive:
 
         should_close = conn is None
         if conn is None:
-            conn = sqlite3.connect(self.db.db_path)
+            conn = connect_index(self.db.db_path)
 
         try:
             untracked_id = self._untracked_provider_id(conn, provider_id, account, raw_data)

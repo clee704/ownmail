@@ -1,9 +1,10 @@
 ---
 id: TASK-254
 title: 'Delete forever only from Trash, and keep deletion inside the archive'
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
+updated_date: '2027-01-02 05:33'
 labels:
   - security
   - storage
@@ -28,8 +29,21 @@ Index connections keep the SQLite default `trusted_schema` on (`ownmail/database
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 `permanently_delete_emails` removes only messages whose `trashed_at` is set; for any other ID the file, the sidecar and the row stay
-- [ ] #2 Delete forever, empty Trash and automatic expiry skip and report a row whose file resolves outside the Trash folder of the archive
-- [ ] #3 Trash and restore skip and report a row whose file resolves outside the archive
-- [ ] #4 Every index connection turns `trusted_schema` off
+- [x] #1 `permanently_delete_emails` removes only messages whose `trashed_at` is set; for any other ID the file, the sidecar and the row stay
+- [x] #2 Delete forever, empty Trash and automatic expiry skip and report a row whose file resolves outside the Trash folder of the archive
+- [x] #3 Trash and restore skip and report a row whose file resolves outside the archive
+- [x] #4 Every index connection turns `trusted_schema` off
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+- One check, `EmailArchive._owned_path`, covers delete forever, empty Trash, expiry, Trash and restore. It follows links in the file and in its folder, and refuses a name that leads elsewhere or names a folder. The label editor uses the same check. The archive folder can be a symbolic link. Its `trash` folder cannot, because deletion would then act outside the archive.
+- Each deletion is one transaction: remove the row, remove the file, remove the sidecar, commit. If the row cannot be removed, the files stay. If the run stops after the file is gone, the row is still in Trash and the next run removes it with the sidecar. Removing the row first would leave a file that `verify` or `rebuild` could bring back as mail outside Trash.
+- A file that cannot be removed no longer stops the run. Its row stays in Trash.
+- Trash and restore raise `OutsideArchive`, which rolls the row back. `reconcile` and the bulk actions of the reader go on with the next message. The reader answers 409 when a message was refused, so it no longer claims success. The server output names the message and the reason.
+- `connect_index` opens every index connection with `trusted_schema` off. The sign-in store and the in-memory spelling list are not the index and keep their own connections. This setting limits the functions and virtual tables that stored triggers and views can use. A planted trigger that only changes tables still runs.
+- Seven existing tests deleted messages that were never in Trash. They now move them to Trash first.
+
+- Each move and each deletion takes the database write lock first and the sidecar lock second, for one message at a time, as the other callers do. The path check runs inside both locks. If the lock file cannot be created or taken, the message stays, is reported, and the run goes on.
+<!-- SECTION:NOTES:END -->

@@ -16,6 +16,7 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 
 from ownmail.database import ArchiveDatabase, record_index_format
+from ownmail.index_connection import connect_index
 from ownmail.parser import EmailParser
 
 _LOG = logging.getLogger(__name__)
@@ -338,7 +339,7 @@ class ActiveCache:
             return False
         payload = self._payload_path(entry)
         self._unlink(self._entry_path(active_id))
-        with closing(sqlite3.connect(self.db.db_path)) as conn, conn:
+        with closing(connect_index(self.db.db_path)) as conn, conn:
             self._delete_index_entry(conn, active_id)
         self._unlink(payload)
         self._verified_payloads.pop(active_id, None)
@@ -419,7 +420,7 @@ class ActiveCache:
             # Drafts commonly have no Date header and must remain searchable.
             email_date = entry["content_at"][:19]
         if conn is None:
-            with closing(sqlite3.connect(self.db.db_path)) as connection, connection:
+            with closing(connect_index(self.db.db_path)) as connection, connection:
                 self._write_index_entry(connection, entry, parsed, email_date)
         else:
             self._write_index_entry(conn, entry, parsed, email_date)
@@ -450,7 +451,7 @@ class ActiveCache:
             for suffix in ("", "-journal", "-wal", "-shm"):
                 self._unlink(self.cache_dir / f"ownmail.db{suffix}")
             self._db = ArchiveDatabase(self.cache_dir, gmail_accounts=self.gmail_accounts)
-        with closing(sqlite3.connect(self.db.db_path)) as conn, conn:
+        with closing(connect_index(self.db.db_path)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("DROP TABLE emails_fts")
             conn.execute(

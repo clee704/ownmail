@@ -7,6 +7,7 @@ from pathlib import Path
 
 from ownmail import roles
 from ownmail.cleanup_verify import CleanupHold, index_path, iter_candidate_ids, verify_local
+from ownmail.index_connection import connect_index
 from ownmail.live import IdentityLost, LiveLookupError
 from ownmail.providers.base import ConnectionLost
 from ownmail.threads import linked_identifiers, message_identifiers
@@ -50,7 +51,7 @@ class _ActiveLinks:
         try:
             if self._conn is None:
                 index = index_path(Path(self._archive_root).resolve(strict=True), self._db_path)
-                self._conn = sqlite3.connect(index.as_uri() + "?mode=ro", uri=True)
+                self._conn = connect_index(index.as_uri() + "?mode=ro", uri=True)
             # A download can add messages during the run
             current = (active, self._conn.execute("PRAGMA data_version").fetchone()[0])
             if current != self._read:

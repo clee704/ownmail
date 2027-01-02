@@ -5,6 +5,8 @@ import sqlite3
 import threading
 from pathlib import Path
 
+from ownmail.index_connection import connect_index
+
 
 class IndexMemo:
     """Reuse what a page reads from the index until something writes to it."""
@@ -39,7 +41,7 @@ class IndexMemo:
                 if self._conn is not None:
                     self._conn.close()
                 uri = Path(self._db_path).resolve().as_uri() + "?mode=rw"
-                self._conn = sqlite3.connect(uri, uri=True, check_same_thread=False)
+                self._conn = connect_index(uri, uri=True, check_same_thread=False)
                 self._file = file
             return file, self._conn.execute("PRAGMA data_version").fetchone()[0]
         except (OSError, sqlite3.Error):

@@ -15,6 +15,7 @@ from ownmail.active_cache import ActiveCache
 from ownmail.archive import EmailArchive
 from ownmail.config import get_db_dir, gmail_accounts
 from ownmail.database import ArchiveDatabase
+from ownmail.index_connection import connect_index
 from ownmail.search_limit import watch_connection
 
 
@@ -26,7 +27,7 @@ class _SearchDatabase(ArchiveDatabase):
     def __init__(self, db_path, accounts, stack):
         self.db_path = db_path
         self.gmail_accounts = accounts
-        self._reader = stack.enter_context(closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)))
+        self._reader = stack.enter_context(closing(connect_index(db_path.resolve().as_uri() + "?mode=ro", uri=True)))
         self._reader.execute("PRAGMA temp_store=MEMORY")
         self._reader.execute("BEGIN")
         # Pin the read snapshot and reject missing/old schemas without migrating.

@@ -29,6 +29,14 @@ as well. These files can contain sensitive information; ownmail does not encrypt
 them. A separate `db_dir` can place the index on a faster drive while the archive
 stays on external storage.
 
+Mail that you move to ownmail's Trash goes to the `trash` folder of the archive.
+It is deleted when you empty Trash or delete the message forever, or when `serve` or
+`download` starts after it has been in Trash for more than 30 days. These actions delete only messages that are in Trash, and only files
+in that folder. Moving mail to Trash and restoring it work only inside the archive.
+A message whose index entry leads elsewhere, for example through a symbolic link
+to another folder, stays where it is and is reported. The archive folder itself
+can be a symbolic link, but its `trash` folder cannot be one.
+
 Captured labels preserve organization, such as Projects or Receipts. Mailbox
 status is omitted: IMAP message flags are not saved, and Gmail API system labels
 `UNREAD`, `STARRED` and `IMPORTANT` are filtered before names are stored. IMAP
