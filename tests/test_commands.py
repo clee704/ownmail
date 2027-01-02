@@ -3996,7 +3996,7 @@ class TestCmdRelabel:
         return path
 
     def _run(self, archive, membership, source_name="fastmail", **kwargs):
-        provider = MagicMock()
+        provider = MagicMock(uncertain_folders=[])
         provider.scan_folder_membership.return_value = membership
         with patch("ownmail.providers.imap.ImapProvider", return_value=provider):
             commands.cmd_relabel(archive, source_name, **kwargs)

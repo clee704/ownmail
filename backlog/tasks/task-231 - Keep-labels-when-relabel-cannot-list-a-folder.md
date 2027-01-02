@@ -1,9 +1,10 @@
 ---
 id: TASK-231
 title: Keep labels when relabel cannot list a folder
-status: To Do
+status: Done
 assignee: []
 created_date: '2026-12-27 21:53'
+updated_date: '2027-01-02 04:47'
 labels:
   - imap
 dependencies: []
@@ -22,7 +23,17 @@ Found by reading _relabel_source in ownmail/commands.py during TASK-229; not rep
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 relabel --apply with the server strategy removes no label of a folder that the scan could not open or search
-- [ ] #2 The command names the folders that it could not check
-- [ ] #3 Tests with a fake server cover a refused SELECT and a refused SEARCH, with and without --apply
+- [x] #1 relabel --apply with the server strategy removes no label of a folder that the scan could not open or search
+- [x] #2 The command names the folders that it could not check
+- [x] #3 Tests with a fake server cover a refused SELECT and a refused SEARCH, with and without --apply
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+With the server strategy, relabel now keeps an existing label if its folder is in provider.uncertain_folders, and still corrects the labels of all other folders. Both strategies, with and without --apply, end with a "Could not check" line that names the folders. The list also holds a folder whose UIDVALIDITY the scan could not confirm, so its labels are kept too. The output, the help text and docs/archive.md say this.
+
+Not covered: if a folder opens and lists its UIDs but refuses the FETCH of its headers, the scan does not report it, and the server strategy can still remove its label.
+
+Checks: the new test covers a refused SELECT and a refused SEARCH, each with and without --apply, and compares the sidecar and the database. All four cases failed with the old command, and with only the label protection removed. Not tried against a real server.
+<!-- SECTION:NOTES:END -->

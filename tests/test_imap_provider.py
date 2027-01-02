@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from ownmail import capture, commands, same_message
+from ownmail import capture, commands, same_message, sidecar
 from ownmail.archive import EmailArchive
 from ownmail.cli import cmd_reset_sync
 from ownmail.download_progress import FAILURE_REASONS, DownloadProgress
@@ -2833,6 +2833,35 @@ class TestImapRebuiltFolder:
         commands.cmd_relabel(rebuilt, "imap")
 
         assert "Not found on the server: 2 " in capsys.readouterr().out
+
+    @pytest.mark.parametrize("apply", [False, True], ids=["dry run", "apply"])
+    @pytest.mark.parametrize("damage", ["refused", "unsearchable"])
+    def test_relabel_keeps_the_label_of_a_folder_that_it_could_not_check(self, archive, capsys, damage, apply):
+        server = _MailboxServer({name: {1: self.OLD_1} for name in ("Home", "Left", "Work")})
+        self._backup(archive, server)
+        archive.config = self.CONFIG
+        path = next(archive.archive_dir.rglob("*.eml"))
+        before = sidecar.read_labels(path)
+        assert sorted(before) == ["Home", "Left", "Work"]
+        server.folders["Left"] = {}  # The scan can see that this label is out of date
+        setattr(server, damage, {"Work": ""})
+        provider = _imap_provider(server, host="imap.example.com")
+        capsys.readouterr()
+
+        with (
+            patch("ownmail.providers.imap.ImapProvider", return_value=provider),
+            patch.object(provider, "authenticate"),
+            patch.object(provider, "close"),
+        ):
+            commands.cmd_relabel(archive, "imap", strategy="server", apply=apply)
+
+        out = capsys.readouterr().out
+        assert "? Could not check: Work (existing labels kept)\n" in out
+        assert "Labels removed: 1\n" in out
+        expected = ["Home", "Work"] if apply else ["Home", "Left", "Work"]
+        assert sorted(sidecar.read_labels(path)) == expected
+        with closing(sqlite3.connect(archive.db.db_path)) as conn:
+            assert sorted(label for (label,) in conn.execute("SELECT label FROM email_labels")) == expected
 
     def test_sync_check_reports_a_message_with_a_reused_uid(self, rebuilt, capsys):
         commands.cmd_sync_check(rebuilt)

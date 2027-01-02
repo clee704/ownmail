@@ -1831,7 +1831,8 @@ def cmd_relabel(
       longer reports. That follows post-capture changes, which doc-8 calls a
       bug — it is offered because it is the only way to correct a wrong label
       rather than merely a missing one, and the operator is the one who knows
-      whether they have reorganised since capture.
+      whether they have reorganised since capture. It keeps the labels of a
+      folder that the scan could not check.
 
     Nothing is written without ``apply``; the default run reports the diff.
 
@@ -1946,7 +1947,9 @@ def _relabel_source(
                 current = _current_labels(conn, email_id, filepath)
 
                 if strategy == "server":
-                    new_labels = folders
+                    # The scan does not tell whether the message left a folder that it could not check
+                    unchecked = [label for label in current if label in provider.uncertain_folders]
+                    new_labels = list(dict.fromkeys(folders + unchecked))
                 else:
                     new_labels = current + [f for f in folders if f not in current]
 
@@ -1985,6 +1988,9 @@ def _relabel_source(
         print(f"    Labels removed: {removed}")
     if unmatched:
         print(f"  Not found on the server: {unmatched} (left untouched)")
+    if provider.uncertain_folders:
+        names = ", ".join(map(printable, provider.uncertain_folders))
+        print(f"  ? Could not check: {names} (existing labels kept)")
 
     for filename, old, new in changed[:10]:
         print(f"\n    {printable(filename)}")

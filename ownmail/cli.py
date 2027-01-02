@@ -1399,7 +1399,8 @@ Examples:
             "union (default): add folders the archive is missing, never remove — "
             "cannot overwrite the archive's own labels. "
             "server: make labels exactly what the server reports now, dropping any it "
-            "no longer has, including ones added locally."
+            "no longer has, including ones added locally. "
+            "It keeps the labels of folders that it could not check."
         ),
     )
     relabel_parser.add_argument("--apply", action="store_true", help="Write the changes (default: report only)")

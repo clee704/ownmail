@@ -847,7 +847,8 @@ If the server refuses to open or search a folder, the download also reports an e
 the folder and lists its mail on the next run. For a folder that only provides labels,
 such as an excluded one, it prints the message but does not count an error. If a folder
 can never be opened, add it to `exclude_folders` to stop the error. Folders that the
-server itself marks as not selectable are skipped without a message.
+server itself marks as not selectable are skipped without a message. `relabel` also
+lists folders that it could not check, and `--strategy server` keeps their labels.
 
 See `ownmail verify --help` and `ownmail rebuild --help` for available checks and
 rebuild modes.
