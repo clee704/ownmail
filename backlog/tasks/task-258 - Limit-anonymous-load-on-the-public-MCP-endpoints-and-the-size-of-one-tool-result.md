@@ -3,9 +3,10 @@ id: TASK-258
 title: >-
   Limit anonymous load on the public MCP endpoints and the size of one tool
   result
-status: To Do
+status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
+updated_date: '2027-01-02 04:49'
 labels:
   - security
   - mcp
@@ -30,9 +31,23 @@ TASK-257 covers the cost of one search, and TASK-252 lets the owner refuse unkno
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Registrations above a stated rate are refused, and clients that are already approved keep working meanwhile
-- [ ] #2 While another connection holds the write lock of the store, a request that does not need the store is answered without waiting
-- [ ] #3 The body of a registration request is limited to a few KiB
-- [ ] #4 One thread page has a limit on its total characters, and the result says when messages were cut or left out
-- [ ] #5 `ownmail mcp revoke` succeeds while registrations arrive at the measured rate
+- [x] #1 Registrations above a stated rate are refused, and clients that are already approved keep working meanwhile
+- [x] #2 While another connection holds the write lock of the store, a request that does not need the store is answered without waiting
+- [x] #3 The body of a registration request is limited to a few KiB
+- [x] #4 One thread page has a limit on its total characters, and the result says when messages were cut or left out
+- [x] #5 `ownmail mcp revoke` succeeds while registrations arrive at the measured rate
 <!-- AC:END -->
+
+## Implementation Notes
+
+<!-- SECTION:NOTES:BEGIN -->
+Limits and reasons:
+- Registration: 5 a second after a burst of 20, for all callers together. Behind a proxy or tunnel every request can come from loopback, and ownmail trusts no forwarded-for header. At 5 a second strangers need over 30 minutes to fill the table of 10,000 unapproved clients, longer than the 10 minutes of an approval. Other endpoints have no rate limit, so registered clients keep working. The cost: during a flood a new client competes for the 5 slots and may have to retry. TASK-252 addresses who may register.
+- Registration body: 8 KiB, twice the 4,096 characters of metadata that are kept. /authorize, /token and /revoke: 64 KiB, the limit of the passkey endpoints.
+- Thread page: 500,000 characters of JSON, five times the default page. The page ends before the message that would pass the limit, sets size_limited and names that message in next_offset. A message that is over the limit alone gets a too_large error in its place, so paging always advances.
+- Host commands wait 10 seconds for the store lock. Servers still give up after 1 second.
+
+Store calls of the public server run on worker threads, so a wait for the lock no longer stops the event loop. The guard of the public server now checks only that the store exists, and handlers open it when they need it. With a missing store every request still gets 503. With a locked or unreadable store, the metadata and a request without a token are answered, and requests that need the store get 503. A loopback server with a store still checks it for every request, now on a worker thread.
+
+Criterion 5 measured with a real server on loopback and a synthetic store: 105 registrations a second arrived, 8 of 8 revoke commands succeeded in under 0.4 seconds each, and the slowest of 50 metadata requests took 1 ms.
+<!-- SECTION:NOTES:END -->

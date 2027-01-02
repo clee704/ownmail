@@ -415,6 +415,8 @@ with JSON responses. It has four read-only tools:
   default. Each entry has the fields `ownmail read` prints, or an error when
   that one message cannot be read. A cached server copy of an archived message
   appears once, and messages in ownmail's Trash are left out unless selected.
+  A page that would pass 500,000 characters ends early with `size_limited` set to
+  `true`; continue from `pagination.next_offset`.
 
 Error envelopes are flagged as tool errors. Every call opens its own read-only
 snapshot under the contract above, so the archive, index and caches are never
@@ -497,8 +499,14 @@ take effect without a restart. `ownmail passkey` is the same command as
 
 Enrollment creates `ownmail-mcp-auth.db` beside `ownmail.db`. It holds passkeys,
 clients, web sessions and token digests and cannot be rebuilt from the archive.
-If you lose it, enroll and connect again. While it is missing or unreadable, the
-public server answers every request with HTTP 503.
+If you lose it, enroll and connect again. While it is missing, the public server
+answers every request with HTTP 503. While it is unreadable or locked, requests
+that need it get HTTP 503.
+
+The public server accepts five client registrations a second, after a burst of 20,
+and answers others with HTTP 429. The limit counts all callers together, because
+behind a proxy or tunnel they can share one address. During a flood a new client
+may have to try again; clients that are already registered keep working.
 
 ## Export
 

@@ -9,6 +9,8 @@ from ownmail.search_readonly import SearchUnavailable
 
 DEFAULT_BODY_LIMIT = 20000
 MAX_BODY_LIMIT = 100000
+# Five times a default thread page (20 messages of 5,000 characters), and room for several bodies of the maximum length.
+MAX_THREAD_PAGE_LENGTH = 500000
 
 
 class MessageParseError(Exception):
@@ -103,7 +105,9 @@ def read_thread_json(archive, message_id: str, *, limit: int, offset: int, body_
     """Return one page of a message's thread, each entry shaped like read_message_json.
 
     An entry whose file cannot be read or parsed carries an error instead, so
-    one bad message does not hide the rest. The caller owns the acquisition
+    one bad message does not hide the rest. A page ends early, with size_limited
+    true, before the message that would take it past MAX_THREAD_PAGE_LENGTH;
+    next_offset then names that message. The caller owns the acquisition
     context, as for read_message_json.
     """
     validate_search_pagination(limit, offset)
@@ -112,18 +116,35 @@ def read_thread_json(archive, message_id: str, *, limit: int, offset: int, body_
     infos = archive.active_infos()
     members = _thread_members(archive, message_id, infos)
     messages = []
+    length = 0
+    size_limited = False
     for member, row in members[offset : offset + limit]:
         try:
-            messages.append(_message_fields(archive, member, row, body_limit, infos.get(member)))
+            entry = _message_fields(archive, member, row, body_limit, infos.get(member))
         except MessageParseError as error:
-            messages.append({"id": member, "error": {"code": "parse_failed", "message": str(error)}})
+            entry = {"id": member, "error": {"code": "parse_failed", "message": str(error)}}
         except (SearchUnavailable, OSError, ValueError) as error:
-            messages.append({"id": member, "error": {"code": "unavailable", "message": str(error)}})
+            entry = {"id": member, "error": {"code": "unavailable", "message": str(error)}}
+        entry_length = len(json.dumps(entry, ensure_ascii=False))
+        if entry_length > MAX_THREAD_PAGE_LENGTH:
+            # Even a page of its own could not hold it, so report it in place and let the thread go on.
+            error = {"code": "too_large", "message": "Message is too large for a thread page; read it by its ID"}
+            entry = {"id": member, "error": error}
+            entry_length = len(json.dumps(entry, ensure_ascii=False))
+        if length + entry_length > MAX_THREAD_PAGE_LENGTH:
+            size_limited = True
+            break
+        messages.append(entry)
+        length += entry_length
+    page = pagination(limit, offset, size_limited or len(members) > offset + limit)
+    if size_limited:
+        page["next_offset"] = offset + len(messages)
     return json.dumps(
         {
             "id": message_id,
             "messages": messages,
-            "pagination": pagination(limit, offset, len(members) > offset + limit),
+            "pagination": page,
+            "size_limited": size_limited,
         },
         ensure_ascii=False,
     )

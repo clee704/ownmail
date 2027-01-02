@@ -235,6 +235,37 @@ def test_read_thread_pages_the_thread_oldest_first_as_read_message_entries(tmp_p
     assert page["messages"][1]["body"] == "First reply\n"
 
 
+def test_read_thread_ends_a_page_at_its_character_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    monkeypatch.setattr(read_json, "MAX_THREAD_PAGE_LENGTH", 2000)
+    archive = EmailArchive(tmp_path / "archive")
+    extra = {"b": f"To: {'x' * 2500}@example.test\n"}
+    for day, name in enumerate("abcde", 1):
+        store_dated(
+            archive,
+            name,
+            f"{day} Jan 2024 10:00:00 +0000",
+            f"2024-01-0{day}T10:00:00+00:00",
+            name * 700,
+            f"Message-ID: <{name}@example.test>\nReferences: <a@example.test>\n{extra.get(name, '')}",
+        )
+    archive.refresh_threads()
+
+    seen = []
+    offset = 0
+    while offset is not None:
+        _, text = call(archive.archive_dir, "read_thread", {"message_id": "a", "limit": 4, "offset": offset})
+        page = json.loads(text)
+        assert sum(len(json.dumps(entry, ensure_ascii=False)) for entry in page["messages"]) <= 2000
+        offset = page["pagination"]["next_offset"]
+        assert page["pagination"]["has_more"] is (offset is not None)
+        seen.append(([entry["id"] for entry in page["messages"]], page["size_limited"]))
+        # The headers alone are over the limit, so no later page could hold this message either.
+        assert all(("error" in entry) == (entry["id"] == "b") for entry in page["messages"])
+    assert [name for names, _ in seen for name in names] == list("abcde")
+    assert [limited for _, limited in seen] == [True] * (len(seen) - 1) + [False] and len(seen) > 1
+
+
 def test_read_thread_merges_cached_copies_and_leaves_out_trash(mixed, tmp_path, monkeypatch):  # noqa: F811
     archive, ids = mixed
     monkeypatch.setattr(json_reads, "load_config", lambda *_: {})

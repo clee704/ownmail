@@ -86,6 +86,11 @@ SESSION_IDLE = 14 * 24 * 3600
 # Browsing would otherwise write to the store on every request.
 SESSION_USE_INTERVAL = 3600
 
+# A server gives up early, because a browser or client waits for the answer. A host command such as revoke must get
+# its turn even while the servers keep writing.
+SERVER_LOCK_TIMEOUT = 1
+COMMAND_LOCK_TIMEOUT = 10
+
 
 class StoreUnavailable(Exception):
     """The passkey store could not be opened or read."""
@@ -122,10 +127,11 @@ def token_digest(token: str) -> bytes:
 class PasskeyStore:
     """Only the host's enroll command can initialize the store."""
 
-    def __init__(self, root: Path, config: dict):
+    def __init__(self, root: Path, config: dict, lock_timeout: float = SERVER_LOCK_TIMEOUT):
         if config.get("db_dir") is not None and not isinstance(config["db_dir"], str):
             raise SearchUnavailable("db_dir must be a directory path")
         self.path = (get_db_dir(config) or root) / "ownmail-mcp-auth.db"
+        self.lock_timeout = lock_timeout
 
     def present(self) -> bool:
         try:
@@ -150,7 +156,7 @@ class PasskeyStore:
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise StoreUnavailable
             uri = self.path.absolute().as_uri() + "?mode=rw"
-            with closing(sqlite3.connect(uri, uri=True, timeout=1)) as db, db:
+            with closing(sqlite3.connect(uri, uri=True, timeout=self.lock_timeout)) as db, db:
                 db.row_factory = sqlite3.Row
                 # A failed first enroll, or opening the path in a SQLite shell, leaves a file with no tables
                 # and no data, possibly readable by others.
@@ -333,7 +339,7 @@ def _timestamp(value: int | None) -> str:
 def run_store_command(args) -> int:
     """Manage passkeys and OAuth access locally without opening the mail index."""
     try:
-        store = PasskeyStore(*read_config(args.config, args.archive_root))
+        store = PasskeyStore(*read_config(args.config, args.archive_root), COMMAND_LOCK_TIMEOUT)
         if args.command == "mcp" and args.mcp_command == "revoke":
             store.revoke_clients()
             print("Revoked every MCP client and token. Clients must connect and be approved again.")

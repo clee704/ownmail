@@ -3,8 +3,11 @@
 import asyncio
 import json
 import sqlite3
+import threading
 import time
 from base64 import urlsafe_b64encode
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from hashlib import sha256
 from html import unescape
 from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
@@ -12,7 +15,6 @@ from urllib.parse import parse_qs, parse_qsl, urlencode, urlsplit
 import httpx2
 import pytest
 from mcp.client.auth.oauth2 import OAuthClientProvider
-from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from starlette.testclient import TestClient
 
@@ -560,8 +562,83 @@ def test_authorize_refuses_a_client_that_does_not_name_this_server(public_client
     assert response.status_code == 400 and "invalid_target" in response.text
 
 
-def test_authorize_bounds_the_request_body(public_client, owner):
-    assert public_client.post("/authorize", content=b"x" * (DEFAULT_MAX_REQUEST_BODY_SIZE + 1)).status_code == 413
+@pytest.mark.parametrize(
+    "path, limit", [("/register", 8192), ("/authorize", 65536), ("/token", 65536), ("/revoke", 65536)]
+)
+def test_oauth_endpoints_bound_the_request_body(public_client, owner, path, limit):
+    assert public_client.post(path, content=b"x" * limit).status_code in (400, 401)
+    assert public_client.post(path, content=b"x" * (limit + 1)).status_code == 413
+
+
+def test_registration_flood_is_refused_while_connected_clients_keep_working(public_client, owner, monkeypatch):
+    client_id, tokens = connect(public_client, owner)
+    for _ in range(200):
+        refused = register(public_client)
+        if refused.status_code != 201:
+            break
+    assert refused.status_code == 429 and refused.headers["Retry-After"] == "1"
+    # A client that runs in a web page can read the refusal too.
+    assert refused.headers["Access-Control-Allow-Origin"] == "*"
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    assert refresh(public_client, client_id, tokens).status_code == 200
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + 1)
+    assert register(public_client).status_code == 201
+
+
+def test_requests_that_need_no_store_are_answered_while_it_is_locked(public_client, owner, tmp_path):
+    _, tokens = connect(public_client, owner)
+    with closing(sqlite3.connect(PasskeyStore(tmp_path, {}).path)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        assert public_client.get("/.well-known/oauth-authorization-server").status_code == 200
+        assert public_client.post("/mcp", json={}).status_code == 401
+        assert call(public_client, tokens["access_token"], "list_recent").status_code == 503
+        assert public_client.get(authorize_url("any")).status_code == 503
+
+
+@pytest.mark.parametrize("waiting", ["/mcp", "/register", "/token", "/passkey", "/passkey/sign-in/options"])
+def test_a_request_waiting_for_the_store_does_not_hold_up_others(
+    public_server, public_client, owner, monkeypatch, waiting
+):
+    _, tokens = connect(public_client, owner)
+    reached, release = threading.Event(), threading.Event()
+    timeouts = []
+    connect_store = public_server.store.connect
+
+    def slow_connect(**kwargs):
+        reached.set()
+        if not release.wait(5):
+            timeouts.append(kwargs)
+        return connect_store(**kwargs)
+
+    monkeypatch.setattr(public_server.store, "connect", slow_connect)
+    requests = {
+        "/mcp": lambda: call(public_client, tokens["access_token"], "list_recent"),
+        "/register": lambda: register(public_client),
+        "/token": lambda: refresh(public_client, "unknown", tokens),
+        "/passkey": lambda: public_client.get("/passkey"),
+        "/passkey/sign-in/options": lambda: public_client.post("/passkey/sign-in/options", json={}),
+    }
+    with ThreadPoolExecutor() as pool:
+        pending = pool.submit(requests[waiting])
+        assert reached.wait(5)
+        assert public_client.get("/.well-known/oauth-authorization-server").status_code == 200
+        release.set()
+        assert pending.result().status_code < 500
+    assert not timeouts
+
+
+def test_revoke_command_waits_for_a_busy_store(public_client, owner, tmp_path, monkeypatch, capsys):
+    client_id, _ = connect(public_client, owner)
+    with closing(sqlite3.connect(PasskeyStore(tmp_path, {}).path, check_same_thread=False)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        # Longer than a server waits.
+        timer = threading.Timer(1.5, other.rollback)
+        timer.start()
+        status, _ = run_mcp(monkeypatch, capsys, "revoke", global_options=("--archive-root", str(tmp_path)))
+        timer.join()
+    assert status == 0
+    assert public_client.get(authorize_url(client_id)).status_code == 400
 
 
 def test_public_server_refuses_everything_until_a_store_exists(public_client):

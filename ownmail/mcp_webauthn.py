@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse
 
@@ -24,20 +25,33 @@ def _error(status: int) -> JSONResponse:
 
 
 class StoreGuard:
-    """Refuse every request while auth state is unavailable, unless a loopback-only server never had any."""
+    """Refuse requests while auth state is unavailable, unless a loopback-only server never had any.
 
-    def __init__(self, app, store: PasskeyStore, required: bool):
+    A public server's handlers open the store themselves when they need it, so a request that does not need it is
+    answered even while the store is locked. A loopback server has no such handler in front of its tools, so the
+    guard opens the store for it.
+    """
+
+    def __init__(self, app, store: PasskeyStore, public: bool, required: bool):
         self.app = app
         self.store = store
+        self.public = public
         self.required = required
+
+    def check(self, path: str) -> None:
+        present = self.store.present()
+        self.required = self.required or present
+        if self.public:
+            if not present:
+                raise StoreUnavailable
+        elif self.required or path.startswith("/passkey"):
+            with self.store.connect():
+                pass
 
     async def __call__(self, scope, receive, send):
         if scope["type"] == "http":
-            self.required = self.required or self.store.present()
             try:
-                if self.required or scope["path"].startswith("/passkey"):
-                    with self.store.connect():
-                        pass
+                await run_in_threadpool(self.check, scope["path"])
                 await self.app(scope, receive, send)
             except StoreUnavailable:
                 await _error(503)(scope, receive, send)
@@ -54,7 +68,8 @@ class PasskeyRoutes:
         self.ceremony = PasskeyCeremony(store)
 
     def mount(self, app) -> None:
-        app.add_middleware(StoreGuard, store=self.store, required=self.oauth is not None or self.store.present())
+        public = self.oauth is not None
+        app.add_middleware(StoreGuard, store=self.store, public=public, required=public or self.store.present())
         app.add_route("/passkey", self.handle, methods=["GET"])
         actions = ["enroll", "sign-in"]
         if self.oauth:
@@ -77,8 +92,8 @@ class PasskeyRoutes:
         try:
             if request.method in ("GET", "HEAD"):
                 if path == "/passkey/approve":
-                    return self.approval_page(request.query_params.get("request"))
-                if not self.store.known_host(host):
+                    return await run_in_threadpool(self.approval_page, request.query_params.get("request"))
+                if not await run_in_threadpool(self.store.known_host, host):
                     return _error(403)
                 return _page(None)
             if request.headers.getlist("origin") != [f"https://{host}"]:
@@ -100,8 +115,8 @@ class PasskeyRoutes:
                 return _error(400)
             action = path.removeprefix("/passkey/").removesuffix("/options")
             if path.endswith("/options"):
-                return self.begin(host, action, data)
-            return self.finish(host, action, data, request.cookies.get(COOKIE))
+                return await run_in_threadpool(self.begin, host, action, data)
+            return await run_in_threadpool(self.finish, host, action, data, request.cookies.get(COOKIE))
         except StoreUnavailable:
             return _error(503)
         except Refused:

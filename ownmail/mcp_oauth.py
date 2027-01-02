@@ -6,7 +6,10 @@ stores what they need and issues a code only after the passkey page reports an a
 The redirect to a client names this server in iss (RFC 9207), and the client compares it with the server it
 meant to use. Without it, a malicious server in the same client could send the owner here and receive the code.
 The SDK does not announce iss, and it redirects errors to addresses that anyone can register, so routes()
-replaces its metadata and authorization routes.
+replaces its metadata and authorization routes. It also replaces the registration route, to limit the rate.
+
+A store call can wait for another process's write lock, so it runs on a worker thread. The event loop then keeps
+answering other requests.
 """
 
 import secrets
@@ -16,6 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from mcp.server.auth.handlers.authorize import AuthorizationHandler
 from mcp.server.auth.handlers.metadata import MetadataHandler
+from mcp.server.auth.handlers.register import RegistrationHandler
 from mcp.server.auth.provider import (
     AccessToken,
     AuthorizationCode,
@@ -27,13 +31,21 @@ from mcp.server.auth.provider import (
     TokenError,
     construct_redirect_uri,
 )
-from mcp.server.auth.routes import AUTHORIZATION_PATH, build_metadata, cors_middleware
+from mcp.server.auth.routes import (
+    AUTHORIZATION_PATH,
+    REGISTRATION_PATH,
+    REVOCATION_PATH,
+    TOKEN_PATH,
+    build_metadata,
+    cors_middleware,
+)
 from mcp.server.auth.settings import AuthSettings
-from mcp.server.transport_security import DEFAULT_MAX_REQUEST_BODY_SIZE, RequestBodyLimitMiddleware
+from mcp.server.transport_security import RequestBodyLimitMiddleware
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
-from starlette.responses import PlainTextResponse, Response
-from starlette.routing import Route, request_response
+from starlette.responses import JSONResponse, PlainTextResponse, Response
+from starlette.routing import BaseRoute, Route, request_response
 
 from ownmail.mcp_passkeys import PasskeyStore, Refused, token_digest
 from ownmail.mcp_state import SignedState
@@ -46,6 +58,15 @@ REFRESH_LIFETIME = 30 * 24 * 3600
 # that the owner never approved. If that client was waiting for approval and has no secret, approve() restores it.
 MAX_UNUSED_CLIENTS = 10000
 MAX_CLIENT_INFO = 4096
+# At this rate strangers need over 30 minutes to push out a client, and an approval lasts 10. The limit is global,
+# because behind a proxy or tunnel every request can come from the same address. Only registration is limited, so
+# clients that are already registered keep working during a flood.
+REGISTRATIONS_PER_SECOND = 5
+REGISTRATION_BURST = 20
+# Twice the metadata that is kept, for whitespace and fields that are not.
+MAX_REGISTRATION_BODY = 8192
+# The other OAuth requests carry a few short fields and a state that the client chooses.
+MAX_OAUTH_BODY = 65536
 
 
 def _issue(db: sqlite3.Connection, grant_id: int, kind: str, lifetime: int) -> str:
@@ -55,6 +76,24 @@ def _issue(db: sqlite3.Connection, grant_id: int, kind: str, lifetime: int) -> s
         (token_digest(token), grant_id, kind, int(time.time()) + lifetime),
     )
     return token
+
+
+class RegistrationLimit:
+    """Allow a burst of registrations, then a steady rate. Only the event loop may call take()."""
+
+    def __init__(self):
+        self.available = REGISTRATION_BURST
+        self.updated = time.monotonic()
+
+    def take(self) -> bool:
+        now = time.monotonic()
+        refill = (now - self.updated) * REGISTRATIONS_PER_SECOND
+        self.available = min(REGISTRATION_BURST, self.available + refill)
+        self.updated = now
+        if self.available < 1:
+            return False
+        self.available -= 1
+        return True
 
 
 class ApprovalRedirectHandler(AuthorizationHandler):
@@ -83,9 +122,10 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         self.resource = f"{self.issuer}/mcp"
         self.approval_url = f"{self.issuer}/passkey/approve?request="
         self.state = SignedState()
+        self.registrations = RegistrationLimit()
 
-    def routes(self, settings: AuthSettings) -> list[Route]:
-        """Return the metadata and authorization routes to put before the SDK's own."""
+    def routes(self, settings: AuthSettings, sdk_routes: list[BaseRoute]) -> list[BaseRoute]:
+        """Return the app's routes with ownmail's own before the SDK's."""
         metadata = build_metadata(
             settings.issuer_url,
             settings.service_documentation_url,
@@ -94,7 +134,19 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         )
         metadata.authorization_response_iss_parameter_supported = True
         authorize = request_response(ApprovalRedirectHandler(self).handle)
-        return [
+        registration = RegistrationHandler(self, options=settings.client_registration_options)
+        register = RequestBodyLimitMiddleware(request_response(registration.handle), MAX_REGISTRATION_BODY)
+
+        async def limited_register(_request: Request):
+            if self.registrations.take():
+                return register  # Starlette calls the result as an ASGI app, as it does a response.
+            return JSONResponse(
+                {"error": "too_many_requests", "error_description": "Too many registrations. Try again later."},
+                status_code=429,
+                headers={"Cache-Control": "no-store", "Retry-After": "1"},
+            )
+
+        own = [
             Route(
                 "/.well-known/oauth-authorization-server",
                 cors_middleware(MetadataHandler(metadata).handle, ["GET", "OPTIONS"]),
@@ -102,12 +154,24 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
             ),
             Route(
                 AUTHORIZATION_PATH,
-                RequestBodyLimitMiddleware(authorize, DEFAULT_MAX_REQUEST_BODY_SIZE),
+                RequestBodyLimitMiddleware(authorize, MAX_OAUTH_BODY),
                 methods=["GET", "POST"],
             ),
+            Route(
+                REGISTRATION_PATH,
+                cors_middleware(limited_register, ["POST", "OPTIONS"]),
+                methods=["POST", "OPTIONS"],
+            ),
         ]
+        for route in sdk_routes:
+            if isinstance(route, Route) and route.path in (TOKEN_PATH, REVOCATION_PATH):
+                route.app = RequestBodyLimitMiddleware(route.app, MAX_OAUTH_BODY)
+        return own + sdk_routes
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
+        return await run_in_threadpool(self._client, client_id)
+
+    def _client(self, client_id: str) -> OAuthClientInformationFull | None:
         with self.store.connect() as db:
             row = db.execute("SELECT info FROM clients WHERE id = ?", (client_id,)).fetchone()
         return OAuthClientInformationFull.model_validate_json(row["info"]) if row else None
@@ -128,8 +192,11 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         info = client_info.model_dump_json(exclude_none=True)
         if len(info) > MAX_CLIENT_INFO:
             raise RegistrationError("invalid_client_metadata", "Client metadata is too large")
+        await run_in_threadpool(self._add_client, client_info.client_id, info)
+
+    def _add_client(self, client_id: str, info: str) -> None:
         with self.store.connect() as db:
-            db.execute("INSERT INTO clients (id, info) VALUES (?, ?)", (client_info.client_id, info))
+            db.execute("INSERT INTO clients (id, info) VALUES (?, ?)", (client_id, info))
             db.execute(
                 """DELETE FROM clients WHERE rowid IN (
                        SELECT rowid FROM clients WHERE id NOT IN (SELECT client_id FROM grants)
@@ -260,30 +327,33 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
     async def load_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: str
     ) -> AuthorizationCode | None:
-        fields = self._load("code", authorization_code, client.client_id)
+        fields = await run_in_threadpool(self._load, "code", authorization_code, client.client_id)
         return AuthorizationCode(code=authorization_code, **fields) if fields else None
 
     async def exchange_authorization_code(
         self, client: OAuthClientInformationFull, authorization_code: AuthorizationCode
     ) -> OAuthToken:
-        return self._exchange(authorization_code.code)
+        return await run_in_threadpool(self._exchange, authorization_code.code)
 
     async def load_refresh_token(self, client: OAuthClientInformationFull, refresh_token: str) -> RefreshToken | None:
-        fields = self._load("refresh", refresh_token, client.client_id)
+        fields = await run_in_threadpool(self._load, "refresh", refresh_token, client.client_id)
         return RefreshToken(token=refresh_token, **fields) if fields else None
 
     async def exchange_refresh_token(
         self, client: OAuthClientInformationFull, refresh_token: RefreshToken, scopes: list[str]
     ) -> OAuthToken:
-        return self._exchange(refresh_token.token)
+        return await run_in_threadpool(self._exchange, refresh_token.token)
 
     async def load_access_token(self, token: str) -> AccessToken | None:
-        fields = self._load("access", token)
+        fields = await run_in_threadpool(self._load, "access", token)
         return AccessToken(token=token, **fields) if fields else None
 
     async def revoke_token(self, token: AccessToken | RefreshToken) -> None:
+        await run_in_threadpool(self._end_grant, token.token)
+
+    def _end_grant(self, token: str) -> None:
         with self.store.connect() as db:
             db.execute(
                 "DELETE FROM tokens WHERE grant_id = (SELECT grant_id FROM tokens WHERE digest = ?)",
-                (token_digest(token.token),),
+                (token_digest(token),),
             )
