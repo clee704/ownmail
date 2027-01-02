@@ -330,8 +330,8 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 23zzo | TASK-232 | high | Cleanup holds all mail saved before captures recorded their proof; the maintainer asked for a way to confirm it; changes what cleanup may move to Trash, so it needs a PR |
 | 23zzoa | TASK-251 | high | Found in the security audit of 2027-01-01: the owner cannot list approved MCP clients or end one; the maintainer called it a high priority, so it is first among the tasks not yet started; needs new columns in the sign-in store, sign-off and a PR |
 | 23zzp | TASK-233 | low | Found in TASK-232, which it depends on: a lost database loses the Gmail ID of older messages |
-| 23zzq | TASK-234 | medium | Found in the TASK-232 review: a sidecar that cannot be read is replaced, and the user's labels are lost |
-| 23zzr | TASK-235 | low | Found in the TASK-232 review: two overlapping writes to one sidecar can lose a label edit |
+| 23zzq | ~~TASK-234~~ | medium | **Done.** A sidecar that could not be read was replaced, and the user's labels were lost |
+| 23zzr | ~~TASK-235~~ | low | **Done.** Two overlapping writes to one sidecar could lose a label edit |
 | 23zzs | TASK-236 | high | The maintainer asked to clean up IMAP servers too and chose to hold mail linked to Inbox or Drafts; moves server mail and needs a PR |
 | 23zzt | ~~TASK-237~~ | medium | **Closed, not built.** TASK-241 cleans up a Gmail account that stays on IMAP, so no switch to the Gmail API is needed |
 | 23zzu | TASK-238 | low | Found while checking TASK-236: a lock held for more than five seconds stops a download, and fails a test on a busy worker |
@@ -372,17 +372,17 @@ keep their Phase 4 milestone for history, but do not jump ahead of the table.
 | 37 | TASK-253 | medium | Found in the security audit of 2027-01-01: an approval needs only a passkey gesture at any time; the maintainer chooses an option before any code, then sign-off and a PR |
 | 38 | TASK-254 | medium | Found in the security audit of 2027-01-01: delete forever removes mail that is not in Trash, and deletion follows index paths outside the archive; changes which files are deleted, so it needs sign-off and a PR |
 | 39 | TASK-255 | medium | Found in the security audit of 2027-01-01: without sign-in every local process can read and change the archive, and two documents say otherwise; decide on a per-start secret |
-| 40 | TASK-256 | low | Found in the security audit of 2027-01-01: one crafted message stalls HTML rendering, fails to open, or ends a PDF export |
-| 41 | TASK-257 | low | Found in the security audit of 2027-01-01: a short query can hold a worker for a minute |
-| 42 | TASK-258 | low | Found in the security audit of 2027-01-01: the public MCP endpoints have no rate limit, and one thread page can reach about 50 MB |
-| 43 | TASK-259 | low | Found in the security audit of 2027-01-01: store mode, duplicate SDK routes, client secrets stored as issued |
-| 44 | TASK-260 | low | Found in the security audit of 2027-01-01: child processes import from the working folder, and the attachment reader inherits the passphrase |
+| 40 | ~~TASK-256~~ | low | **Done.** One crafted message stalled HTML rendering, failed to open, or ended a PDF export |
+| 41 | ~~TASK-257~~ | low | **Done.** A short query could hold a worker for a minute |
+| 42 | ~~TASK-258~~ | low | **Done.** The public MCP endpoints had no rate limit, and one thread page could reach about 50 MB |
+| 43 | ~~TASK-259~~ | low | **Done.** Store mode, duplicate SDK routes and client secrets stored as issued |
+| 44 | ~~TASK-260~~ | low | **Done.** Child processes imported from the working folder, and the attachment reader inherited the passphrase |
 | 45 | TASK-261 | low | Found in the security audit of 2027-01-01: a stored IMAP password goes to whichever host the configuration names; credential handling, so it needs sign-off and a PR |
 | 46 | TASK-262 | low | Found in the security audit of 2027-01-01: an unattended download can wait on browser consent while it holds the lock, and the signed-in account is not checked; changes the Gmail sign-in, so it needs sign-off and a PR |
 | 47 | TASK-263 | low | Found in the security audit of 2027-01-01: nothing limits message sizes in a fetch, and a long label costs seconds in each role lookup |
 | 48 | TASK-264 | low | Found in the security audit of 2027-01-01: exports, folders and the download lock are not private, and new message files are not flushed; the passphrase file check needs sign-off |
-| 49 | TASK-265 | low | Found in the security audit of 2027-01-01: reconcile says the bin is permanent only when emptied, while Trash expires after 30 days; text only |
-| 50 | TASK-266 | low | Found in the security audit of 2027-01-01: the byline hides the sender's address, and direction overrides survive in the reader and the terminal |
+| 49 | ~~TASK-265~~ | low | **Done.** reconcile said the bin is permanent only when emptied, while Trash expires after 30 days |
+| 50 | ~~TASK-266~~ | low | **Done.** The byline hid the sender's address, and direction overrides survived in the reader and the terminal |
 | 51 | TASK-267 | low | Found in the security audit of 2027-01-01: missing response headers and loose remote-content switches; defense in depth |
 | 52 | TASK-268 | low | Found in the security audit of 2027-01-01: dependency floors, no hashed lock file, actions and hooks pinned to tags, publishing may ship untracked files |
 | 53 | TASK-269 | medium | Requested by the maintainer after the security audit of 2027-01-01: no page describes a secure always-on setup from start to finish; documentation only |
