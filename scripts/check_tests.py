@@ -35,7 +35,7 @@ IMPACT = {
     "ownmail/static/app-preferences.js": "list_density ui_shell home_screen_recovery",
     "ownmail/templates/_email_list.html": "web list_density list_selection conversation_lists sender_navigation list_refresh",
     "ownmail/templates/_message_row.html": "web list_density list_selection conversation_lists sender_navigation list_refresh",
-    "ownmail/templates/_list_selection.html": "list_selection conversation_lists message_actions list_refresh",
+    "ownmail/static/list-selection.js": "list_selection conversation_lists message_actions list_refresh",
     "ownmail/templates/_search_field.html": "ui_shell loading_navigation sender_navigation web",
     "ownmail/templates/search.html": "web ui_shell loading_navigation conversation_lists list_selection spelling list_refresh",
     "ownmail/templates/help.html": "web ui_shell database",
