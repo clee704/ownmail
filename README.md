@@ -498,7 +498,9 @@ take effect without a restart. `ownmail passkey` is the same command as
 [web sign-in](docs/setup.md#passkey-sign-in), so `reset` removes those too.
 
 Enrollment creates `ownmail-mcp-auth.db` beside `ownmail.db`. It holds passkeys,
-clients, web sessions and token digests and cannot be rebuilt from the archive.
+clients with their secrets, web sessions and token digests and cannot be rebuilt
+from the archive. If other users have access to the file, ownmail makes it private
+and prints a warning, or refuses it when another user owns it.
 If you lose it, enroll and connect again. While it is missing, the public server
 answers every request with HTTP 503. While it is unreadable or locked, requests
 that need it get HTTP 503.

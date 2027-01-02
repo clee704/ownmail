@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sqlite3
+import sys
 import threading
 import time
 from base64 import urlsafe_b64encode
@@ -464,10 +465,18 @@ def test_an_unknown_passkey_cannot_approve(public_client, owner):
     assert approve(public_client, stranger, request).status_code == 401
 
 
+def sleep_host(monkeypatch, seconds):
+    """Advance only the clock that counts while the host sleeps; its name depends on the system."""
+    sleep_clock = time.CLOCK_MONOTONIC_RAW if sys.platform == "darwin" else time.CLOCK_BOOTTIME
+    clock_gettime = time.clock_gettime
+    monkeypatch.setattr(
+        time, "clock_gettime", lambda clock: clock_gettime(clock) + (seconds if clock == sleep_clock else 0)
+    )
+
+
 def test_approval_expires(public_client, owner, monkeypatch):
     request = approval_request(public_client, register(public_client).json()["client_id"])
-    now = time.monotonic()
-    monkeypatch.setattr(time, "monotonic", lambda: now + 601)
+    sleep_host(monkeypatch, 601)
     assert public_client.post("/passkey/approve/options", json={"request": request}).status_code == 403
 
 
@@ -662,6 +671,28 @@ def test_passkey_pages_refuse_other_hosts_in_public_mode(public_client, owner, t
     assert public_client.get("/passkey", headers={"Host": "second.example"}).status_code == 403
 
 
+def test_public_server_has_only_the_routes_that_ownmail_checked(public_server):
+    """A path that a later SDK adds shows up here, so someone checks it before it goes public."""
+    app = public_server.streamable_http_app(stateless_http=True, json_response=True)
+    assert sorted(route.path for route in app.router.routes) == [
+        "/.well-known/oauth-authorization-server",
+        "/.well-known/oauth-protected-resource/mcp",
+        "/authorize",
+        "/mcp",
+        "/passkey",
+        "/passkey/approve",
+        "/passkey/approve",
+        "/passkey/approve/options",
+        "/passkey/enroll",
+        "/passkey/enroll/options",
+        "/passkey/sign-in",
+        "/passkey/sign-in/options",
+        "/register",
+        "/revoke",
+        "/token",
+    ]
+
+
 def test_loopback_server_has_no_oauth_or_approval_routes(tmp_path, monkeypatch, issue_link):
     monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
     issue_link()
@@ -728,8 +759,10 @@ def test_signed_state_is_bound_to_its_purpose_process_and_lifetime(monkeypatch):
     assert SignedState().read("approval", value) is None
     for invalid in (None, 1, "", ".", "é", "\ud800", value.partition(".")[0], value + "x"):
         assert state.read("approval", invalid) is None
-    now = time.monotonic()
-    monkeypatch.setattr(time, "monotonic", lambda: now + 61)
+    # Setting the wall clock back does not extend the lifetime.
+    monkeypatch.setattr(time, "time", lambda: 0)
+    assert state.read("approval", value) == {"a": 1}
+    sleep_host(monkeypatch, 61)
     assert state.read("approval", value) is None
 
 

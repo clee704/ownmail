@@ -8,6 +8,16 @@ import time
 from webauthn import base64url_to_bytes
 from webauthn.helpers import bytes_to_base64url
 
+# A lifetime must include the time that the host sleeps, which time.monotonic() leaves out on macOS and Linux, and
+# must not grow when someone sets the clock back, as with time.time(). Linux calls such a clock CLOCK_BOOTTIME.
+# macOS has no clock of that name, and there CLOCK_MONOTONIC_RAW keeps counting during sleep. On Linux it does not.
+# Windows has neither.
+_CLOCK = getattr(time, "CLOCK_BOOTTIME", None) or getattr(time, "CLOCK_MONOTONIC_RAW", None)
+
+
+def _now() -> float:
+    return time.monotonic() if _CLOCK is None else time.clock_gettime(_CLOCK)
+
 
 class SignedState:
     """Keep pending steps out of server memory, where strangers' requests could displace the owner's.
@@ -22,7 +32,7 @@ class SignedState:
         return bytes_to_base64url(hmac.digest(self.key, f"{purpose}.{payload}".encode("ascii"), "sha256"))
 
     def issue(self, purpose: str, lifetime: int, data: dict) -> str:
-        document = json.dumps({"data": data, "expires": time.monotonic() + lifetime})
+        document = json.dumps({"data": data, "expires": _now() + lifetime})
         payload = bytes_to_base64url(document.encode("ascii"))
         return f"{payload}.{self._signature(purpose, payload)}"
 
@@ -34,4 +44,4 @@ class SignedState:
         if not hmac.compare_digest(signature, self._signature(purpose, payload)):
             return None
         document = json.loads(base64url_to_bytes(payload))
-        return document["data"] if document["expires"] > time.monotonic() else None
+        return document["data"] if document["expires"] > _now() else None

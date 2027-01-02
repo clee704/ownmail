@@ -125,7 +125,7 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         self.registrations = RegistrationLimit()
 
     def routes(self, settings: AuthSettings, sdk_routes: list[BaseRoute]) -> list[BaseRoute]:
-        """Return the app's routes with ownmail's own before the SDK's."""
+        """Return the app's routes with ownmail's own in place of the SDK's for the same paths."""
         metadata = build_metadata(
             settings.issuer_url,
             settings.service_documentation_url,
@@ -166,7 +166,9 @@ class OAuthProvider(OAuthAuthorizationServerProvider[AuthorizationCode, RefreshT
         for route in sdk_routes:
             if isinstance(route, Route) and route.path in (TOKEN_PATH, REVOCATION_PATH):
                 route.app = RequestBodyLimitMiddleware(route.app, MAX_OAUTH_BODY)
-        return own + sdk_routes
+        # A leftover SDK route would answer any method that a later SDK adds to it, without ownmail's checks.
+        replaced = {route.path for route in own}
+        return own + [route for route in sdk_routes if not (isinstance(route, Route) and route.path in replaced)]
 
     async def get_client(self, client_id: str) -> OAuthClientInformationFull | None:
         return await run_in_threadpool(self._client, client_id)

@@ -168,8 +168,10 @@ def _print_enrollment_hint(store: PasskeyStore, public_host: str) -> None:
     try:
         if store.known_host(public_host):
             return
-    except StoreUnavailable:
-        pass
+    except StoreUnavailable as error:
+        if str(error):
+            print(error, file=sys.stderr)
+            return
     print(
         f"No passkey can approve clients yet. Run: ownmail mcp passkey enroll --host {public_host} --label NAME",
         file=sys.stderr,

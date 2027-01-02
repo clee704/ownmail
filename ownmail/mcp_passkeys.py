@@ -93,7 +93,7 @@ COMMAND_LOCK_TIMEOUT = 10
 
 
 class StoreUnavailable(Exception):
-    """The passkey store could not be opened or read."""
+    """The passkey store could not be opened or read. The message, if any, is for the host's owner."""
 
 
 class Refused(Exception):
@@ -143,6 +143,20 @@ class PasskeyStore:
             return True
         return True
 
+    def _make_private(self, info: os.stat_result) -> None:
+        """Take away the access of group and others, or refuse a store that is not ours to change."""
+        if os.name == "nt" or not info.st_mode & 0o077:  # Windows reports no such bits
+            return
+        if info.st_uid != os.getuid():
+            raise StoreUnavailable(f"Refused {self.path}: other users can access it, and another user owns it.")
+        # Change it by path. Closing a second descriptor of the file would drop SQLite's locks in this process.
+        os.chmod(self.path, info.st_mode & 0o700)
+        print(
+            f"Warning: group or others had access to {self.path}, so ownmail made it private. If another user may "
+            "have read it, run ownmail mcp revoke and connect your clients again.",
+            file=sys.stderr,
+        )
+
     @contextmanager
     def connect(self, *, create=False):
         try:
@@ -155,13 +169,13 @@ class PasskeyStore:
             info = self.path.lstat()
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
                 raise StoreUnavailable
+            self._make_private(info)
             uri = self.path.absolute().as_uri() + "?mode=rw"
             with closing(sqlite3.connect(uri, uri=True, timeout=self.lock_timeout)) as db, db:
                 db.row_factory = sqlite3.Row
                 # A failed first enroll, or opening the path in a SQLite shell, leaves a file with no tables
-                # and no data, possibly readable by others.
+                # and no data.
                 if create and not db.execute("SELECT 1 FROM sqlite_master").fetchone():
-                    os.chmod(self.path, 0o600)
                     db.executescript(SCHEMA)
                 if db.execute("PRAGMA user_version").fetchone()[0] == 1:
                     db.executescript(OAUTH_SCHEMA)
@@ -371,8 +385,8 @@ def run_store_command(args) -> int:
         else:
             print("Run reset --yes to remove all passkeys and pending enrollment links.", file=sys.stderr)
             return 1
-    except StoreUnavailable:
-        print("Cannot open the passkey store. Run enroll to create it if missing.", file=sys.stderr)
+    except StoreUnavailable as error:
+        print(str(error) or "Cannot open the passkey store. Run enroll to create it if missing.", file=sys.stderr)
         return 1
     except (ValueError, SearchUnavailable) as error:
         print(error, file=sys.stderr)

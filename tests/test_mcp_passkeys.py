@@ -1,6 +1,7 @@
 """Drive the MCP passkey routes with a disposable ES256 authenticator."""
 
 import json
+import os
 import re
 import secrets
 import stat
@@ -366,6 +367,32 @@ def test_broken_store_is_never_reinitialized(tmp_path, passkey_client, issue_lin
     status, output = passkey_cli(tmp_path, monkeypatch, capsys, "enroll", "--host", HOST, "--label", "New")
     assert status == 1 and "#enroll=" not in output
     assert before == store.path.read_bytes()
+
+
+@pytest.mark.parametrize("mode, private", [(0o640, 0o600), (0o602, 0o600), (0o444, 0o400)])
+def test_store_open_to_others_is_made_private_with_a_warning(tmp_path, issue_link, capsys, mode, private):
+    issue_link()
+    store = PasskeyStore(tmp_path, {})
+    store.path.chmod(mode)
+    assert store.list_keys() == []
+    assert stat.S_IMODE(store.path.stat().st_mode) == private
+    assert "ownmail mcp revoke" in capsys.readouterr().err
+    store.list_keys()
+    assert capsys.readouterr().err == ""
+
+
+def test_store_open_to_others_is_refused_if_another_user_owns_it(
+    tmp_path, passkey_client, issue_link, monkeypatch, capsys
+):
+    issue_link()
+    store = PasskeyStore(tmp_path, {})
+    store.path.chmod(0o644)
+    owner = os.getuid()
+    monkeypatch.setattr(os, "getuid", lambda: owner + 1)
+    assert passkey_client.get("/passkey").status_code == 503
+    status, output = passkey_cli(tmp_path, monkeypatch, capsys, "list")
+    assert status == 1 and "another user owns it" in output
+    assert stat.S_IMODE(store.path.stat().st_mode) == 0o644
 
 
 @pytest.mark.parametrize("left_by", ["failed enroll", "inspection"])

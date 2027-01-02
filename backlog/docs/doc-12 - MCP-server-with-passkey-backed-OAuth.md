@@ -82,7 +82,12 @@ storage and the consent step.
    a WebAuthn sign-in with a passkey enrolled on the host. On success it issues a
    single-use authorization code (256 random bits, 60 seconds) and redirects to
    the client's registered `redirect_uri`.
-4. Tokens are opaque random values. The store keeps only SHA-256 hashes.
+4. Codes and tokens are opaque random values. The store keeps only their SHA-256
+   hashes. The secret of a client that registers with one is stored as issued,
+   because the SDK compares it with the secret in each request. The SDK gives a
+   secret to every client that does not ask for `none`, so refusing these
+   clients could break real connectors. A secret alone opens nothing: a client
+   also needs a code or refresh token.
    Access tokens live one hour. Refresh tokens rotate on every use, and each
    ends 30 days after it was issued. A code or refresh token that is presented
    again within 30 days of its use ends every token of its grant. RFC 6749
@@ -115,7 +120,8 @@ can register an address, so a link to ownmail's domain could open any site
 client does not learn about the error, as when the user closes the approval page.
 
 Pending approvals and passkey ceremonies live in values the browser holds, signed
-with a key that lasts as long as the server process. A server-side table would
+with a key that lasts as long as the server process. Their lifetime includes time
+that the host sleeps. A server-side table would
 let anyone who can reach the public address push out the owner's entry. A signed
 approval also carries the client's registration, so newer registrations cannot
 push the client out while it waits for the owner. This does not protect a client
@@ -133,7 +139,9 @@ token and registered client.
 Auth state lives in its own SQLite file next to the index, never in
 `ownmail.db`. It is not derived from `.eml` files, so it does not belong in the
 rebuildable index, and losing it only means enrolling and connecting again.
-When the store cannot be read, every private request is refused.
+When the store cannot be read, every private request is refused. The store is
+made private, with a warning, when group or others have access to it, and refused
+when another user also owns it.
 
 ## Dependencies
 
