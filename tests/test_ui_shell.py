@@ -214,13 +214,11 @@ const key = (target, name, shift = false) => target.dispatchEvent(
     script = script.replace("__PAGE__", json.dumps(page)).replace("__URL__", json.dumps("http://localhost" + path))
     script = with_local_scripts(script.replace("__THEME__", json.dumps(theme)))
     result = subprocess.run(
-        [
-            "node",
-            "-e",
-            script
-            + assertions
-            + "\nassert.deepEqual(scriptErrors, []);\ndom.window.close();\n})().catch(error => { console.error(error); process.exitCode = 1; });",
-        ],
+        # The scripts are longer than the argument that Linux accepts.
+        ["node", "-"],
+        input=script
+        + assertions
+        + "\nassert.deepEqual(scriptErrors, []);\ndom.window.close();\n})().catch(error => { console.error(error); process.exitCode = 1; });",
         cwd=browser_dir,
         capture_output=True,
         text=True,

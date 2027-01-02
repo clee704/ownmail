@@ -11,6 +11,7 @@ from pathlib import Path
 
 from ownmail import inbox_checks
 from ownmail.child_process import module_command
+from ownmail.terminal import UNATTENDED
 from ownmail.yaml_util import load_yaml
 
 _PROGRESS_PHASES = {"starting", "authenticating", "checking", "scanning", "downloading", "refreshing", "finished"}
@@ -198,6 +199,7 @@ class DownloadManager:
                     *([] if source is None else [f"--source={source}"]),
                 ],
                 stdin=subprocess.DEVNULL,
+                env={**os.environ, UNATTENDED: "1"},
                 # The server sends SIGINT on shutdown; avoid receiving it twice.
                 start_new_session=os.name != "nt",
             )

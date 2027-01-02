@@ -137,6 +137,7 @@ def test_manual_download_starts_asynchronously(manager, process, tmp_path, clock
             str(progress_path),
         ],
         stdin=subprocess.DEVNULL,
+        env={**os.environ, "OWNMAIL_UNATTENDED": "1"},
         start_new_session=os.name != "nt",
     )
     process.wait.assert_not_called()
