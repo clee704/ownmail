@@ -417,21 +417,22 @@ def test_cleanup_moves_a_message_over_a_real_connection(server_for, authority, m
 
 
 @pytest.mark.parametrize(
-    "command,number,move,status,sent",
+    "command,code,move,status,sent",
     [
-        (b"UID FETCH 5 (UID FLAGS)", 10, True, "trashed", [_MOVE]),  # The same number changes nothing
-        (b"UID FETCH 5 (UID FLAGS)", 11, True, "held", []),
-        (b"UID FETCH 5 (UID FLAGS)", 11, False, "held", []),
-        (_COPY, 11, False, "denied", [_COPY]),
-        (_STORE, 11, False, "denied", [_COPY, _STORE]),
+        (b"UID FETCH 5 (UID FLAGS)", b"UIDVALIDITY 10", True, "trashed", [_MOVE]),  # The same number changes nothing
+        (b"UID FETCH 5 (UID FLAGS)", b"UIDVALIDITY 11", True, "held", []),
+        (b"UID FETCH 5 (UID FLAGS)", b"UidValidity 11", True, "held", []),  # imaplib keeps only the line
+        (_COPY, b"UIDVALIDITY 11", False, "denied", [_COPY]),
+        (_STORE, b"UIDVALIDITY 11", False, "denied", [_COPY, _STORE]),
+        (_STORE, b"UidValidity 11", False, "denied", [_COPY, _STORE]),
     ],
 )
 def test_cleanup_stops_when_the_server_announces_a_rebuilt_folder(
-    server_for, authority, command, number, move, status, sent
+    server_for, authority, command, code, move, status, sent
 ):
     """The UID can then name another message."""
     server = server_for(_certificate("localhost", authority))
-    added = command, b"* OK [UIDVALIDITY %d] now\r\n" % number
+    added = command, b"* OK [%s] now\r\n" % code
     result, changes = _clean_up(server, move=move, added=added)
     assert (result.status, changes) == (status, sent)
 

@@ -135,9 +135,8 @@ def prepare_cleanup(archive_root: Path, source: dict, provider, *, report=None, 
                 fail(owned.email_id, "The server could not return a message with the same headers")
                 settled.append(False)
                 continue
-            # Without a copy, an earlier cleanup most likely moved it. A folder that returned can have it again
-            if proven and all(copy.message_id == owned.provider_id for copy in copies):
-                ready(owned.email_id)
+            if proven and not copies:
+                ready(owned.email_id)  # Most likely, an earlier cleanup moved it
                 settled.append(True)
                 continue
             try:

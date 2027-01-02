@@ -39,7 +39,7 @@ _FLAG_UPDATE = re.compile(rb"[1-9][0-9]* \((?:UID ([1-9][0-9]*) )?FLAGS \([^()]*
 _SIZE_APART = re.compile(
     rb"[1-9][0-9]* \( *(?:UID ([0-9]+))? *RFC822\.SIZE ([0-9]+) *(?:UID ([0-9]+))? *\)", re.IGNORECASE
 )
-_FLAGS = re.compile(rb"\bFLAGS \([^()]*\)")
+_FLAGS = re.compile(rb"\bFLAGS \([^()]*\)", re.IGNORECASE)
 # A search returns all UIDs in one line, and imaplib loses the connection on a line of more than 1,000,000 bytes.
 # A UID has at most 10 digits.
 SEARCH_MESSAGES = 90_000
@@ -153,8 +153,13 @@ def _select(provider, folder, *, readonly=True, complete=False):
 def require_same_uids(provider):
     """Refuse the open folder if the server announced another UIDVALIDITY since _select opened it."""
     # imaplib keeps what arrives with any command until the next select
-    announced = provider._conn.untagged_responses.get("UIDVALIDITY", [])
-    if any(validity != provider._live_selected_validity for validity in announced):
+    answers = provider._conn.untagged_responses
+    found = list(answers.get("UIDVALIDITY", []))
+    # It recognizes the name only in capitals. Otherwise the line is all there is, until the next command
+    for line in [*answers.get("OK", []), *answers.get("NO", [])]:
+        if match := re.match(rb"\[UIDVALIDITY ([^\]]*)\]", line, re.IGNORECASE):
+            found.append(match[1])
+    if any(validity != provider._live_selected_validity for validity in found):
         raise LiveLookupError("IMAP UIDVALIDITY changed while the folder was open")
 
 
@@ -219,29 +224,40 @@ def _uids(provider, criterion="ALL", *, complete=False):
     return values
 
 
-def search_in_parts(conn, criterion, search):
-    """Call search for the open folder, in as many parts as needed to keep each answer short enough for imaplib.
+def announced(conn, name):
+    """The last number that the server sent for the open folder under this name, or None."""
+    value = conn.untagged_responses.get(name, [None])[-1]
+    return int(value) if isinstance(value, bytes) and value.isdigit() else None
 
-    If a part came with a warning, or a message was erased meanwhile, the connection has a warning afterwards.
+
+def range_is_long(conn, first):
+    """Whether a search from this UID on can find too many messages for one answer."""
+    following = announced(conn, "UIDNEXT")
+    short = following is not None and following - first <= SEARCH_MESSAGES
+    return not short and (announced(conn, "EXISTS") or 0) > SEARCH_MESSAGES
+
+
+def search_in_parts(conn, criterion, search):
+    """Call search for the open folder. Ask for ALL in as many parts as needed for answers that imaplib can read.
+
+    If a part came with a warning, or the parts can lack a message, the connection has a warning afterwards.
     """
-    count = conn.untagged_responses.get("EXISTS", [None])[-1]
-    count = int(count) if isinstance(count, bytes) and count.isdigit() else 0
-    if count <= SEARCH_MESSAGES:
+    if criterion != "ALL" or (announced(conn, "EXISTS") or 0) <= SEARCH_MESSAGES:
         return search(criterion)
-    found, warnings = [], []
-    for first in range(1, count + 1, SEARCH_MESSAGES):
-        last = first + SEARCH_MESSAGES - 1
-        found += search(f"{first}:{last if last < count else '*'} {criterion}")
+    found, warnings, last = [], [], 0
+    while last < (count := announced(conn, "EXISTS")):  # Mail can arrive meanwhile
+        first, last = last + 1, min(last + SEARCH_MESSAGES, count)
+        found += search(f"{first}:{last}")
         warnings += conn.untagged_responses.get("NO", [])
-    if "EXPUNGE" in conn.untagged_responses:  # The later messages then have other numbers
-        warnings.append(b"A message was erased during the search")
+    if not lists_all(conn, found):  # A part had no answer, or a message was erased and the later ones moved up
+        warnings.append(b"The search did not find all messages")
     if warnings:
         conn.untagged_responses["NO"] = warnings
     return found
 
 
 def _all_uids(provider, criterion="ALL", *, complete=False):
-    """Like _uids, for a search that can find most messages of a large folder."""
+    """Like _uids, also for a folder with too many messages for one answer."""
     found = search_in_parts(provider._conn, criterion, lambda part: _uids(provider, part, complete=complete))
     if complete and _has_warning(provider):
         raise LiveLookupError(_WARNED)
@@ -252,9 +268,8 @@ def _all_uids(provider, criterion="ALL", *, complete=False):
 
 def lists_all(conn, uids):
     """Whether a search for all messages found as many as the open folder has, in spite of a warning."""
-    count = conn.untagged_responses.get("EXISTS", [None])[-1]
-    known = isinstance(count, bytes) and count.isdigit() and "EXPUNGE" not in conn.untagged_responses
-    return known and len(uids) >= int(count)
+    count = announced(conn, "EXISTS")
+    return count is not None and "EXPUNGE" not in conn.untagged_responses and len(set(uids)) >= count
 
 
 def without_flags(answer):
@@ -601,10 +616,10 @@ def _active_uids(provider, folder, folder_state, *, complete=False):
     except (AttributeError, TypeError, ValueError, UnicodeError):
         return None
     try:
-        selected = set(_all_uids(provider, "DRAFT", complete=complete))
-        selected.update(_all_uids(provider, "KEYWORD $submitpending", complete=complete))
+        selected = set(_uids(provider, "DRAFT", complete=complete))
+        selected.update(_uids(provider, "KEYWORD $submitpending", complete=complete))
         if provider._is_gmail():
-            selected.update(_all_uids(provider, 'X-GM-RAW "in:inbox"'))
+            selected.update(_uids(provider, 'X-GM-RAW "in:inbox"'))
         return sorted(selected)
     except ConnectionLost:
         raise
@@ -656,15 +671,16 @@ def _incremental_folder(provider, folder, folder_state, prior, next_cursor, *, a
     saved = prior.get(folder, {})
     watermark = saved.get("max_uid", 0) if saved.get("uidvalidity") == validity else 0
     active = _active_uids(provider, folder, folder_state)
-    criterion = "ALL" if not watermark or active is None else f"UID {watermark + 1}:*"
-    found = _all_uids(provider, criterion)
+    from_start = not watermark or active is None
+    list_all = from_start or range_is_long(provider._conn, watermark + 1)
+    found = _all_uids(provider) if list_all else _uids(provider, f"UID {watermark + 1}:*")
     incomplete = None
     if _has_warning(provider):
-        every = found if criterion == "ALL" else _all_uids(provider)
+        every = found if list_all else _all_uids(provider)
         if not lists_all(provider._conn, every):
             incomplete = LiveLookupError(_WARNED)
         found = sorted({*found, *every})
-    arrivals = found if criterion == "ALL" else [uid for uid in found if uid > watermark]
+    arrivals = found if from_start else [uid for uid in found if uid > watermark]
     next_cursor[folder] = {"max_uid": max([watermark, *arrivals]), "uidvalidity": validity}
     candidates = set(arrivals) | set(active or ())
     recovered, expected, missed = _pending_uids(

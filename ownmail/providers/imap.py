@@ -207,19 +207,17 @@ def _reported_size(data, index) -> int | None:
 
 
 def _fetched_uid(answer: bytes) -> int | None:
-    """The UID in a line of a FETCH answer."""
-    match = re.search(rb"\bUID (\d+)", live_imap.without_flags(answer))
-    return int(match[1]) if match else None
+    """The UID in a FETCH answer, if it has exactly one."""
+    uids = re.findall(rb"(?<![^ (])UID (\d+)(?![^ )])", live_imap.without_flags(answer), re.IGNORECASE)
+    return int(uids[0]) if len(uids) == 1 else None
 
 
 def _literal_uid(data, index) -> int | None:
     """The UID that comes with the literal at this index of a FETCH answer."""
-    uid = _fetched_uid(data[index][0])
     rest = data[index + 1] if index + 1 < len(data) else None
     # A server may send the UID after the literal instead. Another line starts the answer for another message.
-    if uid is None and isinstance(rest, bytes) and rest.startswith((b" ", b")")):
-        uid = _fetched_uid(data[index][0] + rest)
-    return uid
+    own = isinstance(rest, bytes) and rest.startswith((b" ", b")"))
+    return _fetched_uid(data[index][0] + (rest if own else b""))
 
 
 @dataclass
@@ -652,9 +650,10 @@ class ImapProvider(EmailProvider):
         If a search comes with a warning, it can lack messages. The count of the folder shows whether a list of
         all messages is complete. Without that proof, the caller must not store a new position for the folder.
         """
-        uids = self._search_uids(folder, f"UID {first}:*" if first > 1 else "ALL")
+        list_all = first <= 1 or live_imap.range_is_long(self._conn, first)
+        uids = self._search_uids(folder, "ALL" if list_all else f"UID {first}:*")
         if uids is not None and self._conn.untagged_responses.get("NO"):
-            every = self._search_uids(folder) if first > 1 else uids
+            every = uids if list_all else self._search_uids(folder)
             if every is None:
                 return None
             if not live_imap.lists_all(self._conn, every) and folder not in self._incomplete:

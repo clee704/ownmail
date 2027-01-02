@@ -303,8 +303,8 @@ def test_run_continues_when_its_own_moves_reach_the_size_of_a_limit(archive, mai
     assert [status for status, _ in clean(archive, mailbox)[1]] == ["trashed"] * 3
 
 
-def finished(provider, uid):
-    return provider.check_thread_protection(_message_id(ALL, "10", uid)).allows_cleanup
+def finished(provider, uid, validity="10"):
+    return provider.check_thread_protection(_message_id(ALL, validity, uid)).allows_cleanup
 
 
 def test_all_mail_can_stay_at_the_size_of_a_limit_after_a_move(archive, mailbox, filed):
@@ -330,16 +330,29 @@ def test_all_mail_that_falls_to_the_size_of_a_limit_without_a_move_holds_the_nex
     assert not finished(provider, filed)
 
 
-def test_new_mail_at_the_size_of_a_limit_after_a_move_holds_the_next_message(archive, mailbox, filed):
+@pytest.mark.parametrize("change", ["new mail", "new mail without a next UID", "rebuilt"])
+def test_change_at_the_size_of_a_limit_after_a_move_holds_the_next_message(archive, mailbox, filed, change):
+    if "without" in change:
+        select = mailbox.select
+
+        def select_without_next_uid(folder, readonly):
+            answer = select(folder, readonly)
+            mailbox.untagged_responses["UIDNEXT"] = [b"unknown"]
+            return answer
+
+        mailbox.select = select_without_next_uid
     moved = mailbox.put(mail("moved"), thread=2)
     mailbox.others = 999
     provider = connect(mailbox)
     provider.verify_cleanup_account()
     assert finished(provider, moved)
     assert provider.trash_message(_message_id(ALL, "10", moved), str(2)).status == "trashed"
-    mailbox.put(mail("new"), thread=3)
-    mailbox.others = 998  # Two messages are gone and one is new, so the size proves nothing
-    assert not finished(provider, filed)
+    if change == "rebuilt":
+        mailbox.validity[ALL] = "11"
+    else:
+        mailbox.put(mail("new"), thread=3)
+        mailbox.others = 998  # Two messages are gone and one is new, so the size proves nothing
+    assert not finished(provider, filed, mailbox.validity[ALL])
 
 
 @pytest.mark.parametrize("before", [999, 1002])  # New mail came in, or a limit was turned on

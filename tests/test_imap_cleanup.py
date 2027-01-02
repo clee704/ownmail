@@ -133,6 +133,9 @@ class Mailbox:
             found = [uid for uid, (_, flags) in messages.items() if r"\Draft" in flags]
         elif criterion.startswith("KEYWORD "):
             found = [uid for uid, (_, flags) in messages.items() if "$SubmitPending" in flags]
+        elif re.fullmatch(r"[0-9]+:[0-9]+", criterion):  # Numbers of messages
+            first, last = map(int, criterion.split(":"))
+            found = list(messages)[first - 1 : last]
         elif ":" in criterion:
             first, last = criterion.removeprefix("UID ").split(":")
             found = [uid for uid in messages if int(first) <= uid and (last == "*" or uid <= int(last))]
@@ -1900,6 +1903,70 @@ def test_message_that_is_downloaded_and_moved_during_the_run_is_followed(archive
 
     monkeypatch.setattr(cleanup_prepare, "iter_candidate_ids", candidates)
     assert prepare(archive, mailbox)[1] == [("confirmed", "Moved to Projects")] * 2
+
+
+@pytest.mark.parametrize("flags,outcome", [((), "confirmed"), ((r"\Draft",), "held")])
+def test_message_in_a_folder_that_returns_is_checked_again(archive, mailbox, flags, outcome):
+    mailbox.add("Projects", mail("filed"))
+    capture(archive, mailbox)
+    ((uid, (raw, _)),) = mailbox.folders["Projects"].items()
+    mailbox.folders["Projects"][uid] = raw, set(flags)
+    lists = []
+
+    def leave_out_once(command, answer):
+        if command != "list":
+            return answer
+        lists.append(answer)
+        return answer if len(lists) > 1 else ("OK", [row for row in answer[1] if b"Projects" not in row])
+
+    mailbox.transform = leave_out_once
+    assert [status for status, _ in prepare(archive, mailbox)[1]] == [outcome]
+
+
+def copies_of(provider, raw, *origin):
+    ((copies, _),) = provider.find_copies([raw], [_message_id(*origin)])
+    return len(copies)
+
+
+def test_folder_that_stops_to_show_mail_of_other_folders_is_searched(mailbox):
+    raw = mail("moved")
+    mailbox.add("Projects", raw)
+    mailbox.add("Work", raw)
+    mailbox.attributes["Work"] = r"\Flagged"
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    assert copies_of(provider, raw, "Archive", "10", 1) == 1
+    mailbox.attributes["Work"] = ""
+    assert copies_of(provider, raw, "Archive", "10", 1) == 2
+
+
+def test_message_from_a_folder_that_existed_only_during_the_run_is_found(mailbox):
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    assert copies_of(provider, mail("first"), "Archive", "10", 1) == 0
+    mailbox.add("Archive", mail("second"))  # Downloaded from a new folder, then moved, and the folder is gone
+    assert copies_of(provider, mail("second"), "Temporary", "10", 5) == 1
+
+
+def test_folder_without_a_next_uid_is_not_listed_for_each_message(mailbox):
+    select = mailbox.select
+
+    def select_without_next_uid(folder, readonly):
+        answer = select(folder, readonly)
+        del mailbox.untagged_responses["UIDNEXT"]
+        return answer
+
+    mailbox.select = select_without_next_uid
+    uids = [mailbox.add("Archive", mail(name)) for name in ("one", "two", "three")]
+    provider = connect(mailbox)
+    provider.verify_cleanup_account()
+    mailbox.commands.clear()
+    for uid in uids:
+        assert not provider.has_left(_message_id("Archive", "10", uid))
+    assert mailbox.commands.count(("search", "Archive", None, "ALL")) == 1
+    for uid in uids:
+        assert copies_of(provider, mail("one"), "Archive", "10", uid) == 1
+    assert mailbox.commands.count(("search", "Archive", None, "ALL")) == 2
 
 
 def test_message_newer_than_the_list_of_its_folder_has_not_left(mailbox):

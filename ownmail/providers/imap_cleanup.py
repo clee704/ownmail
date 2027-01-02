@@ -40,8 +40,8 @@ class ImapCleanup:
         self._listed = {}  # Folder -> when is_absent last listed it, and its UIDVALIDITY, next UID and UIDs then
         self._uids = {}  # Folder -> its UIDVALIDITY, next UID and UIDs when has_left last listed it
         self._places = None  # What _traits returns -> IDs of the messages with it, and the folders not read
-        self._places_state = {}, {}  # The folder list at that time, and the UIDVALIDITY and next UID of each folder
-        self._followed = {}  # Folder -> the highest UIDVALIDITY and UID that find_copies was asked about
+        self._places_state = None, {}  # What _folder_state said then, and the UIDVALIDITY and next UID of each folder
+        self._followed = {}  # Folder and UIDVALIDITY -> the UID after the highest one that find_copies was asked about
         self._digests = {}  # ID -> SHA-256 of the messages that find_copies read
         self.unread = set()  # Folders that has_left or find_copies could not list
 
@@ -221,38 +221,38 @@ class ImapCleanup:
         if current == validity and uid >= following:  # The message can have arrived after the last listing
             try:
                 current, uids = self._list_messages(folder)
-                self._uids[folder] = current, max(self._next_uid(), uid + 1), set(uids)
+                self._uids[folder] = current, self._next_uid([uid, *uids]), set(uids)
             except (LiveLookupError, imaplib.IMAP4.error):
                 self._uids[folder] = None, 0, ()
                 self.unread.add(folder)
             current, _, uids = self._uids[folder]
         return current == validity and uid not in uids
 
-    def _next_uid(self):
-        """What the server announced as the next UID of the open folder, or 0."""
-        following = self._provider._conn.untagged_responses.get("UIDNEXT", [None])[-1]
-        return int(following) if isinstance(following, bytes) and following.isdigit() else 0
+    def _next_uid(self, uids=()):
+        """The next UID of the open folder that the server announced or, if it is higher, that follows from these."""
+        return max(live_imap.announced(self._provider._conn, "UIDNEXT") or 0, *(uid + 1 for uid in uids), 0)
 
-    def _places_are_older(self, message_ids):
-        """Whether a folder returned or changed, or one of these messages arrived, after the headers were listed."""
-        folders, listed = self._places_state
-        older = self._list_folders() != folders
-        for folder, validity, uid in filter(None, map(live_imap.locate, message_ids)):
-            if folder in listed:
-                position = int(validity or listed[folder][0]), uid
-                # A list that was made for a message with a higher UID is also new enough for this one
-                older = older or position >= max(listed[folder], self._followed.get(folder, (0, 0)))
-        return older
+    def _folder_state(self):
+        """List the folders. Return them, and all that decides which of them find_copies searches."""
+        folders = self._list_folders()
+        return folders, (folders, self._provider._status_folders)
+
+    def _is_newer(self, folder, validity, uid):
+        """Whether a message can have arrived after the headers were listed."""
+        listed = self._places_state[1].get(folder)
+        if listed and (int(validity or listed[0]), uid) < listed:
+            return False
+        # A list that was made for a message with a higher UID is also new enough for this one
+        return uid >= self._followed.get((folder, validity), 0)
 
     def _list_places_for(self, message_ids):
-        """List all folders, or keep the last list if it is newer than these messages."""
-        if self._places is None or self._places_are_older(message_ids):
+        """List all folders, or keep the last list if the folders are the same and no message is newer."""
+        origins = list(filter(None, map(live_imap.locate, message_ids)))
+        changed = self._places is None or self._folder_state()[1] != self._places_state[0]
+        if changed or any(self._is_newer(*origin) for origin in origins):
             self._places = self._list_places()
-        listed = self._places_state[1]
-        for folder, validity, uid in filter(None, map(live_imap.locate, message_ids)):
-            if folder in listed:
-                position = int(validity or listed[folder][0]), uid + 1
-                self._followed[folder] = max(position, self._followed.get(folder, position))
+        for folder, validity, uid in origins:
+            self._followed[folder, validity] = max(uid + 1, self._followed.get((folder, validity), 0))
         return self._places
 
     def find_copies(self, contents, message_ids=()):
@@ -305,14 +305,14 @@ class ImapCleanup:
         provider = self._provider
         for _ in range(2):  # All again if a folder fails, because a message can have moved to one listed before
             places, unread, listed = {}, set(), {}
-            folders = self._list_folders()
+            folders, state_then = self._folder_state()
             for folder, state in folders.items():
                 # A folder with a name such as All Mail can also be an ordinary one
                 if state.roles & {roles.TRASH, roles.SPAM} or state.marked_all or folder in provider._status_folders:
                     continue
                 try:
                     validity, uids = self._list_messages(folder)
-                    listed[folder] = int(validity), self._next_uid()
+                    listed[folder] = int(validity), self._next_uid(uids)
                     found = self._fetch_headers(uids, f"{_LINK_HEADERS} DATE", _traits)
                 except (LiveLookupError, imaplib.IMAP4.error):
                     unread.add(folder)
@@ -322,7 +322,7 @@ class ImapCleanup:
             if not unread:
                 break
         self.unread |= unread
-        self._places_state = folders, listed
+        self._places_state = state_then, listed
         return places, unread
 
     def select_for_move(self, message_id):

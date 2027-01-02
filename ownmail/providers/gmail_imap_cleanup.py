@@ -25,7 +25,7 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
 
     def __init__(self, provider):
         super().__init__(provider)
-        self._shown = None  # The size and next UID of All Mail when it was last opened
+        self._shown = None  # The UIDVALIDITY, size and next UID of All Mail when it was last opened
         self._moved = False  # Whether cleanup moved a message since then
 
     def verify(self):
@@ -119,21 +119,21 @@ class GmailImapCleanup(imap_cleanup.ImapCleanup):
     def _open(self, all_mail):
         """Open All Mail and return its UIDVALIDITY, unless an account setting can hide messages."""
         validity = self._open_folder(all_mail)
-        following = self._provider._conn.response("UIDNEXT")[1][-1]
+        following = self._next_uid()
         count = self._provider._conn.response("EXISTS")[1][-1]
         if not isinstance(count, bytes) or not count.isdigit():
             raise LiveLookupError("Gmail did not report the size of All Mail")
         size = int(count)
         # A run's own move can bring All Mail down to one of these sizes. With the same next UID, no mail arrived
         # since then that a limit could hide.
-        own = following is not None and self._shown == (size + self._moved, following)
+        own = following and self._shown == (validity, size + self._moved, following)
         if size in FOLDER_SIZE_LIMITS and not own:
             raise LiveLookupError(
                 f"All Mail has exactly {size} messages, which is one of Gmail's folder size limits, so messages "
                 "can be hidden. In Gmail, open Settings > Forwarding and POP/IMAP and turn off the folder size "
                 "limit. If it is off, try again when All Mail has another size"
             )
-        self._shown, self._moved = (size, following), False
+        self._shown, self._moved = (validity, size, following), False
         return validity
 
     def _search(self, criterion):
