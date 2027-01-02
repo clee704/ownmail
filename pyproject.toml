@@ -35,6 +35,9 @@ dependencies = [
     "lxml>=6.1.0",
     "ruamel.yaml>=0.18.0",
     "flask>=3.1.3",
+    # Flask installs these two. They are listed for their security floors.
+    "werkzeug>=3.1.9",
+    "jinja2>=3.1.6",
     "markupsafe>=2.0.0",
 ]
 
@@ -124,7 +127,8 @@ known-first-party = ["ownmail"]
 known_first_party = ["ownmail"]
 
 [tool.deptry.per_rule_ignores]
-DEP002 = ["pytest", "pytest-cov", "pytest-xdist", "ruff", "build", "twine", "pre-commit", "deptry", "hatchling", "editables"]
+# werkzeug and jinja2 reach ownmail through Flask; listing them sets their floors.
+DEP002 = ["pytest", "pytest-cov", "pytest-xdist", "ruff", "build", "twine", "pre-commit", "deptry", "hatchling", "editables", "werkzeug", "jinja2"]
 
 # Coverage configuration
 [tool.coverage.run]

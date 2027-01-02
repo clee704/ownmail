@@ -6,7 +6,7 @@ title: >-
 status: In Progress
 assignee: []
 created_date: '2027-01-01 17:48'
-updated_date: '2027-01-02 04:44'
+updated_date: '2027-01-02 05:01'
 labels:
   - security
   - chore
@@ -32,11 +32,11 @@ Changing `publish.sh` is fine without publishing; a release itself still needs s
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Each floor in `pyproject.toml` is at or above the first release without the advisories checked for this task, and Werkzeug and Jinja2 have floors
+- [x] #1 Each floor in `pyproject.toml` is at or above the first release without the advisories checked for this task, and Werkzeug and Jinja2 have floors
 - [ ] #2 A lock file with hashes exists for the Python packages, and CI installs from it
 - [x] #3 Every action and every hook `rev` is pinned to a full commit hash
 - [x] #4 `scripts/publish.sh` stops before the build when `ownmail/` holds an untracked file, and shows the contents of the built archives before the upload
-- [ ] #5 Dependabot alerts are on for the repository, and a Dependabot configuration keeps the pinned actions current
+- [x] #5 Dependabot alerts are on for the repository, and a Dependabot configuration keeps the pinned actions current
 <!-- AC:END -->
 
 ## Implementation Notes
@@ -53,9 +53,12 @@ Floors were checked against the OSV database (PyPI) on 2027-01-01. The last advi
 
 The new floor versions install together on Python 3.10, 3.11 and 3.12.
 
-Waiting for the maintainer:
-- Criterion 1: Werkzeug and Jinja2 as direct dependencies. First releases without known advisories: werkzeug 3.1.9 (CVE-2026-102598 / GHSA-g6x2-hccm-hh4m) and jinja2 3.1.6 (CVE-2025-27516 / GHSA-cpwx-vrp4-4pq7). The lock file already holds both versions.
-- Criterion 5: Dependabot alerts in the repository settings. The configuration file for the actions is in place.
+The maintainer approved the two remaining parts on 2027-01-01:
+
+- werkzeug >=3.1.9: CVE-2026-102598 / GHSA-g6x2-hccm-hh4m, fixed in 3.1.9.
+- jinja2 >=3.1.6: CVE-2025-27516 / GHSA-cpwx-vrp4-4pq7, fixed in 3.1.6.
+- Both were already installed through Flask, and no locked version changed. ownmail does not import them, so deptry ignores DEP002 for these two names.
+- Dependabot alerts are on for the repository; the GitHub API confirms it.
 
 Decisions and caveats:
 - The lock file is requirements-dev.txt, written by uv and installed by pip. hatchling and editables joined the dev extra so that CI can build ownmail without fetching an unpinned build backend. CI no longer upgrades pip.
