@@ -4,7 +4,7 @@ title: List approved MCP clients and revoke one
 status: Done
 assignee: []
 created_date: '2027-01-01 17:46'
-updated_date: '2027-01-02 05:29'
+updated_date: '2027-01-02 05:54'
 labels:
   - security
   - mcp
@@ -43,4 +43,6 @@ ID: the number of the client's first approval. The numbers only grow, so a numbe
 Schema: `grants` gains `approved` and `last_used`, both nullable. The version of the store stays 2, because earlier releases accept only that and name the columns that they read and write. The columns are added when the OAuth code or the list first needs them; a loopback server that cannot write to the store never tries. Checked with the code of the release before this change: it opened a store that this code had upgraded and used, kept its passkeys, tokens and renewals, approved a new client, and revoked. That client then shows an unknown approval time here.
 
 Last use: written at most once in five minutes for each approval, and with every token renewal. If the store is busy, the request is answered and a later one records the use.
+
+After review: the last use is written in a transaction of its own after the token check, so neither a busy reader nor a busy writer can fail a request, also on a store that still lacks the columns. The approval time is that of the newest approval, and `unknown` if an earlier release made it. `mcp clients` escapes characters that the output cannot encode. A closed or broken log no longer stops the answer to an approval.
 <!-- SECTION:NOTES:END -->

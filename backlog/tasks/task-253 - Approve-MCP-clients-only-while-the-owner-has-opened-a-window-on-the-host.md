@@ -4,7 +4,7 @@ title: Confirm a code on the host before an MCP client is approved
 status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
-updated_date: '2027-01-02 05:31'
+updated_date: '2027-01-02 05:54'
 labels:
   - security
   - mcp
@@ -56,4 +56,6 @@ Code: an HMAC over the whole signed request, cut to 60 bits, which is 12 letters
 The command does not know the key or the request, so it cannot show who asks or notice a typing error. It says that only the page shows who asks. Having the server record requests for it would let strangers write to the store.
 
 The store keeps version 2. The earlier release ignored the new table in the rollback check of TASK-251 and approved with the passkey alone.
+
+After review: an approval without the `confirmations` table answers 409, like any other unconfirmed request.
 <!-- SECTION:NOTES:END -->

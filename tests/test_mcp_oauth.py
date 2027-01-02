@@ -1,7 +1,9 @@
 """Connect OAuth clients to the public MCP server with a disposable passkey."""
 
 import asyncio
+import io
 import json
+import os
 import re
 import sqlite3
 import sys
@@ -20,7 +22,7 @@ from mcp.client.auth.oauth2 import OAuthClientProvider
 from mcp.shared.auth import AuthorizationCodeResult, OAuthClientMetadata
 from starlette.testclient import TestClient
 
-from ownmail import json_reads, mcp_oauth, mcp_passkeys, mcp_server
+from ownmail import cli, json_reads, mcp_oauth, mcp_passkeys, mcp_server
 from ownmail.config import mcp_redirect_hosts
 from ownmail.mcp_passkeys import PasskeyStore, StoreUnavailable
 from ownmail.mcp_state import SignedState
@@ -415,7 +417,7 @@ def test_revoke_command_can_end_one_client(public_client, owner, tmp_path, monke
     assert call(public_client, kept["access_token"], "list_recent").status_code == 200
 
 
-def test_last_use_is_recorded_at_intervals(public_client, owner, tmp_path, monkeypatch):
+def test_last_use_is_recorded_at_intervals(public_client, owner, tmp_path):
     _, tokens = connect(public_client, owner)
     store = PasskeyStore(tmp_path, {})
 
@@ -427,14 +429,27 @@ def test_last_use_is_recorded_at_intervals(public_client, owner, tmp_path, monke
 
     assert last_use_after(200) >= 200
     assert last_use_after(300) < 100
-    # A busy store must not fail a request that only reads.
-    monkeypatch.setattr(mcp_passkeys, "SERVER_LOCK_TIMEOUT", 0)
-    with store.connect() as db:
-        db.execute("UPDATE grants SET last_used = NULL")
-    with closing(sqlite3.connect(store.path)) as other:
-        other.execute("BEGIN IMMEDIATE")
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["columns", "no columns yet"])
+@pytest.mark.parametrize("lock", ["BEGIN IMMEDIATE", "BEGIN; SELECT * FROM grants"], ids=["writer", "reader"])
+def test_request_is_answered_when_its_use_cannot_be_recorded(public_client, owner, tmp_path, lock, recorded):
+    _, tokens = connect(public_client, owner)
+    store = PasskeyStore(tmp_path, {})
+    public_client.store.lock_timeout = 0
+    with closing(sqlite3.connect(store.path, isolation_level=None)) as other:
+        if recorded:
+            other.execute("UPDATE grants SET last_used = NULL")
+        else:
+            other.execute("ALTER TABLE grants DROP COLUMN approved")
+            other.execute("ALTER TABLE grants DROP COLUMN last_used")
+        for statement in lock.split("; "):
+            other.execute(statement).fetchall()
         assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
     assert store.list_clients()[0]["last_used"] is None
+    # The next request records it.
+    assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
+    assert store.list_clients()[0]["last_used"] is not None
 
 
 def test_client_without_valid_tokens_is_listed_as_ended(public_client, owner, tmp_path, monkeypatch, capsys):
@@ -455,6 +470,62 @@ def test_client_from_before_the_times_keeps_its_access(public_client, owner, tmp
     assert call(public_client, tokens["access_token"], "list_recent").status_code == 200
     [row] = list_clients(monkeypatch, capsys, tmp_path)
     assert row["Approved"] == "unknown" and row["Last used"].startswith("20")
+
+
+def test_times_that_an_approval_lacks_are_unknown(public_client, owner, tmp_path, monkeypatch, capsys):
+    """The previous release approves without them, also after this one was in use."""
+    client_id = register(public_client).json()["client_id"]
+    approved_code(public_client, owner, client_id)
+    approved_code(public_client, owner, client_id)
+
+    def times(grant_without):
+        with PasskeyStore(tmp_path, {}).connect() as db:
+            db.execute("UPDATE grants SET approved = iif(id = ?, NULL, 1000000000)", (grant_without,))
+        [row] = list_clients(monkeypatch, capsys, tmp_path)
+        return row["Approved"][:10], row["Last used"]
+
+    assert times(grant_without=2) == ("unknown", "unknown")
+    assert times(grant_without=1) == ("2001-09-09", "unknown")
+    assert times(grant_without=None) == ("2001-09-09", "never")
+
+
+def test_clients_command_shows_names_that_the_output_cannot_encode(public_client, owner, tmp_path, monkeypatch):
+    for name in ("\u97d3 mail", "Claude"):
+        approved_code(public_client, owner, register(public_client, client_name=name).json()["client_id"])
+    monkeypatch.setattr(json_reads, "load_config", lambda *_: {})
+    monkeypatch.setattr(sys, "argv", ["ownmail", "--archive-root", str(tmp_path), "mcp", "clients"])
+    written = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(written, encoding="cp1252"))
+    cli.main()
+    sys.stdout.flush()
+    rows = written.getvalue().decode("cp1252").splitlines()[1:]
+    assert [row.split("\t")[-1] for row in rows] == ["\\u97d3 mail", "Claude"]
+
+
+class ClosedLog(io.StringIO):
+    def __init__(self, error):
+        super().__init__()
+        self.error = error
+
+    def write(self, _text):
+        raise self.error
+
+
+@pytest.mark.parametrize("error", [ValueError("I/O operation on closed file."), BrokenPipeError()])
+def test_approval_reaches_the_client_without_a_log(public_client, owner, tmp_path, monkeypatch, error):
+    client_id = register(public_client).json()["client_id"]
+    request = approval_request(public_client, client_id)
+    confirm(public_client, request)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    if os.name != "nt":
+        (tmp_path / "ownmail-mcp-auth.db").chmod(0o644)  # The store warns about this on the same request.
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "stderr", ClosedLog(error))
+        response = public_client.post("/passkey/approve", json=answer)
+    assert response.status_code == 200
+    code = parse_qs(urlsplit(response.json()["redirect"]).query)["code"][0]
+    assert redeem_code(public_client, client_id, code).status_code == 200
 
 
 def test_revoke_during_an_exchange_issues_nothing(public_server, public_client, owner):
@@ -596,12 +667,26 @@ def test_passkey_step_needs_the_code_of_that_exact_request(public_client, owner,
     with PasskeyStore(tmp_path, {}).connect() as db:
         # Strangers can come this far, so nothing may be written.
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'confirmations'").fetchone()
-    # Typed by hand: no hyphens, other case, and a zero for the letter O.
-    code = shown(public_client, request)["code"].replace("-", "").lower().replace("o", "0")
+    code = shown(public_client, request)["code"]
     status, output = run_mcp(monkeypatch, capsys, "approve", code, global_options=("--archive-root", str(tmp_path)))
     assert status == 0 and "If you started this connection yourself" in output and "page shows it" in output
     assert [start_approval(public_client, other) for other in others] == [409] * 3
     assert start_approval(public_client, request) == 200
+
+
+def test_code_may_be_typed_with_misread_letters_and_no_hyphens(public_client, owner):
+    public_client.store.confirm("018abcdef234")
+    assert public_client.store.confirmed("OIBABCDEF234")
+
+
+def test_approval_needs_the_confirmation_even_if_its_table_is_gone(public_client, owner):
+    request = approval_request(public_client, register(public_client).json()["client_id"])
+    confirm(public_client, request)
+    options = public_client.post("/passkey/approve/options", json={"request": request}).json()
+    with public_client.store.connect() as db:
+        db.execute("DROP TABLE confirmations")
+    answer = {"request": request, "credential": owner.authenticate(options)}
+    assert public_client.post("/passkey/approve", json=answer).status_code == 409
 
 
 def test_confirmation_works_once(public_client, owner):
@@ -751,6 +836,12 @@ def test_registration_accepts_safe_redirects(public_client, owner, uri):
         ("localhost", "http://127.0.0.1:3030/callback", False),
         ("[::1]", "http://[::1]:3030/callback", True),
         ("localhost:3030", "http://localhost:4040/callback", False),
+        ("localhost:80", "http://localhost:80/callback", True),
+        ("localhost:80", "https://localhost/callback", False),
+        ("localhost:443", "https://localhost/callback", True),
+        ("localhost:443", "http://localhost:5555/callback", False),
+        ("127.0.0.1:443", "http://127.0.0.1:5555/callback", False),
+        ("[::1]:443", "http://[::1]:5555/callback", False),
     ],
 )
 def test_registration_accepts_only_listed_redirect_hosts(public_server, public_client, owner, listed, uri, accepted):
@@ -759,6 +850,14 @@ def test_registration_accepts_only_listed_redirect_hosts(public_server, public_c
     # One listed address does not carry another one in.
     both = register(public_client, redirect_uris=[uri, "https://other.example/callback"])
     assert both.status_code == 400 and both.json()["error"] == "invalid_redirect_uri"
+
+
+@pytest.mark.parametrize("uris", [None, []])
+def test_registration_needs_a_redirect_address(public_client, owner, uris):
+    response = register(public_client, redirect_uris=uris)
+    assert response.status_code == 400
+    with public_client.store.connect() as db:
+        assert db.execute("SELECT count(*) FROM clients").fetchone()[0] == 0
 
 
 def test_a_host_that_left_the_list_cannot_be_approved(public_server, public_client, owner):

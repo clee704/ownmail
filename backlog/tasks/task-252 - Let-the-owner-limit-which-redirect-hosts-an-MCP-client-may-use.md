@@ -4,7 +4,7 @@ title: Let the owner limit which redirect hosts an MCP client may use
 status: Done
 assignee: []
 created_date: '2027-01-01 17:47'
-updated_date: '2027-01-02 05:26'
+updated_date: '2027-01-02 05:54'
 labels:
   - security
   - mcp
@@ -41,4 +41,6 @@ Setting: `mcp.redirect_hosts`, a list of host names. `validate_config` rejects a
 Checks: registration, `/authorize`, and `pending()`, which the approval page, its passkey options and `approve` all call. The token exchange has no check: a code exists only after `approve` passed and lasts a minute.
 
 Matching: the exact host on port 443, or the port that the entry names. Loopback redirect addresses are refused while a list is set, unless the owner lists `localhost`, `127.0.0.1` or `[::1]`. Such an entry covers every port, because native clients listen on a free port. Connections approved before the list stay.
+
+After review: ports of loopback entries compare by the scheme's default, so `localhost:80` covers `http://localhost`, and `localhost:443` no longer covers every port. Registration without a redirect address is refused, with or without a list; it used to skip the host check and still fill the store.
 <!-- SECTION:NOTES:END -->

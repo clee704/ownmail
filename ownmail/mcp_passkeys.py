@@ -128,6 +128,14 @@ class Unconfirmed(Exception):
     """The owner has not confirmed this approval request on the host, or the confirmation has expired."""
 
 
+def log(message: str) -> None:
+    """Write to the server's log. A closed or broken log must not change the answer to a request."""
+    try:
+        print(message, file=sys.stderr)
+    except (OSError, ValueError):
+        pass
+
+
 def passkey_host(value: str) -> str:
     """Return the HTTPS authority and reject IP literals and loopback names."""
     host = normalize_host(value)
@@ -179,10 +187,9 @@ class PasskeyStore:
             raise StoreUnavailable(f"Refused {self.path}: other users can access it, and another user owns it.")
         # Change it by path. Closing a second descriptor of the file would drop SQLite's locks in this process.
         os.chmod(self.path, info.st_mode & 0o700)
-        print(
+        log(
             f"Warning: group or others had access to {self.path}, so ownmail made it private. If another user may "
-            "have read it, run ownmail mcp revoke and connect your clients again.",
-            file=sys.stderr,
+            "have read it, run ownmail mcp revoke and connect your clients again."
         )
 
     @contextmanager
@@ -383,7 +390,7 @@ class PasskeyStore:
 
     def confirmed(self, code: str) -> bool:
         with self.connect() as db:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name = 'confirmations'").fetchone():
+            if not has_confirmations(db):
                 return False
             row = db.execute(
                 "SELECT 1 FROM confirmations WHERE code = ? AND expires > ?", (code, int(time.time()))
@@ -395,7 +402,9 @@ class PasskeyStore:
         with self.connect(grant_times=True) as db:
             return db.execute(
                 """SELECT min(grants.id) AS id, info, json_group_array(DISTINCT redirect_uri) AS redirect_uris,
-                          max(approved) AS approved, max(last_used) AS last_used,
+                          (SELECT approved FROM grants AS latest WHERE latest.client_id = clients.id
+                           ORDER BY id DESC LIMIT 1) AS approved,
+                          max(last_used) AS last_used, max(approved IS NULL) AS untimed,
                           max(EXISTS (SELECT 1 FROM tokens
                                       WHERE grant_id = grants.id AND used IS NULL AND expires > ?)) AS connected
                    FROM grants JOIN clients ON clients.id = client_id GROUP BY client_id ORDER BY 1""",
@@ -410,6 +419,11 @@ class PasskeyStore:
             )
             if not result.rowcount:
                 raise ValueError("No approved client with that ID.")
+
+
+def has_confirmations(db: sqlite3.Connection) -> bool:
+    """Whether the owner ever confirmed a code, which creates the table."""
+    return db.execute("SELECT 1 FROM sqlite_master WHERE name = 'confirmations'").fetchone() is not None
 
 
 def _add_grant_times(db: sqlite3.Connection) -> None:
@@ -446,8 +460,8 @@ def _print_clients(clients: list[sqlite3.Row]) -> None:
             client["id"],
             printable(", ".join(hosts)),
             _timestamp(client["approved"], "unknown"),
-            # An approval from before these times were kept may have been used.
-            _timestamp(client["last_used"], "never" if client["approved"] is not None else "unknown"),
+            # A release that keeps no times may have served the client.
+            _timestamp(client["last_used"], "unknown" if client["untimed"] else "never"),
             "active" if client["connected"] else "ended",
             printable(name[:MAX_NAME_SHOWN]),
             sep="\t",
@@ -456,6 +470,8 @@ def _print_clients(clients: list[sqlite3.Row]) -> None:
 
 def run_store_command(args) -> int:
     """Manage passkeys and OAuth access locally without opening the mail index."""
+    # A client chooses its name. One that a Windows console or pipe cannot encode must not end the list.
+    sys.stdout.reconfigure(errors="backslashreplace")
     try:
         store = PasskeyStore(*read_config(args.config, args.archive_root), COMMAND_LOCK_TIMEOUT)
         if args.command == "mcp" and args.mcp_command == "clients":

@@ -254,7 +254,7 @@ def mcp_redirect_hosts(config: dict[str, Any]) -> frozenset[str] | None:
 
     Raises ValueError for a setting that is not a list of host names, so that a mistake never allows every host.
     """
-    from ownmail.web_hosts import normalize_host
+    from ownmail.web_hosts import LOOPBACK_HOSTS, normalize_host
 
     settings = config.get("mcp")
     if settings is None:
@@ -267,7 +267,8 @@ def mcp_redirect_hosts(config: dict[str, Any]) -> frozenset[str] | None:
     hosts = [isinstance(entry, str) and normalize_host(entry) for entry in entries] if isinstance(entries, list) else []
     if not hosts or not all(hosts):
         raise ValueError("mcp.redirect_hosts must be a nonempty list of host names, such as claude.ai")
-    return frozenset(host.removesuffix(":443") for host in hosts)
+    # Without a port, an entry means port 443, but on a loopback name it means every port.
+    return frozenset(host if host.rpartition(":")[0] in LOOPBACK_HOSTS else host.removesuffix(":443") for host in hosts)
 
 
 def validate_config(config: dict[str, Any]) -> list[str]:
