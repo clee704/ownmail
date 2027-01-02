@@ -248,12 +248,11 @@ def test_unknown_named_source_reports_setup_failure(cli_download, monkeypatch):
     assert snapshot(path)["errors"] == 0
 
 
-@pytest.mark.parametrize("kind,auth", [("pop3", {}), ("gmail_api", {}), ("gmail_api", {"secret_ref": "invalid"})])
-def test_skipped_source_setup_errors_have_no_failed_message_count(tmp_path, kind, auth):
+def test_skipped_source_setup_errors_have_no_failed_message_count(tmp_path):
     path = tmp_path / "progress.json"
     progress = DownloadProgress(path)
     archive = EmailArchive(tmp_path / "archive", {})
-    config = {"sources": [{"name": "Synthetic", "type": kind, "account": "private@example.com", "auth": auth}]}
+    config = {"sources": [{"name": "Synthetic", "type": "pop3", "account": "private@example.com"}]}
     assert cmd_download(archive, config, progress=progress) is False
     assert snapshot(path)["failure_reason"] == FAILURE_REASONS["setup"]
     assert snapshot(path)["errors"] == 0

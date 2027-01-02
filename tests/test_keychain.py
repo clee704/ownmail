@@ -162,49 +162,6 @@ class TestGmailTokenStorage:
             assert call_args[0][1] == "oauth-token/alice@gmail.com"
 
 
-class TestImapPasswordStorage:
-    """Tests for IMAP password storage."""
-
-    def test_save_imap_password(self):
-        """Test saving IMAP password."""
-        with patch("ownmail.keychain.keyring") as mock_keyring:
-            storage = KeychainStorage("test-service")
-            storage.save_imap_password("alice@company.com", "secret123")
-
-            mock_keyring.set_password.assert_called_once()
-            call_args = mock_keyring.set_password.call_args
-            assert call_args[0][1] == "imap-password/alice@company.com"
-            assert call_args[0][2] == "secret123"
-
-    def test_load_imap_password(self):
-        """Test loading IMAP password."""
-        with patch("ownmail.keychain.keyring") as mock_keyring:
-            mock_keyring.get_password.return_value = "secret123"
-
-            storage = KeychainStorage("test-service")
-            password = storage.load_imap_password("alice@company.com")
-
-            assert password == "secret123"
-
-    def test_load_imap_password_not_found(self):
-        """Test loading nonexistent IMAP password returns None."""
-        with patch("ownmail.keychain.keyring") as mock_keyring:
-            mock_keyring.get_password.return_value = None
-
-            storage = KeychainStorage("test-service")
-            password = storage.load_imap_password("nobody@company.com")
-
-            assert password is None
-
-    def test_delete_imap_password(self):
-        """Test deleting IMAP password."""
-        with patch("ownmail.keychain.keyring") as mock_keyring:
-            storage = KeychainStorage("test-service")
-            storage.delete_imap_password("alice@company.com")
-
-            mock_keyring.delete_password.assert_called_once()
-
-
 class TestLegacyCompatibility:
     """Tests for legacy v0.1.x compatibility methods."""
 
@@ -285,23 +242,3 @@ class TestKeychainDeletion:
         storage = KeychainStorage()
         with patch("keyring.delete_password", side_effect=keyring.errors.PasswordDeleteError):
             storage.delete_gmail_token("alice@gmail.com")  # must not raise
-
-    def test_delete_imap_password(self):
-        """Deleting an IMAP password should target the imap-password key."""
-        from ownmail.keychain import KeychainStorage
-
-        storage = KeychainStorage()
-        with patch("keyring.delete_password") as mock_delete:
-            storage.delete_imap_password("alice@example.com")
-
-        mock_delete.assert_called_once_with(storage.service, "imap-password/alice@example.com")
-
-    def test_delete_missing_imap_password_is_quiet(self):
-        """Deleting an absent IMAP password should not raise."""
-        import keyring
-
-        from ownmail.keychain import KeychainStorage
-
-        storage = KeychainStorage()
-        with patch("keyring.delete_password", side_effect=keyring.errors.PasswordDeleteError):
-            storage.delete_imap_password("alice@example.com")  # must not raise

@@ -463,13 +463,14 @@ class ImapProvider(EmailProvider):
 
     def authenticate(self) -> None:
         """Connect and authenticate with the IMAP server."""
-        password = self._keychain.load_imap_password(self._account)
+        password = self._keychain.load_imap_password(self._account, self._host, self._port)
         if not password:
             raise RuntimeError(f"No password found for {self._account}. Run 'ownmail setup' first.")
 
         try:
             self._conn = connect(self._host, self._port)
             self._conn.login(self._account, password)
+            self._keychain.tie_imap_password(self._account, password, self._host, self._port)
             print(f"✓ Connected to {self._host} as {self._account}", flush=True)
         except ConnectionLost:
             self.close()

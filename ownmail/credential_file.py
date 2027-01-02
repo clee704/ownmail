@@ -27,6 +27,7 @@ from keyring.backend import KeyringBackend
 from keyring.errors import KeyringError, NoKeyringError, PasswordDeleteError
 
 from ownmail.download_lock import LockHeld, ProcessLock
+from ownmail.file_access import access_problem
 
 PASSPHRASE = "OWNMAIL_PASSPHRASE"
 PASSPHRASE_FILE = "OWNMAIL_PASSPHRASE_FILE"
@@ -145,11 +146,9 @@ class CredentialFile(KeyringBackend):
             return None, {}
         except OSError as e:
             raise CredentialFileError(f"Cannot open {self.path}: {e.strerror}") from None
-        if os.name != "nt":
-            if status.st_uid != os.getuid():
-                raise CredentialFileError(f"{self.path} belongs to another user")
-            if status.st_mode & 0o077:
-                raise CredentialFileError(f"Other users can access {self.path}. Run: chmod 600 {self.path}")
+        problem = access_problem(self.path, status, private=True)
+        if problem:
+            raise CredentialFileError(problem)
         try:
             document = json.loads(raw)
             if document["version"] != VERSION:

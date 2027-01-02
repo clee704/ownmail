@@ -29,6 +29,9 @@ def _refuse_browser(*args, **kwargs):
 
 webbrowser.get = webbrowser.open = _refuse_browser
 
+# ownmail refuses a configuration file that the group can change, which some systems' default mode allows
+os.umask(0o022)
+
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_cmdline_main(config):

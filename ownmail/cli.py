@@ -16,7 +16,6 @@ from ownmail.config import (
     get_source_by_name,
     get_sources,
     load_config,
-    parse_secret_ref,
     search_timezone,
     validate_config,
     validate_credential_store,
@@ -25,11 +24,12 @@ from ownmail.credential_file import STORE_ERRORS, use_credential_file
 from ownmail.database import is_locked
 from ownmail.download_lock import DownloadInProgress, DownloadLock
 from ownmail.download_progress import DownloadProgress
-from ownmail.keychain import KeychainStorage
+from ownmail.file_access import UnsafeConfigError
+from ownmail.keychain import KeychainStorage, PasswordNotForServer, host_name
 from ownmail.live import LiveLookupError
 from ownmail.providers.base import ConnectionLost
 from ownmail.providers.gmail import GmailProvider
-from ownmail.providers.imap import connect, disconnect, discover_role_folders
+from ownmail.providers.imap import DEFAULT_PORT, GMAIL_IMAP_HOST, connect, disconnect, discover_role_folders
 from ownmail.query import parse_query
 from ownmail.search_limit import SearchStopped
 from ownmail.terminal import printable
@@ -225,11 +225,21 @@ def _setup_imap(
         print("❌ Error: Email address required")
         sys.exit(1)
 
+    configured = [
+        source
+        for source in get_sources(config)
+        if source.get("type") == "imap" and source.get("account") == account_email
+    ]
+    hosts = [host_name(source.get("host", GMAIL_IMAP_HOST)) for source in configured]
+
     # Detect Gmail
-    is_gmail = account_email.endswith("@gmail.com") or account_email.endswith("@googlemail.com")
+    is_gmail = account_email.endswith(("@gmail.com", "@googlemail.com"))
+    if is_gmail and any(host != GMAIL_IMAP_HOST for host in hosts):
+        print(f"\n  The configuration names {printable(', '.join(hosts))} for this account.")
+        is_gmail = False
 
     if is_gmail:
-        host = "imap.gmail.com"
+        host = GMAIL_IMAP_HOST
         print(f"\n  Detected Gmail — using {host}")
         print()
         print("  To create a Gmail App Password:")
@@ -250,6 +260,10 @@ def _setup_imap(
             sys.exit(1)
         print()
 
+    # A password is saved for one port too, so use the one that downloads use
+    existing = configured[hosts.index(host_name(host))] if host_name(host) in hosts else {}
+    port = existing.get("port", DEFAULT_PORT)
+
     # Get password
     import getpass
 
@@ -265,7 +279,7 @@ def _setup_imap(
     excluded_folders = []
     conn = None
     try:
-        conn = connect(host)
+        conn = connect(host, port)
         conn.login(account_email, password)
         # Ask the server which folders carry the excluded roles while we're
         # connected — the SPECIAL-USE flags aren't available any other time.
@@ -291,22 +305,21 @@ def _setup_imap(
             disconnect(conn)
 
     # Save password to keychain
-    keychain.save_imap_password(account_email, password)
-    print(f"✓ Password saved for {account_email}")
+    keychain.save_imap_password(account_email, password, host, port)
+    print(f"✓ Password saved for {account_email} on {host}")
 
     # Get source name
     if not source_name:
-        default_name = account_email
+        default_name = existing.get("name", account_email)
         source_name = input(f"\nSource name [{default_name}]: ").strip() or default_name
 
     # Generate config snippet
+    port_line = f"    port: {port}\n" if port != DEFAULT_PORT else ""
     source_snippet = f"""\
   - name: {source_name}
     type: imap
     host: {host}
-    account: {account_email}
-    auth:
-      secret_ref: keychain:imap-password/{account_email}
+{port_line}    account: {account_email}
 {_FILTER_SNIPPET}"""
 
     _update_or_create_config(config, config_path, source_name, source_snippet)
@@ -410,8 +423,6 @@ def _setup_oauth(
         default_name = account_email
         source_name = input(f"Source name [{default_name}]: ").strip() or default_name
 
-    token_key = f"oauth-token/{account_email}"
-
     existing_token = keychain.load_gmail_token(account_email)
     if existing_token:
         print(f"\n✓ OAuth token already exists for {account_email}")
@@ -428,8 +439,6 @@ def _setup_oauth(
   - name: {source_name}
     type: gmail_api
     account: {account_email}
-    auth:
-      secret_ref: keychain:{token_key}
     include_labels: true
 {_FILTER_SNIPPET}"""
 
@@ -512,26 +521,6 @@ def cmd_download(
             print(f"Source: {name} ({account})")
 
             if source_type == "gmail_api":
-                # Parse auth
-                auth = source.get("auth", {})
-                secret_ref = auth.get("secret_ref", "")
-
-                if not secret_ref:
-                    print(f"❌ Error: Source '{name}' missing auth.secret_ref")
-                    skipped_source = True
-                    if progress:
-                        progress.fail("setup")
-                    continue
-
-                try:
-                    parse_secret_ref(secret_ref)  # Validate format
-                except ValueError as e:
-                    print(f"❌ Error: {e}")
-                    skipped_source = True
-                    if progress:
-                        progress.fail("setup")
-                    continue
-
                 # Create provider
                 if verbose:
                     print("[verbose] Creating Gmail provider...", flush=True)
@@ -638,7 +627,7 @@ def cmd_download(
                         active_downloads=source.get("active_downloads", False),
                         **progress_options,
                     )
-                except ConnectionLost as e:
+                except (ConnectionLost, PasswordNotForServer) as e:
                     print(f"❌ Error: {printable(e)}\n")
                     total_errors += 1
                     if progress:
@@ -1805,6 +1794,11 @@ Examples:
         print("\n❌ Error: This system has no keychain where ownmail can store credentials.")
         print("   To store them in an encrypted file, add 'credential_store: file' to config.yaml.")
         print("   See 'Servers without a keychain' in docs/setup.md.")
+        sys.exit(1)
+    except UnsafeConfigError as e:
+        if progress:
+            progress.fail("config")
+        print(f"❌ Error: {printable(e)}")
         sys.exit(1)
     except DownloadInProgress as e:
         if progress:

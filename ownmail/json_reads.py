@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 
 from ownmail.config import get_archive_root, load_config, search_timezone, validate_config
+from ownmail.file_access import UnsafeConfigError
 from ownmail.query import parse_query
 from ownmail.search_json import search_error_json, search_results_json, validate_search_pagination
 from ownmail.search_limit import SearchStopped
@@ -26,6 +27,9 @@ def read_config(config_path: Path | None, archive_root: Path | None) -> tuple[Pa
         return archive_root or get_archive_root(config, DEFAULT_ARCHIVE_DIR), config
     except SearchUnavailable:
         raise
+    except UnsafeConfigError as error:
+        print(error, file=sys.stderr)  # It names a path, which an MCP client must not see
+        raise SearchUnavailable("Another user can change the configuration file") from error
     except Exception as error:
         raise SearchUnavailable("Configuration could not be read") from error
 
