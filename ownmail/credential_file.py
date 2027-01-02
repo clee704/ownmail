@@ -64,11 +64,28 @@ def helper_environment() -> dict[str, str]:
     return {name: value for name, value in os.environ.items() if name not in (PASSPHRASE, PASSPHRASE_FILE)}
 
 
+def _passphrase_file_problem(path: Path, status: os.stat_result) -> str | None:
+    """Say why another user can read the passphrase, or return None."""
+    if not stat.S_ISREG(status.st_mode):  # A pipe from a shell or a password manager leaves no copy to protect
+        return None
+    path = path.resolve()
+    service = os.environ.get("CREDENTIALS_DIRECTORY")
+    if service and path.parent == Path(service).resolve():
+        # systemd keeps this folder private. It gives a file of root to the service through
+        # an access list, which looks like access for the group.
+        return None
+    return access_problem(path, status, private=True)
+
+
 def _read_passphrase(path: Path, new: bool) -> str:
     """Read the passphrase from a file, a variable or a prompt, in that order."""
     if PASSPHRASE_FILE in os.environ:
         try:
-            passphrase = Path(os.environ[PASSPHRASE_FILE]).read_text(encoding="utf-8").rstrip("\r\n")
+            with open(os.environ[PASSPHRASE_FILE], encoding="utf-8") as file:
+                problem = _passphrase_file_problem(Path(os.environ[PASSPHRASE_FILE]), os.fstat(file.fileno()))
+                if problem:
+                    raise CredentialFileError(problem)
+                passphrase = file.read().rstrip("\r\n")
         except (OSError, UnicodeDecodeError) as e:
             raise CredentialFileError(
                 f"Cannot read the file that {PASSPHRASE_FILE} names: {getattr(e, 'strerror', None) or 'not UTF-8 text'}"
@@ -168,6 +185,12 @@ class CredentialFile(KeyringBackend):
                 type(header[name]) is not int or not 0 < header[name] <= limit for name, limit in MAX_SCRYPT.items()
             ):
                 raise ValueError("Unusable parameters")
+            if any(header[name] < least for name, least in SCRYPT.items()):
+                raise CredentialFileError(
+                    f"{self.path} protects its passphrase with weaker settings than ownmail writes, so another program "
+                    "wrote or changed it. Restore the file from a backup. If you have none, delete it and run "
+                    "'ownmail setup' again for each account."
+                )
             nonce, data = (base64.b64decode(document[name], validate=True) for name in ("nonce", "data"))
             key = self._key(header)
         except (ValueError, TypeError, KeyError, RecursionError):

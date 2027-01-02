@@ -197,7 +197,7 @@ class PasskeyStore:
         """Open the store in a transaction. With grant_times True, first add the GRANT_TIMES columns if missing."""
         try:
             if create:
-                self.path.parent.mkdir(parents=True, exist_ok=True)
+                self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 try:
                     os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
                 except FileExistsError:

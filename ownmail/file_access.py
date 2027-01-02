@@ -1,9 +1,11 @@
-"""Checks that other users of the computer cannot control a file that ownmail trusts."""
+"""Keep other users of the computer away from the files that ownmail trusts and creates."""
 
 import os
 import shlex
 import stat
 from pathlib import Path
+
+from ownmail.durable import flush_folder
 
 
 class UnsafeConfigError(Exception):
@@ -27,3 +29,20 @@ def access_problem(path: Path, status: os.stat_result, *, private: bool) -> str 
             return f"Other users can access {path}. Run: chmod 600 {name}"
         return f"Other users can change {path}. Check what it contains, then run: chmod go-w {name}"
     return None
+
+
+def private_opener(path: str, flags: int) -> int:
+    """Open a file for open(), which then creates it for this user only."""
+    return os.open(path, flags, 0o600)
+
+
+def make_private_folder(path: Path) -> None:
+    """Create a folder and the missing ones above it for this user only.
+
+    An existing folder keeps its mode, because its owner can share it on purpose.
+    """
+    if path == path.parent or path.is_dir():
+        return
+    make_private_folder(path.parent)
+    path.mkdir(mode=0o700, exist_ok=True)  # With parents=True, the folders above would get the default mode
+    flush_folder(path.parent)

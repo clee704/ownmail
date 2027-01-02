@@ -52,7 +52,6 @@ from ownmail.web_csrf import referer_allowed, register_csrf_protection, resolve_
 from ownmail.web_downloads import (
     DOWNLOAD_INTERVALS,
     register_downloads,
-    save_web_config,
     serialize_config_writes,
     web_section,
 )
@@ -1565,7 +1564,7 @@ def create_app(
     @serialize_config_writes
     def save_settings():
         """Save settings to config.yaml and update in-memory config."""
-        from ownmail.yaml_util import load_yaml
+        from ownmail.yaml_util import load_yaml, save_yaml
 
         config_path = app.config.get("config_path")
         if not config_path:
@@ -1600,7 +1599,7 @@ def create_app(
         try:
             config_data = load_yaml(config_path)
             web_section(config_data).update(settings)
-            save_web_config(config_data, config_path)
+            save_yaml(config_data, config_path)
         except Exception as e:
             if verbose:
                 print(f"[verbose] Error saving settings: {e}", flush=True)
@@ -1758,7 +1757,7 @@ def create_app(
 
         try:
             # Read current config
-            from ownmail.yaml_util import load_yaml
+            from ownmail.yaml_util import load_yaml, save_yaml
 
             config_data = load_yaml(config_path)
 
@@ -1769,7 +1768,7 @@ def create_app(
                 trusted_list.append(sender_email)
 
                 # Write back
-                save_web_config(config_data, config_path)
+                save_yaml(config_data, config_path)
 
                 if verbose:
                     print(f"[verbose] Added trusted sender: {sender_email}", flush=True)
@@ -1804,7 +1803,7 @@ def create_app(
         if config_path:
             try:
                 # Read current config
-                from ownmail.yaml_util import load_yaml
+                from ownmail.yaml_util import load_yaml, save_yaml
 
                 config_data = load_yaml(config_path)
 
@@ -1815,7 +1814,7 @@ def create_app(
                     trusted_list.remove(sender_email)
 
                     # Write back
-                    save_web_config(config_data, config_path)
+                    save_yaml(config_data, config_path)
 
                     if verbose:
                         print(f"[verbose] Removed trusted sender: {sender_email}", flush=True)

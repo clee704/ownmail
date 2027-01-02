@@ -7,8 +7,8 @@ a derived, rebuildable cache. If the database is lost, labels can be
 recovered by re-reading the sidecars; if a sidecar and the database
 disagree, the sidecar wins.
 
-Writes are atomic (temp file in the same directory + os.rename) so a
-crash never leaves a partially-written sidecar.
+Writes are atomic (flushed temp file in the same directory + os.rename) so
+a crash or power loss never leaves a partially-written sidecar.
 """
 
 from __future__ import annotations
@@ -21,6 +21,8 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ownmail.download_lock import SidecarLock
+from ownmail.durable import flush_file
+from ownmail.file_access import make_private_folder
 
 SIDECAR_VERSION = 1
 
@@ -137,12 +139,13 @@ def update_labels(
 def write_metadata(eml_path: Path, data: dict) -> None:
     """Atomically write a complete sidecar, retaining caller-supplied metadata."""
     path = sidecar_path(eml_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    make_private_folder(path.parent)
 
     fd, temp_path = tempfile.mkstemp(dir=path.parent, suffix=".json.tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f)
+            flush_file(f)
         os.rename(temp_path, path)
     except BaseException:
         if os.path.exists(temp_path):

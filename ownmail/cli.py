@@ -1687,9 +1687,6 @@ Examples:
 
         elif args.command == "download":
             operation = "archive"
-            archive_root.mkdir(
-                mode=0o700, parents=True, exist_ok=True
-            )  # The lock would create it with the default mode
             with DownloadLock(archive_root):
                 archive = EmailArchive(archive_root, config)
                 operation = None

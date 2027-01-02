@@ -74,11 +74,11 @@ def test_invalid_json_is_rejected(configured_app):
     assert config.read_bytes() == before
 
 
-@pytest.mark.parametrize("operation", ["load_yaml", "save_web_config", "os.replace"])
+@pytest.mark.parametrize("operation", ["web_downloads.load_yaml", "web_downloads.save_yaml", "yaml_util.os.replace"])
 def test_config_failure_preserves_file_and_schedule(configured_app, operation):
     app, config = configured_app
     before = config.read_bytes()
-    with patch(f"ownmail.web_downloads.{operation}", side_effect=OSError("private path")):
+    with patch(f"ownmail.{operation}", side_effect=OSError("private path")):
         response = app.test_client().post("/downloads/schedule", json={"interval_minutes": 30})
     assert response.status_code == 500
     assert b"private path" not in response.data
@@ -295,13 +295,13 @@ def test_partial_config_write_never_replaces_readable_config(configured_app, end
     config.write_text("web:\n  trusted_senders: [old@example.com]\n")
     before = config.read_bytes()
 
-    def partial_write(data, dest):
-        with open(dest, "w") as stream:
-            stream.write("web: [unfinished")
+    def partial_write(_data, stream):
+        stream.write("web: [unfinished")
+        stream.flush()
         assert config.read_bytes() == before
         raise OSError("write failed")
 
-    with patch("ownmail.yaml_util.save_yaml", side_effect=partial_write) as save:
+    with patch("ruamel.yaml.YAML.dump", side_effect=partial_write) as dump:
         client = app.test_client()
         if endpoint == "/downloads/schedule":
             response = client.post(endpoint, json={"interval_minutes": 60})
@@ -313,6 +313,6 @@ def test_partial_config_write_never_replaces_readable_config(configured_app, end
             assert response.status_code == 500
             if endpoint != "/settings":
                 assert response.get_json()["status"] == "error"
-    save.assert_called_once()
+    dump.assert_called_once()
     assert config.read_bytes() == before
     assert not list(config.parent.glob(".ownmail-config-*"))

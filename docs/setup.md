@@ -131,6 +131,10 @@ or to root.
 Keep `config.yaml` on a file system that stores owners and modes. A FAT volume, or a
 Windows folder in WSL without the `metadata` mount option, does not.
 
+`ownmail setup` and the settings page replace `config.yaml` with a new file. In a
+container, mount the folder that contains it, because a file that is mounted by itself
+cannot be replaced.
+
 Run commands from the directory containing `config.yaml`, or give its path before
 the command:
 
@@ -167,9 +171,25 @@ ownmail takes the passphrase from the first of these:
 2. The variable `OWNMAIL_PASSPHRASE`. Other programs of the same user can read it.
 3. A prompt, when ownmail runs in a terminal.
 
+On macOS and Linux, the passphrase file must belong to the user that runs ownmail,
+and its group and other users must have no access to it. Otherwise ownmail stops,
+and the message contains the command that repairs the file, usually
+`chmod 600 <file>`. A pipe is not checked, so the output of a password manager works
+too: `OWNMAIL_PASSPHRASE_FILE=<(command) ownmail download`.
+
 For a scheduled download, use the first. Docker and Podman secrets are such files,
-for example `OWNMAIL_PASSPHRASE_FILE=/run/secrets/ownmail`. With systemd, encrypt
-the passphrase for this machine as root:
+for example `OWNMAIL_PASSPHRASE_FILE=/run/secrets/ownmail`. They often have mode
+`0444`, which ownmail refuses, so set the owner and the mode:
+
+- Docker Swarm and Podman: set `uid` to the user ID that runs ownmail in the
+  container, and `mode` to `0400`.
+- Docker Compose with a secret from a file: the container sees the owner and mode of
+  that file. Run `chown` with that user ID and `chmod 400` on the host.
+- Kubernetes: set `defaultMode: 0400` if ownmail runs as root in the container. Secret
+  files belong to root there, so for another user, set `OWNMAIL_PASSPHRASE` from the
+  secret instead.
+
+With systemd, encrypt the passphrase for this machine as root:
 
 ```bash
 systemd-ask-password -n | systemd-creds encrypt --name=ownmail - /etc/ownmail.cred
@@ -185,6 +205,9 @@ LoadCredentialEncrypted=ownmail:/etc/ownmail.cred
 Environment=OWNMAIL_PASSPHRASE_FILE=%d/ownmail
 ExecStart=/usr/local/bin/ownmail download
 ```
+
+systemd itself keeps this file from other users, so ownmail does not check its owner
+and mode.
 
 Under cron, keep the passphrase in a file that only the ownmail user can read, and
 start in the directory of `config.yaml`. That file must belong to the ownmail user
@@ -206,6 +229,10 @@ If you lose the passphrase, or want another one, delete the credential file. Tha
 removes the credentials of every account, but no mail. Then run `ownmail setup`
 again for each account, and `ownmail authorize-cleanup` for each source that uses
 it. Do the same when you switch between the keychain and the file.
+
+ownmail refuses a credential file that protects the passphrase with weaker settings
+than ownmail writes, because another program wrote or changed it. Restore the file
+from a backup, or delete it and run setup again as above.
 
 Gmail sign-in with OAuth opens a browser on the machine that runs setup, so use
 [IMAP with an app password](#imap-with-an-app-password) on a server without one.

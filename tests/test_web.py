@@ -1808,7 +1808,7 @@ class TestTrustedSenderPersistence:
         config.write_text("web:\n  trusted_senders:\n    - a@example.com\n")
         before = config.read_bytes()
         app = create_test_app(archive, config_path=str(config))
-        with patch("ownmail.web.save_web_config") as save, app.test_client() as client:
+        with patch("ownmail.yaml_util.save_yaml") as save, app.test_client() as client:
             for _ in range(2):
                 response = client.post("/trust-sender", data={"email": "a@example.com", "redirect": "/search"})
                 assert response.status_code == 302
@@ -1866,7 +1866,7 @@ class TestTrustedSenderPersistence:
         config.write_text("# Preserve unrelated settings\nweb:\n  page_size: 37\n  trusted_senders: [b@example.com]\n")
         before = config.read_bytes()
         app = create_test_app(archive, config_path=str(config), trusted_senders=["b@example.com"], verbose=True)
-        target = "ownmail.web_downloads.os.replace" if operation == "os.replace" else f"ownmail.yaml_util.{operation}"
+        target = "ownmail.yaml_util.os.replace" if operation == "os.replace" else f"ownmail.yaml_util.{operation}"
         with app.test_client() as client:
             with patch(target, side_effect=OSError("synthetic private detail")):
                 response = client.post("/trust-sender", data={"email": "a@example.com", "redirect": redirect_to})
@@ -1900,7 +1900,7 @@ class TestTrustedSenderPersistence:
         with app.test_client() as client:
             response = client.post("/untrust-sender", data={"email": "A@Example.com"})
             assert response.get_json() == {"status": "ok"}
-            with patch("ownmail.web.save_web_config") as save:
+            with patch("ownmail.yaml_util.save_yaml") as save:
                 repeated = client.post("/untrust-sender", data={"email": "A@Example.com"})
             assert repeated.get_json() == {"status": "ok"}
             save.assert_not_called()
@@ -1938,7 +1938,7 @@ class TestTrustedSenderPersistence:
             observed_trust.append(set(app.config["trusted_senders"]))
             raise OSError("synthetic private detail")
 
-        target = "ownmail.web_downloads.os.replace" if operation == "os.replace" else f"ownmail.yaml_util.{operation}"
+        target = "ownmail.yaml_util.os.replace" if operation == "os.replace" else f"ownmail.yaml_util.{operation}"
         with app.test_client() as client:
             with patch(target, side_effect=fail_config):
                 response = client.post("/untrust-sender", data={"email": "a@example.com"})

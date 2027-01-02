@@ -9,11 +9,10 @@ from contextlib import closing
 from email import policy
 from email.message import EmailMessage
 from email.parser import BytesParser
-from pathlib import Path
 
 import pytest
 
-from ownmail import cli, sidecar
+from ownmail import cli, export, sidecar
 from ownmail.archive import EmailArchive
 from tests import test_active_search
 
@@ -358,14 +357,13 @@ def test_output_failure_or_interrupt_cleans_up_for_a_fresh_retry(
 def test_destination_created_during_export_is_preserved(archive, store, run_cli, tmp_path, monkeypatch):
     store("one")
     output = tmp_path / "raced.mbox"
-    original = Path.open
 
     def raced(path, mode="r", *args, **kwargs):
         if path == output and mode == "xb":
             output.write_bytes(b"another writer")
-        return original(path, mode, *args, **kwargs)
+        return open(path, mode, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", raced)
+    monkeypatch.setattr(export, "open", raced, raising=False)
     with pytest.raises(SystemExit) as error:
         run_cli(archive, output)
     assert error.value.code == 1

@@ -48,6 +48,8 @@ def test_pdf_selection_has_no_limit_and_preserves_source(archive, store, fake_re
     output = tmp_path / "pdfs"
     count, skipped, _ = pdf_export.export_pdf(archive, output, "subject:keep")
     assert (count, skipped) == (53, [])
+    if os.name != "nt":
+        assert output.stat().st_mode & 0o077 == 0
     assert sorted(path.name for path in output.iterdir()) == [f"{index:06d}.pdf" for index in range(1, 54)]
     assert len(fake_renderer) == 53
     assert "keep-00" in fake_renderer[0]

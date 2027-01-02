@@ -567,7 +567,8 @@ The output parent directory must exist. Existing files, directories and symlinks
 are refused. Unreadable message files, and messages that fail to render as PDF, are
 skipped and reported; the output contains the other matches, and the command exits unsuccessfully to flag the partial
 export. Handled renderer/write errors or Ctrl-C remove the new incomplete export
-so the same command can be rerun. Output can be visible while being published;
+so the same command can be rerun. On macOS and Linux, only your user can open an
+export; run `chmod` on it to share it. Output can be visible while being published;
 abrupt process termination can leave partial output. Source mail is never changed.
 
 ### Render one EML as HTML
@@ -692,11 +693,17 @@ change](docs/setup.md#who-can-change-the-configuration). Messages, attachments,
 label sidecars, the search index, and account configuration remain on your
 filesystem and can contain sensitive information. Use encrypted storage and
 protect your backups; ownmail does not encrypt the archive itself. On macOS and
-Linux, only your user can open the archive directory, search index and
-configuration that ownmail creates. An archive directory from an earlier version
-keeps its permissions; run `chmod 700` on it to keep other users of the computer
-from opening its files. While `ownmail serve` runs without sign-in, they can
-still read and change the archive through the web interface.
+Linux, only your user can open the archive directory and the folders in it, the
+search index, exports and configuration that ownmail creates. Folders from an
+earlier version keep their permissions; run `chmod 700` on the archive directory
+to keep other users of the computer from opening its files. While `ownmail
+serve` runs without sign-in, they can still read and change the archive through
+the web interface.
+
+ownmail writes a new message, its label sidecar and their folder to the disk before it
+records the message as saved, so a power loss does not leave an empty or cut-off
+message that counts as saved. A network share or file system that cannot do this still
+works, but without this protection.
 
 The web interface sanitizes message HTML with
 [DOMPurify](https://github.com/cure53/DOMPurify). Form controls in a message

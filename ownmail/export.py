@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from ownmail.active_search import archive_links
 from ownmail.config import search_timezone
+from ownmail.file_access import private_opener
 from ownmail.query import parse_query
 
 
@@ -49,7 +50,7 @@ def _publish_file(temporary: Path, output: Path) -> None:
     # Copying the completed artifact works on filesystems without hard links.
     created = False
     try:
-        with output.open("xb") as destination:
+        with open(output, "xb", opener=private_opener) as destination:
             created = True
             with temporary.open("rb") as source:
                 shutil.copyfileobj(source, destination)

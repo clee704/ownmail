@@ -16,6 +16,8 @@ from ownmail.active_search import OwnedLookup, capture_id, owned_match
 from ownmail.attachment_text import AttachmentReader
 from ownmail.database import DOWNLOAD_LOCK_SECONDS, ArchiveDatabase, is_locked
 from ownmail.download_progress import FAILURE_REASONS
+from ownmail.durable import flush_file, flush_folder
+from ownmail.file_access import make_private_folder
 from ownmail.index_connection import connect_index
 from ownmail.live import LiveLookupError, LiveMessage, LiveSnapshot, MessageTooLarge
 from ownmail.providers.base import ConnectionLost, split_batches
@@ -81,15 +83,14 @@ def _capture(archive, provider, message, lookup, attachments) -> bool:
     directory = source / (date.strftime("%Y/%m") if date else "unknown")
     if not directory.resolve().is_relative_to(archive.archive_dir.resolve()):
         raise ValueError("Capture source must stay within the archive")
-    directory.mkdir(parents=True, exist_ok=True)
+    make_private_folder(directory)
     path = directory / f"capture-{provider_id[5:29]}_{entry['content_hash'][:16]}.eml"
     if not path.exists():
         fd, temporary = tempfile.mkstemp(dir=directory, suffix=".tmp")
         try:
             with os.fdopen(fd, "wb") as stream:
                 stream.write(message.raw)
-                stream.flush()
-                os.fsync(stream.fileno())
+                flush_file(stream)
             os.link(temporary, path)
         finally:
             os.unlink(temporary)
@@ -115,6 +116,7 @@ def _capture(archive, provider, message, lookup, attachments) -> bool:
             "capture": {**entry, "labels_complete": True},
         }
         sidecar.write_metadata(path, metadata)
+    flush_folder(directory)  # Before the index says that the message is saved
     _, _, captured_at = capture_provenance(archive, path, message.raw, metadata)
     with closing(connect_index(archive.db.db_path, timeout=DOWNLOAD_LOCK_SECONDS)) as conn, conn:
         parsed = archive._parse_for_index(message.raw, path.name, conn, attachments)

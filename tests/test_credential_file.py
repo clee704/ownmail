@@ -119,7 +119,10 @@ def test_a_wrong_passphrase_never_replaces_the_file(path, monkeypatch):
         ({"n": 2**18}, DAMAGED),
         ({"n": "16"}, DAMAGED),
         ({"p": 0}, DAMAGED),
-        ({"p": 2}, "wrong, or"),
+        ({"p": 4}, "wrong, or"),
+        ({"n": 8}, "weaker settings .* delete it and run 'ownmail setup'"),
+        ({"r": 4}, "weaker settings"),
+        ({"p": 2}, "weaker settings"),
         ({"salt": "AAAA"}, "wrong, or"),
         ({"nonce": "!"}, DAMAGED),
         ({"data": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}, "wrong, or"),
@@ -237,6 +240,7 @@ class TestPassphrase:
     def test_file_comes_before_variable_and_prompt(self, tmp_path, monkeypatch):
         source = tmp_path / "passphrase"
         source.write_text(" from file \n")
+        source.chmod(0o600)
         monkeypatch.setenv(credential_file.PASSPHRASE_FILE, str(source))
         monkeypatch.setattr(sys, "stdin", MagicMock(isatty=lambda: True))
         with patch("getpass.getpass", return_value="from prompt"):
@@ -245,6 +249,44 @@ class TestPassphrase:
             assert self.read() == "correct horse"
             monkeypatch.delenv(credential_file.PASSPHRASE)
             assert self.read() == "from prompt"
+
+    @pytest.fixture
+    def readable(self, tmp_path, monkeypatch):
+        """A passphrase file that the group can read, behind a link."""
+        source = tmp_path / "source"
+        source.write_text("from file\n")
+        source.chmod(0o640)
+        link = tmp_path / "passphrase"
+        link.symlink_to(source)
+        monkeypatch.setenv(credential_file.PASSPHRASE_FILE, str(link))
+        return source
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no such modes")
+    @pytest.mark.parametrize("mode", [0o640, 0o604, 0o444])
+    def test_a_file_that_others_can_read_is_refused(self, readable, monkeypatch, mode):
+        readable.chmod(mode)
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(readable.parent / "other"))
+        with pytest.raises(CredentialFileError, match=f"chmod 600 {readable.resolve()}$"):
+            self.read()
+        readable.chmod(0o400)
+        assert self.read() == "from file"
+
+    @pytest.mark.skipif(os.name == "nt", reason="Windows has no such modes")
+    def test_a_systemd_credential_is_accepted(self, readable, monkeypatch):
+        """systemd gives access with an access list, which shows as mode 0440."""
+        monkeypatch.setenv("CREDENTIALS_DIRECTORY", str(readable.parent))
+        assert self.read() == "from file"
+
+    @pytest.mark.skipif(not os.path.isdir("/dev/fd"), reason="Needs /dev/fd")
+    def test_a_pipe_is_accepted(self, monkeypatch):
+        reader, writer = os.pipe()
+        try:
+            os.write(writer, b"from pipe\n")
+            os.close(writer)
+            monkeypatch.setenv(credential_file.PASSPHRASE_FILE, f"/dev/fd/{reader}")
+            assert self.read() == "from pipe"
+        finally:
+            os.close(reader)
 
     def test_an_unreadable_file_does_not_fall_back(self, tmp_path, monkeypatch):
         monkeypatch.setenv(credential_file.PASSPHRASE_FILE, str(tmp_path / "missing"))
