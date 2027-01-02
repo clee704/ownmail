@@ -85,14 +85,19 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
     exit 1
 fi
 
-# The build backend skips only what the root .gitignore names, so files hidden by
-# .git/info/exclude or a global ignore file count as untracked here.
-UNTRACKED=$(git ls-files --others --exclude-from=.gitignore -- ownmail/)
-if [[ -n "$UNTRACKED" ]]; then
-    echo "❌ Untracked files under ownmail/ would be published. Commit or remove them:"
-    echo "$UNTRACKED"
-    exit 1
-fi
+# The build backend skips only what the root .gitignore names, and its match is
+# case-sensitive. Files hidden by .git/info/exclude, a global ignore file or
+# core.ignorecase count as untracked here.
+stop_on_untracked_package_files() {
+    local untracked
+    untracked=$(git -c core.ignorecase=false ls-files --others --exclude-from=.gitignore -- ownmail/)
+    if [[ -n "$untracked" ]]; then
+        echo "❌ Untracked files under ownmail/ would be published. Commit or remove them:"
+        echo "$untracked"
+        exit 1
+    fi
+}
+stop_on_untracked_package_files
 
 if ! command -v gpg &>/dev/null; then
     echo "❌ gpg not found. Install GPG to sign artifacts."
@@ -160,6 +165,8 @@ git commit -S -m "release: v$RELEASE"
 echo "==> Cleaning dist/..."
 rm -rf dist/
 
+# The tests and the commit hooks ran since the first check
+stop_on_untracked_package_files
 echo "==> Building..."
 $PYTHON -m build
 

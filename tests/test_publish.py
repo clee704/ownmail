@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+pytestmark = pytest.mark.skipif(os.name != "posix", reason="The release script needs a POSIX shell")
+
 SCRIPT = Path(__file__).parent.parent / "scripts" / "publish.sh"
 
 
@@ -65,6 +67,14 @@ def test_untracked_package_file_stops_the_release(publish, excluded_locally):
 
     assert "ownmail/notes.txt" in output
     assert "No GPG secret key found" not in output
+
+
+def test_a_file_ignored_only_in_another_case_stops_the_release(publish):
+    repo, run = publish
+    subprocess.run(["git", "config", "core.ignorecase", "true"], cwd=repo, check=True)
+    (repo / "ownmail" / "NOTES.TMP").write_text("private\n")
+
+    assert "ownmail/NOTES.TMP" in run()
 
 
 def test_files_that_the_build_skips_do_not_stop_the_release(publish):
