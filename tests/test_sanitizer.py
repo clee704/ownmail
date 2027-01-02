@@ -103,6 +103,12 @@ class TestHtmlSanitizerIntegration(unittest.TestCase):
         assert "onmouseover" not in result
         assert "Text" in result
 
+    def test_media_does_not_play_by_itself(self):
+        html = '<video src="https://example.com/a.mp4" controls autoplay></video><audio autoplay="autoplay"></audio>'
+        result, *_ = self.sanitizer.sanitize(html)
+        assert "<video" in result and "<audio" in result and "controls" in result
+        assert "autoplay" not in result
+
     def test_keeps_safe_html(self):
         """Test that safe HTML is preserved."""
         html = "<h1>Title</h1><p>Paragraph with <strong>bold</strong> and <em>italic</em></p>"

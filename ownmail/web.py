@@ -45,7 +45,7 @@ from ownmail.parser import (
 from ownmail.query import parse_query
 from ownmail.search_limit import SEARCH_SECONDS, SearchStopped, search_time_limit
 from ownmail.spelling import suggest_query
-from ownmail.web_csrf import register_csrf_protection, resolve_allowed_origins
+from ownmail.web_csrf import referer_allowed, register_csrf_protection, resolve_allowed_origins
 from ownmail.web_downloads import (
     DOWNLOAD_INTERVALS,
     register_downloads,
@@ -57,6 +57,7 @@ from ownmail.web_hosts import (
     browser_url,
     has_ambiguous_url_characters,
     is_local_path,
+    register_cross_site_check,
     register_host_check,
     resolve_allowed_hosts,
 )
@@ -66,7 +67,8 @@ from ownmail.web_static import register_static_versions
 # and data: URIs, so the browser refuses every remote image, font, stylesheet,
 # audio and video, whichever HTML or CSS feature asks for it. data: keeps
 # inline cid: images; style-src 'unsafe-inline' keeps the message's styles.
-# Loaded messages restrict scripts without limiting other remote content.
+# Loaded messages restrict scripts without limiting other remote content, and so
+# does every response without a policy of its own.
 MESSAGE_CSP = "script-src 'self'"
 IMAGE_BLOCKING_CSP = f"default-src 'self' data:; {MESSAGE_CSP}; style-src 'self' 'unsafe-inline'"
 
@@ -142,12 +144,14 @@ def _passed_dmarc(msg: email.message.Message, address: str) -> bool:
 
 
 def _protect_response(response):
-    """Keep other sites from framing a response or learning its address."""
+    """Restrict what a browser keeps, runs and reveals of a response, whichever view or check made it."""
+    if request.endpoint not in ("static", "favicon"):
+        # Mail must not stay in a cache, and no link's host may be looked up before a click.
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-DNS-Prefetch-Control"] = "off"
+    policy = response.headers.get("Content-Security-Policy", MESSAGE_CSP)
     # A framed search page would reveal whether a guessed query has results.
-    policy = response.headers.get("Content-Security-Policy")
-    if not policy:
-        response.headers["Content-Security-Policy"] = FRAME_CSP
-    elif "frame-ancestors" not in policy:
+    if "frame-ancestors" not in policy:
         response.headers["Content-Security-Policy"] = f"{policy}; {FRAME_CSP}"
     # Remote images and links would otherwise send the archive's host name.
     response.headers.setdefault("Referrer-Policy", "same-origin")
@@ -835,6 +839,8 @@ def create_app(
     register_host_check(app)
     if sign_in:
         sign_in.register_gate(app)
+    else:
+        register_cross_site_check(app)
     csrf_token = register_csrf_protection(app)
     if sign_in:
         sign_in.register_pages(app, csrf_token)
@@ -1211,13 +1217,16 @@ def create_app(
 
         Remote content loads by default when blocking is off, or when the sender
         is trusted and passed DMARC; the reader's Load and Block actions
-        override that.
+        override that. A link from elsewhere, such as one in a message, can
+        only block it.
         """
         trusted_senders = app.config.get("trusted_senders", set())
         sender_is_trusted = bool(sender_email) and sender_email.lower() in trusted_senders
         images = request.args.get("images")
-        if images in ("load", "block"):
-            images_blocked = images == "block"
+        if images == "block":
+            images_blocked = True
+        elif images == "load" and referer_allowed():
+            images_blocked = False
         else:
             sender_is_verified = sender_is_trusted and _passed_dmarc(msg, sender_email)
             images_blocked = app.config["block_images"] and not sender_is_verified

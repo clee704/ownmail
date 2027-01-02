@@ -160,6 +160,9 @@ document.addEventListener('keydown', function(event) {
     hideLoading();
 });
 document.addEventListener('click', function(event) {
+    if (event.target.closest('[data-show-loading]')) showLoading(event);
+});
+document.addEventListener('click', function(event) {
     if (!loadingRow || event.defaultPrevented || event.button !== 0 ||
             event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
     var link = event.target.closest('a[href]');
@@ -172,7 +175,7 @@ document.addEventListener('click', function(event) {
             destination.search === location.search && destination.hash) return;
     hideLoading();
 });
-// Show loading on form submit (skip if onsubmit handler cancelled it).
+// Show loading on form submit (skip if another handler cancelled it).
 document.querySelectorAll('form').forEach(function(form) {
     form.addEventListener('submit', function(e) {
         if (!e.defaultPrevented) showLoading(e);

@@ -15,12 +15,15 @@ import re
 import secrets
 from urllib.parse import urlsplit
 
-from flask import Response, g, jsonify, request
+from flask import Response, current_app, g, jsonify, request
 
 from ownmail.web_hosts import normalize_host
 
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 COOKIE_NAME = "ownmail_csrf"
+# Browsers let no other host set a cookie with this prefix. It needs HTTPS,
+# which only sign-in guarantees.
+HOST_COOKIE_NAME = f"__Host-{COOKIE_NAME}"
 HEADER_NAME = "X-CSRF-Token"
 FIELD_NAME = "csrf_token"
 # "token" tells trusted scripts that a fresh token may succeed; "origin" never will.
@@ -79,6 +82,29 @@ def sign(key, nonce):
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
+def _own_origin(scheme):
+    return _canonical_origin(f"{scheme}://{request.host}")
+
+
+def _allowed_origins():
+    # Exact origins only: browsers send the cookie to every port on a host,
+    # so a page on another port or under another allowed name must not pass.
+    return {_own_origin(request.scheme), *current_app.config["allowed_origins"]}
+
+
+def referer_allowed():
+    """Whether a page of the reader sent the request.
+
+    Links in a message carry rel=noreferrer, so this tells them from the
+    reader's own, which Sec-Fetch-Site does not.
+    """
+    try:
+        referer = urlsplit(request.headers.get("Referer", ""))
+    except ValueError:
+        return False
+    return f"{referer.scheme}://{referer.netloc}" in _allowed_origins()
+
+
 def register_csrf_protection(app):
     """Check the origin and token of every state-changing request before any handler runs.
 
@@ -89,39 +115,27 @@ def register_csrf_protection(app):
     Returns csrf_token for a view that renders its page another way.
     """
     key = secrets.token_bytes(32)
+    cookie_name = HOST_COOKIE_NAME if app.config["sign_in_host"] else COOKIE_NAME
 
     def nonce():
         if "csrf_nonce" not in g:
-            value = request.cookies.get(COOKIE_NAME, "")
+            value = request.cookies.get(cookie_name, "")
             g.csrf_new_nonce = not NONCE_RE.fullmatch(value)
             g.csrf_nonce = secrets.token_urlsafe(32) if g.csrf_new_nonce else value
         return g.csrf_nonce
 
     def csrf_token():
-        g.csrf_token_sent = True
         return sign(key, nonce())
 
-    def own_origin(scheme):
-        return _canonical_origin(f"{scheme}://{request.host}")
-
     def origin_allowed():
-        # Exact origins only: browsers send the cookie to every port on a host,
-        # so a page on another port or under another allowed name must not pass.
-        allowed = {own_origin(request.scheme), *app.config["allowed_origins"]}
         origin = request.headers.get("Origin")
-        if origin is not None:
-            return origin in allowed
-        try:
-            referer = urlsplit(request.headers.get("Referer", ""))
-        except ValueError:
-            return False
-        return f"{referer.scheme}://{referer.netloc}" in allowed
+        return referer_allowed() if origin is None else origin in _allowed_origins()
 
     def token_valid():
         supplied = request.headers.get(HEADER_NAME)
         if supplied is None:
             supplied = request.form.get(FIELD_NAME, "")
-        value = request.cookies.get(COOKIE_NAME, "")
+        value = request.cookies.get(cookie_name, "")
         return bool(NONCE_RE.fullmatch(value)) and hmac.compare_digest(supplied.encode(), sign(key, value).encode())
 
     def reject(reason, message):
@@ -132,7 +146,6 @@ def register_csrf_protection(app):
             response = Response(message + "\n", mimetype="text/plain")
         response.status_code = 403
         response.headers[REJECTED_HEADER] = reason
-        response.headers["Cache-Control"] = "no-store"
         return response
 
     @app.before_request
@@ -148,15 +161,12 @@ def register_csrf_protection(app):
     def cookie_secure():
         # Behind a TLS-terminating proxy the request is plain HTTP, but its Host
         # names a configured https origin. X-Forwarded-* headers are not read.
-        return request.is_secure or own_origin("https") in app.config["allowed_origins"]
+        return request.is_secure or _own_origin("https") in app.config["allowed_origins"]
 
     @app.after_request
-    def protect_token_response(response):
+    def set_csrf_cookie(response):
         if g.get("csrf_new_nonce"):
-            response.set_cookie(COOKIE_NAME, g.csrf_nonce, secure=cookie_secure(), httponly=True, samesite="Strict")
-        if g.get("csrf_token_sent"):
-            # No cache may keep a page or response that carries a token.
-            response.headers["Cache-Control"] = "no-store"
+            response.set_cookie(cookie_name, g.csrf_nonce, secure=cookie_secure(), httponly=True, samesite="Strict")
         return response
 
     @app.get("/csrf-token")

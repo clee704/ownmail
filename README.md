@@ -682,7 +682,8 @@ protect your backups; ownmail does not encrypt the archive itself. On macOS and
 Linux, only your user can open the archive directory, search index and
 configuration that ownmail creates. An archive directory from an earlier version
 keeps its permissions; run `chmod 700` on it to keep other users of the computer
-out.
+from opening its files. While `ownmail serve` runs without sign-in, they can
+still read and change the archive through the web interface.
 
 The web interface sanitizes message HTML with
 [DOMPurify](https://github.com/cure53/DOMPurify). Form controls in a message
@@ -702,19 +703,23 @@ points to the Print action, because browsers do not split the reader's message
 frame across pages.
 
 The server listens on localhost by default and lets in anyone who can reach it.
-If you make it reachable from other devices, control access through a trusted
-network or an authenticated proxy, or turn on
-[passkey sign-in](docs/setup.md#passkey-sign-in) behind an HTTPS proxy. Without
-sign-in, list the names and addresses browsers use in
+Without sign-in, every account and every program on the computer can read and
+change the archive while the server runs. If you make it reachable from other
+devices, control access through a trusted network or an authenticated proxy, or
+turn on [passkey sign-in](docs/setup.md#passkey-sign-in) behind an HTTPS proxy.
+Without sign-in, list the names and addresses browsers use in
 [`web.allowed_hosts`](docs/setup.md#allowed-hosts); requests addressed to any
 other host get `400 Bad Request`. Home Screen access uses the same server; it
 does not store an offline archive on the phone.
 
 Changes made through the web interface, such as trash, labels, and settings,
 need an allowed origin and a CSRF token from a page the server rendered, so
-another website cannot make them through your browser. Requests without both,
-including scripts and other clients without a browser, get `403 Forbidden`.
-Behind an HTTPS proxy, list the browser's origin in
+another website cannot make them through your browser. Requests without both get
+`403 Forbidden`. This check protects your browser from other websites. It does
+not keep out a program that can reach the server, because such a program can ask
+for a token and send any origin; use sign-in for that. Without sign-in, other
+websites can link to the reader, and the server refuses whatever else a browser
+marks as coming from them. Behind an HTTPS proxy, list the browser's origin in
 [`web.allowed_origins`](docs/setup.md#cross-site-request-protection).
 
 The Home Screen manifest uses the configured app name, root navigation scope,

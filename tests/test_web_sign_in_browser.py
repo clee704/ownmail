@@ -40,6 +40,8 @@ const read = async () => JSON.parse((await lines.next()).value);
             const response = await reply;
             const target = response.headers.Location;
             // Playwright would send a redirected request to the network, so the page repeats it instead.
+            // That page is the test's own, so the reader's script policy does not apply to it.
+            if (target) delete response.headers['Content-Security-Policy'];
             if (target) Object.assign(response, {status: 200, body: `<script>location.replace(${JSON.stringify(target)})</script>`});
             await route.fulfill(response);
         });
@@ -70,6 +72,10 @@ const read = async () => JSON.parse((await lines.next()).value);
         await signIn.click();
         await page.waitForURL('https://mail.example/search');
 
+        // A browser that was signed in before an upgrade has only the earlier cookie. Its first form works.
+        await context.clearCookies({name: '__Host-ownmail_csrf'});
+        await context.addCookies([{name: 'ownmail_csrf', value: 'A'.repeat(43), url: 'https://mail.example',
+            httpOnly: true, secure: true, sameSite: 'Strict'}]);
         await page.goto('https://mail.example/settings');
         await page.getByRole('button', {name: 'Sign out'}).click();
         await page.waitForURL('https://mail.example/passkey');

@@ -6,7 +6,7 @@
     <div class="ownmail-trash-header">
         <h2>Trash</h2>
         {% if results %}
-        <form action="/empty-trash" method="post" onsubmit="return emptyTrash(event)">
+        <form action="/empty-trash" method="post" id="ownmail-empty-trash" data-count="{{ trash_count }}">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" data-message-action class="ownmail-empty-trash-btn">Empty Trash</button>
         </form>
@@ -16,60 +16,22 @@
     {% if results %}
         <div class="ownmail-toolbar" id="ownmail-toolbar">
             <div class="ownmail-toolbar-left">
-                <label class="ownmail-toolbar-checkbox"><input type="checkbox" id="ownmail-select-all" aria-label="Select all messages" onchange="toggleSelectAll(this)"></label>
-                <button type="button" id="ownmail-refresh-results" onclick="location.reload()" class="ownmail-toolbar-btn" aria-label="Refresh results" title="Refresh results">{{ icon('refresh') }}</button>
+                <label class="ownmail-toolbar-checkbox"><input type="checkbox" id="ownmail-select-all" aria-label="Select all messages"></label>
+                <button type="button" id="ownmail-refresh-results" class="ownmail-toolbar-btn" aria-label="Refresh results" title="Refresh results">{{ icon('refresh') }}</button>
                 <span class="ownmail-selection-count" id="ownmail-selection-count" role="status" hidden><span id="ownmail-selected-count">0</span> selected</span>
             </div>
             <div class="ownmail-toolbar-actions" id="ownmail-toolbar-actions" hidden>
-                <button type="button" data-message-action onclick="restoreSelected()" class="ownmail-toolbar-btn" aria-label="Restore selected messages" title="Restore selected messages">{{ icon('refresh') }}</button>
-                <button type="button" data-message-action onclick="deleteForeverSelected()" class="ownmail-toolbar-btn ownmail-menu-danger" aria-label="Delete selected messages forever" title="Delete forever">{{ icon('trash') }}</button>
-                <button type="button" data-message-action onclick="clearSelection()" class="ownmail-toolbar-btn" aria-label="Clear selection" title="Clear selection">{{ icon('close') }}</button>
+                <button type="button" data-message-action data-list-action="restore" class="ownmail-toolbar-btn" aria-label="Restore selected messages" title="Restore selected messages">{{ icon('refresh') }}</button>
+                <button type="button" data-message-action data-list-action="delete-forever" class="ownmail-toolbar-btn ownmail-menu-danger" aria-label="Delete selected messages forever" title="Delete forever">{{ icon('trash') }}</button>
+                <button type="button" data-message-action data-list-action="clear" class="ownmail-toolbar-btn" aria-label="Clear selection" title="Clear selection">{{ icon('close') }}</button>
             </div>
             <div class="ownmail-toolbar-right" id="ownmail-list-controls">
                 <span class="ownmail-toolbar-range">1&ndash;{{ results|length }} of {{ trash_count }}</span>
             </div>
         </div>
         {% include '_email_list.html' %}
-        <script>
-        {% include '_list_selection.html' %}
-        function restoreSelected() {
-            var ids = selectedIds().join(',');
-            if (!ids) return;
-            ownmailMessageAction({
-                url: '/restore-bulk',
-                request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids)},
-                pending: 'Restoring messages…',
-                success: 'Messages restored from trash.',
-                failure: 'Could not restore messages.',
-                navigate: function() { location.href = location.href; }
-            });
-        }
-        function deleteForeverSelected() {
-            var ids = selectedIds();
-            if (!ids.length || !confirm('Permanently delete ' + ids.length + ' email(s)? This cannot be undone.')) return;
-            ownmailMessageAction({
-                url: '/delete-forever',
-                request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids.join(','))},
-                pending: 'Deleting messages forever…',
-                success: 'Messages deleted forever.',
-                failure: 'Could not delete messages forever.',
-                navigate: function() { location.href = location.href; }
-            });
-        }
-        function emptyTrash(event) {
-            event.preventDefault();
-            if (!confirm('Permanently delete all {{ trash_count }} email(s) in trash? This cannot be undone.')) return false;
-            ownmailMessageAction({
-                url: '/empty-trash',
-                request: {method: 'POST'},
-                pending: 'Emptying trash…',
-                success: 'Trash emptied.',
-                failure: 'Could not empty trash.',
-                navigate: function() { location.href = '/trash'; }
-            });
-            return false;
-        }
-        </script>
+        <script src="{{ url_for('static', filename='list-selection.js') }}"></script>
+        <script src="{{ url_for('static', filename='trash.js') }}"></script>
     {% else %}
         <div class="ownmail-no-results"><h3>Trash is empty</h3><p>Messages you move to trash will appear here.</p><a class="ownmail-empty-action" href="/">Back to all mail</a></div>
     {% endif %}

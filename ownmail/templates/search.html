@@ -16,20 +16,20 @@
     <h2 class="ownmail-sr-only">{{ location.name }}</h2>
     {% set pages %}
     <span class="ownmail-toolbar-range">{{ start_idx + 1 }}&ndash;{{ start_idx + results|length }}{% if has_more or has_prev %} of {% if conversation_count is not none %}{{ conversation_count }}{% elif query %}many{% else %}{{ get_total_emails() }}{% endif %}{% endif %}{% if conversation_count is not none %}<span class="ownmail-toolbar-unit"> conversation{{ '' if conversation_count == 1 else 's' }}</span>{% endif %}</span>
-    {% if has_prev %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page - 1 }}" class="ownmail-toolbar-arrow" aria-label="Previous page" title="Previous page" onclick="showLoading(event)">{{ icon('chevron-left') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-left') }}</span>{% endif %}
-    {% if has_more %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page + 1 }}" class="ownmail-toolbar-arrow" aria-label="Next page" title="Next page" onclick="showLoading(event)">{{ icon('chevron-right') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-right') }}</span>{% endif %}
+    {% if has_prev %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page - 1 }}" class="ownmail-toolbar-arrow" aria-label="Previous page" title="Previous page" data-show-loading>{{ icon('chevron-left') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-left') }}</span>{% endif %}
+    {% if has_more %}<a href="/search?q={{ query | urlencode }}&sort={{ sort }}&page={{ page + 1 }}" class="ownmail-toolbar-arrow" aria-label="Next page" title="Next page" data-show-loading>{{ icon('chevron-right') }}</a>{% else %}<span class="ownmail-toolbar-arrow ownmail-disabled" aria-hidden="true">{{ icon('chevron-right') }}</span>{% endif %}
     {% endset %}
     <div class="ownmail-toolbar" id="ownmail-toolbar">
         <div class="ownmail-toolbar-left">
             {% if not search_error %}
-            <label class="ownmail-toolbar-checkbox"{% if not results %} hidden{% endif %}><input type="checkbox" id="ownmail-select-all" aria-label="Select all {% if conversation_count is not none %}matching {% endif %}messages" onchange="toggleSelectAll(this)"></label>
-            <button type="button" id="ownmail-refresh-results" onclick="location.reload()" class="ownmail-toolbar-btn" aria-label="Refresh results" title="Refresh results">{{ icon('refresh') }}</button>
+            <label class="ownmail-toolbar-checkbox"{% if not results %} hidden{% endif %}><input type="checkbox" id="ownmail-select-all" aria-label="Select all {% if conversation_count is not none %}matching {% endif %}messages"></label>
+            <button type="button" id="ownmail-refresh-results" class="ownmail-toolbar-btn" aria-label="Refresh results" title="Refresh results">{{ icon('refresh') }}</button>
             <span class="ownmail-selection-count" id="ownmail-selection-count" role="status" hidden><span id="ownmail-selected-count">0</span>{% if conversation_count is not none %} <span id="ownmail-selected-unit">messages</span>{% endif %} selected</span>
             {% endif %}
         </div>
         <div class="ownmail-toolbar-actions" id="ownmail-toolbar-actions" hidden>
-            <button type="button" data-message-action onclick="trashSelected()" class="ownmail-toolbar-btn" aria-label="Move selected messages to trash" title="Move to trash">{{ icon('trash') }}</button>
-            <button type="button" data-message-action onclick="clearSelection()" class="ownmail-toolbar-btn" aria-label="Clear selection" title="Clear selection">{{ icon('close') }}</button>
+            <button type="button" data-message-action data-list-action="trash" class="ownmail-toolbar-btn" aria-label="Move selected messages to trash" title="Move to trash">{{ icon('trash') }}</button>
+            <button type="button" data-message-action data-list-action="clear" class="ownmail-toolbar-btn" aria-label="Clear selection" title="Clear selection">{{ icon('close') }}</button>
         </div>
         <div class="ownmail-toolbar-right" id="ownmail-list-controls">
             <div class="ownmail-toolbar-right" data-list-part="pages">{% if results %}{{ pages }}{% endif %}</div>
@@ -46,29 +46,7 @@
             </details>
         </div>
     </div>
-    <script>
-    (function() {
-        var input = document.getElementById('search-input');
-        var relevance = document.getElementById('relevance-option');
-        function updateRelevance() {
-            var terms = input.value.trim()
-                .replace(/-?\b(before|after):[\d/-]+/gi, '')
-                .replace(/\b(label|tag):\S+\b/gi, '')
-                .replace(/\bis:(active|archived)\b/gi, '')
-                .replace(/\bAND\b/gi, '').trim();
-            relevance.disabled = !terms;
-            if (!terms && relevance.checked) document.querySelector('input[name="sort"][value="date_desc"]').checked = true;
-        }
-        input.addEventListener('input', updateRelevance);
-        updateRelevance();
-        document.querySelectorAll('input[name="sort"]').forEach(function(option) {
-            option.addEventListener('change', function() {
-                document.getElementById('ownmail-list-menu').open = false;
-                document.getElementById('ownmail-search-form').requestSubmit();
-            });
-        });
-    })();
-    </script>
+    <script src="{{ url_for('static', filename='search-options.js') }}"></script>
 
     {% if index_outdated %}
         <p class="ownmail-index-notice">An older version of ownmail indexed this mail, so some searches miss messages. Run <code>ownmail rebuild</code> on the server to index it again.</p>
@@ -84,35 +62,13 @@
             {% include '_email_list.html' %}
             <div data-list-part="empty">
                 {% if not results and query %}
-                <div class="ownmail-no-results"><h3>No results found for "{{ query }}"</h3>{% if suggestion %}<p class="ownmail-suggestion">Did you mean: <a href="/search?q={{ suggestion | urlencode }}&amp;sort={{ sort }}" onclick="showLoading(event)">{{ suggestion }}</a></p>{% endif %}<p>Try fewer search terms or <a href="/help">check the search syntax</a>.</p><a class="ownmail-empty-action" href="/">Show all mail</a></div>
+                <div class="ownmail-no-results"><h3>No results found for "{{ query }}"</h3>{% if suggestion %}<p class="ownmail-suggestion">Did you mean: <a href="/search?q={{ suggestion | urlencode }}&amp;sort={{ sort }}" data-show-loading>{{ suggestion }}</a></p>{% endif %}<p>Try fewer search terms or <a href="/help">check the search syntax</a>.</p><a class="ownmail-empty-action" href="/">Show all mail</a></div>
                 {% elif not results %}
                 <div class="ownmail-no-results"><h3>No archived mail yet</h3><p>Messages will appear here after you sync or import mail.</p><a class="ownmail-empty-action" href="https://github.com/clee704/ownmail#quick-start">Set up your archive</a></div>
                 {% endif %}
             </div>
-            <script>
-            {% include '_list_selection.html' %}
-            function trashSelected() {
-                var ids = selectedIds();
-                if (ids.length) trashMessages(ids, 'Move ' + ids.length + ' email(s) to trash?');
-            }
-            function trashConversation(button) {
-                var ids = button.dataset.ids.split(',');
-                var onServer = Number(button.dataset.onServer);
-                trashMessages(ids, 'Move the whole conversation (' + ids.length + ' email(s)) to trash?' +
-                    (onServer ? ' ' + onServer + ' Active email(s) on the mail server stay there.' : ''));
-            }
-            function trashMessages(ids, question) {
-                if (!confirm(question)) return;
-                ownmailMessageAction({
-                    url: '/trash-bulk',
-                    request: {method: 'POST', headers: {'Content-Type': 'application/x-www-form-urlencoded'}, body: 'ids=' + encodeURIComponent(ids.join(','))},
-                    pending: 'Moving messages to trash…',
-                    success: 'Messages moved to trash.',
-                    failure: 'Could not move messages to trash.',
-                    navigate: function() { location.href = location.href; }
-                });
-            }
-            </script>
+            <script src="{{ url_for('static', filename='list-selection.js') }}"></script>
+            <script src="{{ url_for('static', filename='search-actions.js') }}"></script>
             <script src="{{ url_for('static', filename='conversations.js') }}"></script>
             <div data-list-part="more-pages">
                 {% if has_prev or has_more %}
