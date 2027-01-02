@@ -30,6 +30,35 @@ ownmail setup --web
 pre-commit install
 ```
 
+### Pinned dependencies
+
+CI installs the Python packages from `requirements-dev.txt`, which pins every
+version by hash for Python 3.10 to 3.12. To use the same versions locally,
+replace the `pip install` line above with:
+
+```bash
+pip install --require-hashes -r requirements-dev.txt
+pip install --no-deps --no-build-isolation -e .
+```
+
+After changing a dependency in `pyproject.toml`, update the file with
+[uv](https://docs.astral.sh/uv/) and commit both:
+
+```bash
+uv pip compile pyproject.toml --universal --python-version 3.10 --generate-hashes \
+  --extra dev --extra mcp --extra pdf-search --extra sign-in \
+  --no-emit-index-url -o requirements-dev.txt
+```
+
+uv keeps the versions already in the file when they still fit. Add `--upgrade`
+to move all packages to their newest versions, or `--upgrade-package <name>`
+for one.
+
+GitHub Actions and pre-commit hooks are pinned to commit hashes, with the
+version in a comment. Dependabot opens pull requests for the actions. Update the
+hooks with `pre-commit autoupdate --freeze`, and keep the Ruff hook and the
+`ruff` pin in `pyproject.toml` at the same version.
+
 ## Fast feedback and shared test runners
 
 Run a specific file while editing, or use the selector from the repository root
@@ -244,6 +273,8 @@ Limits:
 - **test** — the full suite with coverage across Python 3.10, 3.11, and 3.12,
   with Node.js and `ownmail setup --web` so the HTML-sanitizer integration tests
   actually run instead of skipping
+
+Both jobs install from the [lock file](#pinned-dependencies).
 
 The matrix mirrors the versions in `pyproject.toml`'s classifiers. If you change
 the supported Python range, update both.

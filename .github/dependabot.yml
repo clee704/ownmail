@@ -1,0 +1,10 @@
+version: 2
+updates:
+  # Actions are pinned to commits; each update also changes the version comment.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    # The PR title becomes the commit header.
+    commit-message:
+      prefix: chore

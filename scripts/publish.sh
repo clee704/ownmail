@@ -85,6 +85,15 @@ if ! git diff --quiet || ! git diff --cached --quiet; then
     exit 1
 fi
 
+# The build backend skips only what the root .gitignore names, so files hidden by
+# .git/info/exclude or a global ignore file count as untracked here.
+UNTRACKED=$(git ls-files --others --exclude-from=.gitignore -- ownmail/)
+if [[ -n "$UNTRACKED" ]]; then
+    echo "❌ Untracked files under ownmail/ would be published. Commit or remove them:"
+    echo "$UNTRACKED"
+    exit 1
+fi
+
 if ! command -v gpg &>/dev/null; then
     echo "❌ gpg not found. Install GPG to sign artifacts."
     exit 1
@@ -130,7 +139,7 @@ if $DRY_RUN; then
     echo ""
     echo "==> Dry run — nothing will be changed. Plan:"
     echo "    1. Set version to $RELEASE, commit (release: v$RELEASE)"
-    echo "    2. Build sdist + wheel"
+    echo "    2. Build sdist + wheel, show their contents, ask before going on"
     echo "    3. GPG-sign artifacts"
     echo "    4. Create signed tag $TAG"
     echo "    5. Set version to $NEXT, commit (chore: begin $NEXT development)"
@@ -153,6 +162,23 @@ rm -rf dist/
 
 echo "==> Building..."
 $PYTHON -m build
+
+echo "==> Contents of the archives:"
+for f in dist/*.tar.gz; do
+    echo "    $f"
+    tar -tzf "$f"
+done
+for f in dist/*.whl; do
+    echo "    $f"
+    $PYTHON -m zipfile -l "$f"
+done
+
+REPLY=""
+read -r -p "Sign, tag and upload these archives? [y/N] " || true
+if [[ "$REPLY" != [yY] ]]; then
+    echo "❌ Stopped. Nothing was tagged or uploaded; the release commit remains."
+    exit 1
+fi
 
 # ── Sign ─────────────────────────────────────────────────────────────────────
 
